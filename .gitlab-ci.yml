@@ -1,0 +1,204 @@
+# 确定性矩阵（OVERVIEW §3.5）+ 常规检查，GitLab 版。
+#
+# ## 为什么有这个文件，而 `.github/workflows/ci.yml` 还留着
+#
+# 这个工程托管在自建的 GitLab 上。GitHub Actions 那份**在这里永远不会
+# 被触发** —— 它留着是因为 ARCHITECTURE / OVERVIEW 都引用它，而且如果
+# 哪天镜像到 GitHub，那份是现成的。两份文件验的是同一批东西，但**能验
+# 到的列不一样**（见下），所以不要把它们当成同一份文件的两种语法。
+#
+# ## 这份只覆盖 4 列里的 2 列，而且这是刻意写明的
+#
+# | 列 | 目标 | 这里跑吗 | 为什么 |
+# |---|---|---|---|
+# | 1 | `x86_64-unknown-linux-gnu` | ✅ | runner 是 x86_64 Linux |
+# | 2 | `x86_64-pc-windows-msvc`   | ❌ | 没有 Windows runner；开发机上手跑 |
+# | 3 | `aarch64-apple-darwin`     | ❌ | 没有 arm64 runner，§14 的验收仍缺这一列 |
+# | 4 | `wasm32-wasip1`            | ✅ | 在 wazero 里跑，和第 1 列逐格比 |
+#
+# 2 列 × 3 种预填 = **6 格**。加上开发机手跑的 Windows 那一列是 9/12。
+#
+# **刻意不写第 2、3 列的 job。** GitLab 上一个 `tags:` 匹配不到任何
+# runner 的 job 会**永久 pending** —— 既不红也不绿，流水线挂在那里。
+# 按这个仓库自己的标准，那比没有这道闸更糟：它看起来像在跑。
+# 要补那两列，先有 runner，再加 job，顺序不能反。
+#
+# ## 为什么是 docker executor
+#
+# runner 那台机器是 CentOS 7：kernel 3.10、**glibc 2.17**（2012 年）。
+# `shell` executor 会让所有编译都落在那个 glibc 上，而那是整条链上最
+# 可能出问题的地方。docker executor 让 job 跑在 bookworm（glibc 2.36）
+# 里，宿主的 glibc 完全不进场。
+#
+# 实测过那台机器的 libseccomp 是 2.3.1（< 2.4，不认识 `clone3`），这是
+# CentOS 7 跑现代镜像的已知坑。实测结论是**不发作**：glibc 2.34+ 在
+# `clone3` 返回 ENOSYS 时会退回 `clone`，容器里 fork / spawn / apt 都正常。
+#
+# ## 为什么拆成 Rust 镜像 + Go 镜像两段，而不做一个自定义镜像
+#
+# `wazero-check` / `wazero-ffi` 的 `-wasm` / `-native` 默认值都是
+# `target/` 下的相对路径（见那两个文件的 `main`）。所以把 `target/`
+# 作为 artifact 传过去，Go 那一段用默认值就能找到 —— 不需要一个同时
+# 装着 Rust 和 Go 的镜像，也就少一个要自己维护的东西。
+
+stages:
+  - lint
+  - build
+  - verify
+
+default:
+  # 这个 tag 必须和 runner 上注册的 tag 一致。不一致的症状是
+  # **永久 pending**，不是报错 —— 见上面那段。
+  #
+  # `evol-dev` 是那台开发机在公司主机清单里的键，所以这个 tag 命名的是
+  # **机器**，不是 job 需要的**能力**（本来该是 `docker-amd64` 那种）。
+  # 这是明知代价下的选择：公司内部已经用这个名字称呼那台机器，一致比
+  # 正确在这里更省事。
+  #
+  # 代价记在这里，省得将来当成谜题：那台机器是 CentOS 7，早晚被换掉。
+  # 换机器的那天，job 的**要求**一个字都没变，但这一行必须改 —— 而且
+  # 要先在新 runner 上注册同名 tag、再动这里，顺序反了就是一次永久
+  # pending。同理，想加第二台 runner 分担负载，也得让它叫 `evol-dev`。
+  tags:
+    - evol-dev
+  interruptible: true
+
+variables:
+  CARGO_TERM_COLOR: always
+
+  # 输出里的散文默认英文（crates/loc）。CI 的日志要能被任何人读，也要
+  # 能被 grep —— 所以显式钉死，不靠 runner 的 locale。
+  SIM_LANG: en
+
+  # **实测**：这个网络里 `proxy.golang.org` 不通，`goproxy.cn` 返回 200。
+  # 不设这个，`go vet ./...` 会卡在下载 wazero 上。
+  GOPROXY: "https://goproxy.cn,direct"
+
+  # 把 cargo 的下载目录挪进项目里，否则 cache 带不走它（cache 只能收
+  # `$CI_PROJECT_DIR` 下的路径）。
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+  # 矩阵不需要历史，只需要这一个 commit 的树。
+  GIT_DEPTH: "1"
+
+# 只缓存下载来的 crate，**不缓存 `target/`**。
+#
+# 理由：`target/` 同时是 build 段的 artifact，让它既是缓存又是产物会
+# 多出一类"这次用的到底是哪一份"的问题，而它省下的时间远不如一次
+# 误判的代价。crate 缓存是纯增益 —— 同一个 `Cargo.lock` 下内容不变。
+.cargo_cache: &cargo_cache
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry/
+      - .cargo/git/
+
+# 镜像里的 rustc 版本和 `rust-toolchain.toml` 钉的必须是同一个，否则
+# rustup 会在每个 job 里重下一整条工具链（能跑，但白等几分钟）。
+#
+# **权威仍是 `rust-toolchain.toml`** —— 改了那个文件，就把这里的 tag
+# 一起改。顺序是先改 toml、再改 tag，不要反过来。
+.rust: &rust
+  image: rust:1.99.1-bookworm
+  <<: *cargo_cache
+
+# ── lint ────────────────────────────────────────────────────────────
+
+lint:
+  stage: lint
+  <<: *rust
+  script:
+    - cargo fmt --all --check
+    # clippy 的警告在这个仓库里是错误。
+    # sim-dev 要 X11/Wayland 的开发包，在容器里装它们只为了 lint 一个
+    # 没有游戏逻辑的调试工具，不值得（§9.4）。
+    - cargo clippy --all-targets --workspace --exclude sim-dev -- -D warnings
+
+# ── 第 1 列：原生 x86_64 Linux ───────────────────────────────────────
+
+native:linux:
+  stage: build
+  <<: *rust
+  script:
+    # sim-dev 只在开发机上跑（minifb 要窗口系统），所以排掉。
+    # 代价说清楚：它的编译错误只在有人本地 `cargo run -p sim-dev` 时
+    # 才暴露。可以接受 —— 那个 crate 里一行游戏逻辑都没有。
+    - cargo test --workspace --exclude sim-dev
+
+    # release 也跑一遍。`overflow-checks` 在两个 profile 里取同一个值，
+    # 而"debug 过了 release 不同步"正是那条设置要排除的 bug 类型（§3.7）。
+    - cargo test --release --workspace --exclude sim-dev
+
+    # 一列 = 3 格。`RESULT PASS` 蕴含三种预填相等**且**等于 M0_HASH。
+    - cargo run --release -p sim-check -- -v
+
+    # 验收 ③ 要求 10,000 tick。这一跑不比 golden（tick 数不同），只比
+    # 三种预填是否一致 —— 长程下 scratch 漏读更容易暴露。
+    - cargo run --release -p sim-check -- --ticks 10000
+
+    # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
+    - cargo build --release -p sim-ffi
+
+# ── 第 4 列的前半：把 wasm 建出来 ────────────────────────────────────
+
+wasm:build:
+  stage: build
+  <<: *rust
+  script:
+    # 官方 rust 镜像不带这两个 target。`rust-toolchain.toml` 的
+    # `targets` 字段只在 rustup **安装**工具链时生效，而镜像里的工具链
+    # 不是那样装的 —— 所以这里要显式补。
+    - rustup target add wasm32-wasip1 wasm32-unknown-unknown
+
+    - cargo build --release -p sim-check --target wasm32-wasip1
+    - cargo build --release -p sim-check # 要和原生那一列逐格比
+    - cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+
+    # 换了 tick 数之后 golden 哈希不可比（它只对 golden 的那个 tick 数
+    # 有意义），所以从原生这一列取一个期望值，写成文件递给下一段。
+    # Go 那个镜像里没有 cargo，算不出这个数。
+    - |
+      cargo run --release -p sim-check -- --ticks 10000 \
+        | awk '$1=="cell" && $2=="zero" {print $3}' > ticks10k.hash
+      test -s ticks10k.hash
+      echo "10k expected hash: $(cat ticks10k.hash)"
+  artifacts:
+    expire_in: 1 day
+    paths:
+      # 这三个就是两个宿主 `-wasm` / `-native` 的默认路径。原样传过去，
+      # 下一段就不用给任何路径参数 —— 少一处能写错的地方。
+      - target/wasm32-wasip1/release/sim-check.wasm
+      - target/wasm32-unknown-unknown/release/sim_ffi.wasm
+      - target/release/sim-check
+      - ticks10k.hash
+
+# ── 第 4 列的后半：在 wazero 里放一遍，并和原生逐格比 ────────────────
+
+wasm:verify:
+  stage: verify
+  image: golang:1.25-bookworm
+  needs:
+    - job: wasm:build
+      artifacts: true
+  script:
+    # artifact 里的可执行位在打包时会丢，补回来。
+    - chmod +x target/release/sim-check
+
+    # 这一步回答的是「wasm 里的 sim 算出同一个哈希」—— 验收 ③ 的前半，
+    # 也是唯一能推翻 wazero 选型的那一半。
+    - go run ./hosts/wazero-check -v
+    - go run ./hosts/wazero-check -ticks 10000
+
+    # ③ 的后半：同一份 sim，但宿主拿的是**线性内存里的指针**，不是
+    # stdout。它问的是另一个问题 —— 「经 FFI 驱动它的那条管线对不对」：
+    # 宿主自己填 `InputFrame`、自己拿事件、自己按 `sim_carved_rect` 给的
+    # 矩形读地形。填错一个字段或读错一个 stride，上面那一行照样全绿。
+    #
+    # 这一列的 3 格**不计入那 6 格**：它换的不是目标，是宿主抵达 sim 的
+    # 方式，以及预填的粒度（整个 arena 的字节 vs `scratch` 的字段）。
+    - go run ./hosts/wazero-ffi -v
+    - go run ./hosts/wazero-ffi -ticks 10000 -expect "$(cat ticks10k.hash)"
+
+    - go vet ./...

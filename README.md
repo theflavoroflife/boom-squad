@@ -57,7 +57,8 @@ go run ./hosts/wazero-ffi -v          # 同一个 sim，但经 FFI 指针驱动
 ```
 
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
+[`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)（镜像到 GitHub 时用）。
 
 `wazero-ffi` 那一行**不算矩阵里的第 13 格**：它换的不是目标，是宿主抵达
 sim 的方式（指针 vs stdout），以及预填的粒度 —— 它把整个 arena
@@ -222,15 +223,21 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   `crates/sim-dev/Cargo.toml` 的注释：SDL3 在 Windows 上的安装摩擦
   直接攻击 `sim-dev` 存在的理由（`cargo run` 两秒出画面）。
   需要音频／手柄／调试面板时再换。
-- CI 还没在真实的 runner 上跑过。`.github/workflows/ci.yml` 写好了，
-  但这个工程要搬到自建的 GitLab 上，而那份 GitHub Actions 在那里
-  **永远不会被触发** —— 还缺一份 `.gitlab-ci.yml`，而它能写几列取决于
-  真有几个 runner。所以 Linux / arm64 两列仍是**未验证**的，
-  M0 的验收 ② 和 ⑥ **只**卡这一件事。
+- CI 在 GitLab 上有 runner 了（`evol-dev`，docker executor），
+  `.gitlab-ci.yml` 覆盖 **Linux 原生 + wasm 两列 = 6 格**。
+  `.github/workflows/ci.yml` 留着，但在自建 GitLab 上**永远不会被触发**
+  —— 两份文件验的是同一批东西，能验到的列不一样，别当成同一份。
 
-  这里刻意不写一份"把四列都列上"的 `.gitlab-ci.yml`：GitLab 上一个
+  **第一次流水线还没确认过**（这一行在第一次全绿后删掉）。在它绿之前，
+  "有 CI"只意味着文件写好了、runner 在线 —— 不意味着那 6 格真的跑过。
+
+  **arm64 那一列仍是未验证的**，M0 的验收 ⑥ 只卡这一件事：没有 arm64
+  runner。Windows 那一列在开发机上手跑（9/12）。
+
+  刻意不写一份"把四列都列上"的 `.gitlab-ci.yml`：GitLab 上一个
   `tags:` 匹配不到任何 runner 的 job 会**永久 pending**，既不红也不绿。
   按这个仓库自己的标准，那比没有这道闸更糟 —— 它看起来像在跑。
+  要补列，先有 runner，再加 job，顺序不能反。
 - Unity 侧的 R8 纹理上传（M1 的最后一块）。sim 这边
   `sim_terrain_blit` / `sim_terrain_w` / `sim_terrain_h` 都已就位，
   按 OVERVIEW §0.5 顺延。
