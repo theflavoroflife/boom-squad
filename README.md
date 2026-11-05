@@ -1,4 +1,4 @@
-# Game —— M2
+# 爆爆小队 Boom Squad
 
 一个 Worms 类回合制炮击游戏。当前范围：**PC / Steam 单平台**（OVERVIEW §0.5）。
 
@@ -222,9 +222,15 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   `crates/sim-dev/Cargo.toml` 的注释：SDL3 在 Windows 上的安装摩擦
   直接攻击 `sim-dev` 存在的理由（`cargo run` 两秒出画面）。
   需要音频／手柄／调试面板时再换。
-- CI 还没在真实的 runner 上跑过 —— `.github/workflows/ci.yml` 写好了，
-  但这个仓库目前还不是 git 仓库，所以 Linux / arm64 两列是**未验证**的。
+- CI 还没在真实的 runner 上跑过。`.github/workflows/ci.yml` 写好了，
+  但这个工程要搬到自建的 GitLab 上，而那份 GitHub Actions 在那里
+  **永远不会被触发** —— 还缺一份 `.gitlab-ci.yml`，而它能写几列取决于
+  真有几个 runner。所以 Linux / arm64 两列仍是**未验证**的，
   M0 的验收 ② 和 ⑥ **只**卡这一件事。
+
+  这里刻意不写一份"把四列都列上"的 `.gitlab-ci.yml`：GitLab 上一个
+  `tags:` 匹配不到任何 runner 的 job 会**永久 pending**，既不红也不绿。
+  按这个仓库自己的标准，那比没有这道闸更糟 —— 它看起来像在跑。
 - Unity 侧的 R8 纹理上传（M1 的最后一块）。sim 这边
   `sim_terrain_blit` / `sim_terrain_w` / `sim_terrain_h` 都已就位，
   按 OVERVIEW §0.5 顺延。
