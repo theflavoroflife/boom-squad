@@ -1,0 +1,269 @@
+// `roomd` 是一局爆爆小队的房间服务器（M4 第一刀，无头）。
+//
+// 它自己 listen、开一个房间、等席位坐满、跑完、打印终局哈希。
+// gate / match / 大厅都是 M5 —— 这一刀里房间靠命令行开。
+//
+// ## 跑法
+//
+//	cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+//	go run ./hosts/roomd -v -expect golden
+//	go run ./hosts/roomcli -seat 0 &
+//	go run ./hosts/roomcli -seat 1
+//
+// `-v` 会打印 arena 布局、确认窗口、以及每个回合边界的哈希。那不是
+// 调试噪声：§3.5 那条 —— 一个从不换手、谁也不掉血的场景的哈希一样
+// 稳定，所以"这一局真的在打"需要人看一眼。
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/core"
+	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
+)
+
+func main() {
+	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "path to sim_ffi.wasm")
+	listen := flag.String("listen", "127.0.0.1:7801", "address to listen on")
+	room := flag.Uint64("room", 1, "room id; clients must say the same one in Hello")
+	seats := flag.Int("seats", 2, "how many seats this match has")
+	hz := flag.Int("hz", worms.TickHz,
+		"simulation rate; 0 = unthrottled (unsuitable for live intents)")
+	ticks := flag.Uint("ticks", 0,
+		"stop after this many ticks (0 = use sim_golden_ticks())")
+	seed := flag.String("seed", "", "battle seed in hex (empty = sim_golden_seed())")
+	mapSeed := flag.String("map-seed", "", "map seed in hex (empty = sim_golden_map_seed())")
+	snapshotAt := flag.String("snapshot-at", "",
+		"comma-separated ticks at which to broadcast a Snapshot (for the rejoin gate)")
+	record := flag.String("record", "", "write the match to this .wrpl file")
+	expect := flag.String("expect", "",
+		`require this final hash: a hex value, or "golden" for sim_golden_hash()`)
+	sizesOnly := flag.Bool("sizes", false,
+		"check the host's protocol mirror against sim_*_size() and exit")
+	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	mod, err := simhost.Load(ctx, *wasmPath)
+	if err != nil {
+		die("%v", err)
+	}
+	defer mod.Close(context.Background())
+
+	// §3.3：sim 不许有任何导入。宿主自己也查一遍 —— 这是 `imports`
+	// 那道闸在 `roomd` 这条路径上的复查，而不是对它的替代。
+	if imp := mod.Imports(); len(imp) != 0 {
+		die("sim_ffi.wasm imports %d function(s): %s — it must import nothing",
+			len(imp), strings.Join(imp, " "))
+	}
+
+	sizes := mod.Sizes()
+	in, err := mod.Instance(ctx, "sim")
+	if err != nil {
+		die("%v", err)
+	}
+
+	if *sizesOnly {
+		sizesGate(mod, in, sizes)
+		return
+	}
+
+	cfg := worms.RoomConfig{
+		RoomID:  *room,
+		Seats:   *seats,
+		Spec:    worms.GoldenSpec(pickSeed(*seed, sizes.GoldenSeed)),
+		MapSeed: pickSeed(*mapSeed, sizes.GoldenMapSeed),
+		Ticks:   uint32(*ticks),
+		Verbose: *verbose,
+		Logf:    logf,
+	}
+	if cfg.Ticks == 0 {
+		cfg.Ticks = sizes.GoldenTicks
+	}
+	cfg.SnapshotAt, err = parseTicks(*snapshotAt)
+	if err != nil {
+		die("-snapshot-at: %v", err)
+	}
+
+	logic, err := worms.NewLockstepRoom(in, cfg)
+	if err != nil {
+		die("%v", err)
+	}
+
+	var rec core.Recorder
+	if *record != "" {
+		r := worms.NewInputOnlyRecorder(in, *record, logf)
+		r.SetScenario(cfg.Spec, cfg.MapSeed)
+		rec = r
+	}
+
+	host, err := core.NewRoomHost(core.RoomSpec{
+		RoomID:  cfg.RoomID,
+		Seats:   cfg.Seats,
+		Ticks:   cfg.Ticks,
+		Verbose: *verbose,
+	}, logic, core.NewLockstepDriver(*hz), rec, logf)
+	if err != nil {
+		die("%v", err)
+	}
+
+	ln, err := wire.Listen(*listen)
+	if err != nil {
+		die("%v", err)
+	}
+	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d",
+		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz)
+	if *verbose {
+		base, total := in.Layout()
+		logf("arena    base=%#x total=%d bytes  state=%d scratch=%d events=%d(cap %d)",
+			base, total, sizes.State, sizes.Scratch, sizes.EventBuf, sizes.EventCap())
+		logf("sim      version=%d behavior=%#016x segments=%d exports=%d",
+			sizes.Version, sizes.GoldenHash, sizes.SegmentCount, mod.Exports())
+	}
+	go accept(ln, host)
+
+	out, runErr := host.Run(ctx)
+	_ = ln.Close()
+
+	fmt.Printf("server   tick=%d hash=%#016x winner=%d diverged=%d rejects=%d\n",
+		out.Tick, out.Hash, out.Winner, logic.Diverged(), host.Rejects())
+	if runErr != nil {
+		die("the match failed: %v", runErr)
+	}
+	if out.Timeout {
+		die("the match was closed by a host gate, not by the game")
+	}
+
+	// 终局判据。`-expect golden` 比的是 **sim 里写死的那个常量**，不是
+	// 服务端自己算出来的数 —— 一份自己算出期望答案再和自己比的东西
+	// 永远通过。
+	if *expect != "" {
+		want, err := wantHash(*expect, sizes.GoldenHash)
+		if err != nil {
+			die("-expect: %v", err)
+		}
+		if out.Hash != want {
+			fmt.Printf("server   FAIL  %#016x != %#016x\n", out.Hash, want)
+			os.Exit(1)
+		}
+		fmt.Printf("server   hash  %#016x  OK\n", out.Hash)
+	}
+	if logic.Diverged() != 0 {
+		fmt.Printf("server   FAIL  %d client hash report(s) did not match\n", logic.Diverged())
+		os.Exit(1)
+	}
+}
+
+// sizesGate 是 `sizes` 那道闸：宿主那份手抄的协议镜像和 `sim_*_size()`
+// 逐个对，事件 kind 表两个方向都对。
+//
+// 它为什么存在：§5.4 的数据平面是 Pod 内存布局，没有翻译层，所以一个
+// 宿主侧写错的尺寸不会报错 —— 它会让每一帧都偏移几个字节，而症状是一个
+// 对不上的哈希。那条诊断指向物理（"网络不同步？"），而原因是一个常数。
+//
+// 它**不比对自己算出来的数**：每一条都和 sim 导出的那个函数比。
+func sizesGate(mod *simhost.Module, in *simhost.Instance, sizes simhost.Sizes) {
+	bad := worms.CheckMirror(sizes)
+	bad = append(bad, worms.CheckKinds(in)...)
+	if imp := mod.Imports(); len(imp) != 0 {
+		bad = append(bad, fmt.Sprintf("sim_ffi.wasm imports %d function(s): %s",
+			len(imp), strings.Join(imp, " ")))
+	}
+	fmt.Printf("sizes    version=%d input_frame=%d event=%d spec=%d events=%d(cap %d)\n",
+		sizes.Version, sizes.InputFrame, sizes.Event, sizes.Spec,
+		sizes.EventBuf, sizes.EventCap())
+	fmt.Printf("sizes    state=%d scratch=%d teams=%d worms=%d weapons=%d segments=%d\n",
+		sizes.State, sizes.Scratch, sizes.MaxTeams, sizes.MaxWorms,
+		sizes.MaxWeapons, sizes.SegmentCount)
+	fmt.Printf("sizes    golden ticks=%d seed=%#x map=%#x hash=%#016x\n",
+		sizes.GoldenTicks, sizes.GoldenSeed, sizes.GoldenMapSeed, sizes.GoldenHash)
+	if len(bad) != 0 {
+		for _, b := range bad {
+			fmt.Printf("sizes    FAIL  %s\n", b)
+		}
+		os.Exit(1)
+	}
+	fmt.Printf("sizes    %d exports, no imports, the mirror matches  OK\n", mod.Exports())
+}
+
+// accept 把每一条新连接交给房间。
+//
+// 它**不做握手**：席位占用是房间状态，而房间状态只属于 `Run` 那个
+// goroutine（§7.2 第一层）。`Join` 只起读写两个 goroutine，让第一条
+// `Hello` 自己走进队列。
+func accept(ln net.Listener, host *core.RoomHost) {
+	for {
+		raw, err := ln.Accept()
+		if err != nil {
+			return // 房间收场时 listener 被关掉，这是正常退出。
+		}
+		host.Join(wire.NewConn(raw))
+	}
+}
+
+func pickSeed(hex string, fallback uint64) uint64 {
+	if hex == "" {
+		return fallback
+	}
+	v, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(hex, "0x"), "0X"), 16, 64)
+	if err != nil {
+		die("%q is not a hex seed: %v", hex, err)
+	}
+	return v
+}
+
+func wantHash(spec string, golden uint64) (uint64, error) {
+	if spec == "golden" {
+		return golden, nil
+	}
+	return strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(spec, "0x"), "0X"), 16, 64)
+}
+
+func parseTicks(csv string) ([]uint32, error) {
+	if csv == "" {
+		return nil, nil
+	}
+	var out []uint32
+	for part := range strings.SplitSeq(csv, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		v, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not a tick: %w", part, err)
+		}
+		out = append(out, uint32(v))
+	}
+	return out, nil
+}
+
+// logf 带毫秒时间戳 —— 一次重连的诊断第一句话是"它什么时候掉的"。
+func logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "%s  %s\n",
+		time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+}
+
+// die 是宿主自己没跑起来时的出口（退出码 2）。
+//
+// 和闸失败（退出码 1）的区别：1 说"sim 或者协议不对"，2 说"这个程序
+// 没法回答那个问题"。证伪闸要求区分这两件事 —— `-bad-version` 那条闸
+// 断言客户端 exit 2 **而服务端活着**，而如果两种失败共用一个退出码，
+// 那条断言就没有意义。
+func die(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "roomd: %s\n", fmt.Sprintf(format, args...))
+	os.Exit(2)
+}

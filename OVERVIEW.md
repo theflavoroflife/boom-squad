@@ -978,6 +978,95 @@ fn validate(i: &Intent, ctx: &BattleCtx) -> Result<(), RejectReason> {
 
 实测量级应该能压到几十 KB。**这条路径不在热路径上**，一局只会发生几次。
 
+#### 实现记录（2026-11-05）：落地的数据平面，以及上面那个代码块为什么是假的
+
+M4 第一刀（`hosts/roomd` + `hosts/roomcli`）把这一节真的实现了一遍。**上面那个 `Intent` / `InputFrameHeader` 的代码块已经过期**，照着它写协议的人会写出一个不存在的结构。原文留着（它记录了当时的推理，而那条推理没错），这里补上落地的形状。
+
+##### 一个扁平的 20 字节帧，没有头
+
+`Intent`（16 B）+ `InputFrameHeader`（8 B）这个两层结构**没有落地**。落地的是一个扁平结构（`crates/sim/src/input.rs:77`）：
+
+```rust
+#[repr(C)]
+pub struct InputFrame {
+    pub tick:   u32,   // 这一帧在哪个 tick 生效
+    pub angle:  u16,   // Angle，环绕语义
+    pub power:  u16,
+    pub x:      i16,   // Move 的方向：-1 / 0 / +1
+    pub y:      i16,
+    pub weapon: u16,
+    pub kind:   u8,    // IntentKind: Move/Aim/Fire/UseItem/EndTurn = 1..=5
+    pub slot:   u8,    // 席位＝队伍
+    _pad:       [u8; 4],
+}   // 20 字节
+```
+
+为什么扁平比两层好，是两件事：
+
+- **`tick` 在每一帧里**，所以一批帧不必属于同一个 tick。`Confirm` 一次就能带上好几个 tick 的帧，而两层结构要么一个 tick 发一条消息，要么在信封里再套一层计数
+- **`slot` 在每一帧里**，所以权威日志是一串自足的帧。`.wrpl` 因此就是「128 字节头 + n × 20 字节」，没有第三种布局（§10）
+
+代价是每帧多 4 字节 padding，而它**进哈希**，所以收端必须校验它是零 —— 否则 padding 就成了一条安静的将来不兼容通道。
+
+##### `slot` 是席位＝队伍，不是虫子槽位
+
+这一条值得单独写出来，因为它决定了「一局两个人怎么分 golden 那 14 条输入」：`turn.rs:149` 的 `accepts_from` 判的是 `slot == team_of(self.worm)`。所以房间的席位上限是 `sim_max_teams()`（4），不是 `sim_max_worms()`（16）。
+
+##### 信封：TCP 没有分帧
+
+上面那个信封假设了 WebSocket —— 它自带分帧，所以一个 WS 二进制消息就是一个信封。`roomd` 跑在裸 TCP 上，于是多一个 4 字节长度前缀：
+
+```
+[u32 len][u8 channel][u8 type][u16 flags][payload...]      len = 4 + len(payload)
+```
+
+`len` 把自己之后的四个字节也算进去（channel + type + flags），所以它是「信封体 + 载荷」的长度。上限 1 MiB —— 最大的一条消息是快照（531,248 字节）。
+
+`channel 1`（控制平面）在这一刀里**不实现**，收到就 `Reject(BadChannel)`：响亮地不支持，而不是安静地忽略。
+
+##### 落地的消息表
+
+| type | 方向 | 载荷 | 字节 |
+|---|---|---|---|
+| `01 Hello` | C→S | `{sim_version u32, _pad u32, behavior_hash u64, room u64, seat u8, _pad[3], have_tick u32}` | 32 |
+| `02 Welcome` | S→C | `{seat u8, _pad[3], start_tick u32, map_seed u64, spec[24]}` | 40 |
+| `03 Intent` | C→S | 一个 `InputFrame`，`slot` 必须是 0，`tick` 是**提议**（见下） | 20 |
+| `04 Confirm` | S→C | `{upto_tick u32, count u16, _pad u16}` + count × `InputFrame` | 8+20n |
+| `05 TurnHash` | S→C | `{tick u32, segs u32, hash u64}` + segs × u64 | 16+8n |
+| `06 HashReport` | C→S | 同上 | 16+8n |
+| `07 Snapshot` | S→C | `{tick u32, len u32}` + `sim_state_size()` 字节 | 8+531248 |
+| `08 Bye` | S→C | `{reason u8, _pad[3], winner i32}` | 8 |
+| `09 Reject` | S→C | `{reason u8, _pad[3]}` | 4 |
+| `0A Ready` | C→S | 空 | 0 |
+
+和计划相比三处偏差，每一处都有一个让它必须这样的理由：
+
+1. **`Intent.tick` 是客户端提议的最早生效 tick，不是必须为零。** 计划里只有「尽快」语义（服务端盖 `cur + Delay`）。但这一刀的主闸是「三方终局哈希 == `sim_golden_hash()`」，而 golden 的 14 条输入落在 tick 1、20、22… 上 —— 只有尽快语义的话，第一条意图最早也只能落在 tick 6，于是**那一局在网络上根本不可复现**，主闸要么换一个服务端自己算出来的期望答案（永远通过），要么不存在。
+
+   放宽的只有「客户端完全不能表达时间」这一句，没有放松任何安全性质：`slot` 仍然必须是 0，预约窗口有界（`confirmedUpto < tick <= cur + MaxSchedule`，240 tick = 4 秒 < 一个回合），服务端仍然是唯一的定序者，而「轮不到你」仍然由 sim 自己判。`tick == 0` 仍然是尽快，而且那条路径由 `worms.TestLoopbackASAP` 单独覆盖 —— golden 剧本一次都不走它。
+
+2. **多一条 `0A Ready`。** 房间等全部席位 Ready 才开局。这既让 tick 1 可预约（开局前 `confirmedUpto = -1`），也本来就是对的：没人会在客户端还没装完场景的时候开球。
+
+3. **`TurnHash` / `HashReport` 从 16 字节变成 16 + 8n**，带上 7 个分段哈希。证伪闸（`-drop-frame`）要求一次分叉能报出**分段名**，而只有总哈希的话，一次分叉的全部信息就是「散了」。
+
+##### 确认窗口，以及一个量出来的事实：客户端会跑在服务端前面
+
+```
+Delay = ConfirmEvery = 6 tick（100 ms @ 60 Hz）
+
+tick T 期间到达的尽快意图 → 盖上 tick = T + Delay，校验，进权威日志
+T % 6 == 0 时广播 Confirm{upto = T + Delay - 1, 这一窗口里新定下来的帧}
+客户端只许 step 到 upto
+```
+
+可靠性论证一行话：任何在 tick T 或之后到达的意图都被盖上 ≥ T+Delay，所以在 tick T 这一刻，「tick < T+Delay 的帧集合」已经终局 —— `upto = T+Delay-1` 是服务端守得住的许诺。
+
+**而这里有一个实现时才发现的推论**：`upto` 是一个**许可**，所以一个一收到 `Confirm` 就 step 到底的客户端**最多领先服务端 `Delay-1` = 5 个 tick**。于是一条回合边界的哈希自报完全可以在服务端自己走到那个 tick 之前到达。
+
+第一版把「我这里没有这个 tick 的哈希」直接记成分叉，结果 golden 那一局的 **5 个回合边界全部**报成假分叉（服务端的日志里，客户端的自报比它自己的 `turn tick=455` 早 25 ms）。一道会假阳的闸最后总是被人加上 `|| true`，所以现在超前的自报先存着（`worms.claim`），等服务端走到那一刻再判；服务端已经走过、却没有回合边界的自报才是真分叉。
+
+**没有预测、没有回滚**（`sim_begin_speculation` 按 §16.4 留到 M4.5），所以**自己的准星也有这 100 ms 延迟**。回合制游戏里可接受，但这是一个要说出来的事实，不是一个让人自己发现的现象。
+
 ### 5.5 作弊面
 
 
@@ -1788,6 +1877,18 @@ M3  确定性验收门：CI 四目标 × 三预填 = 12 次 hash 比对 + 录像
        §16.1 的版本归档和一个壳，不是 sim 这边的东西
 
 M4  Go 服务端 + wazero + 房间 + 网络对战（两人联机）
+    └─ **第一刀 ✅ 2026-11-05（无头）**：`hosts/roomd` + `hosts/roomcli`，
+       `core/`（RoomLogic / TickDriver / Recorder / RoomCaps / wire）+
+       `worms/`（simhost / msg / LockstepRoom / record）。判据不是宿主自己
+       算出来的：**三个进程**（一个服务端 + 两个客户端）各自独立 step 900
+       tick，三个终局哈希都等于 `sim_golden_hash()`，而权威输入在那条 TCP
+       连接上只传过一次。见 §5.4 的实现记录
+    └─ 闸表 `scripts/roomd-gates.sh`：**6 条绿 + 6 条必须红**
+       （bad-version / bad-behavior / stamp-tick / spoof-seat /
+       drop-frame / skip-intent）。写它的时候 `-skip-intent` 真的没红过
+       —— 另一条发送路径绕过了那个开关，于是五条"绿"当时一文不值
+    └─ 剩下的：`sim-dev --connect`（第二刀，有头），预测 + 回滚（M4.5，
+       §16.4），bot 填席位（M4.5），gate / match / 大厅（M5）
 
 M5  gate + match + 账号 + 大厅 + L1b 经济与进度（§20）
     └─ 验收走 §20.10 的五道证伪闸，其中两道是"把机制拆掉必须变红"的配对验证
@@ -2431,6 +2532,26 @@ battle 的全部 I/O：
 
 清零是必须的，不能依赖 `sim_init` 覆盖了每个字节——那是个靠人记住的约定，不是机制。一局残留数据泄漏到下一局是最难查的一类 bug。
 
+##### 实现记录（2026-11-05）：按这个理由推迟，不是忘了
+
+M4 第一刀**没有实现池化**：`roomd` 编译 wasm 一次（`worms/simhost` 里的
+`Module`），然后每个房间 `InstantiateModule` 一个独立实例，房间退出时关掉。
+
+推迟的理由是两边各一句话：
+
+- **收益要到约 1000 房间才出现。** 一次实例化实测是毫秒级，而一局 20 分钟
+  —— 在这一刀能跑到的房间数下，省下的那点时间在噪声里
+- **它的风险正好是另一道闸在防的东西。** 池化复用的那一局是跨局残留唯一的
+  真实出场时刻之一（§3.5b 那段说过另一个是玩家重连）。rejoin 那道闸能抓它，
+  但先有闸、后有池，顺序不能反
+
+所以这一条不是漏掉的一道优化，是一个有日期的决定 —— 这段话存在的目的就是
+让将来读到「每局都 Instantiate」的人不必再推一遍这个结论。
+
+而上面那条"清零是必须的"在这一刀里已经**不是靠人记住**了：`sim_init` 写满
+整个 `State` 这件事由 §3.5b 的分段哈希 + rejoin 闸验证，而 roomd 的
+`-rejoin-at` 闸把它推到了 531,248 字节逐字节相同 —— 包括不属于任何分段的
+那些字节。
 
 ### 17.9 完整落库流程
 
@@ -3135,12 +3256,12 @@ type RoomCaps struct {
 
 | 现在写 | 现在不写 |
 |---|---|
-| 三个接口定义 + `RoomCaps` | FixedRateDriver / SnapshotDeltaRecorder（`panic("not implemented")`） |
-| `RoomHost`：goroutine、有界 channel、席位、超时闸、panic 隔离、录像、结算投递 | AOI、实体系统、插值 / 延迟补偿 |
-| LockstepDriver + InputOnlyRecorder | `WriteBehind` 的 EntityStore（留枚举，default 分支 panic） |
+| 三个接口定义 + `RoomCaps`（**✅ 2026-11-05**：`core/room.go`） | FixedRateDriver / SnapshotDeltaRecorder（`panic("not implemented")`） |
+| `RoomHost`：goroutine、有界 channel、席位、超时闸、panic 隔离、录像、结算投递（**✅ 2026-11-05**：`core/host.go`） | AOI、实体系统、插值 / 延迟补偿 |
+| LockstepDriver + InputOnlyRecorder（**✅ 2026-11-05**：`core/driver.go` / `worms/record.go`） | `WriteBehind` 的 EntityStore（留枚举，default 分支 panic） |
 | **L1a 身份与社交**独立 module（可外置） | 语义化版本、迁移指南、文档站、配置化、热加载、脚本层 |
 | **L1b 经济与进度**：只写机制（行级事务 / ledger / 幂等键） | 物品模型、货币种类、任务结构——这些是 L3 |
-| CI 依赖方向检查 | `ItemInstance` 背包模型 |
+| CI 依赖方向检查（**✅ 2026-11-05**：两个 CI 文件的 `roomd` job） | `ItemInstance` 背包模型 |
 
 > **"可维护"在只给自己用的框架里，意思是「删起来便宜」，不是「扩起来容易」。**
 > 开源框架能活下来，靠的是有人的工资绑在上面（skynet：小 C 内核 + 作者自己在用；Nakama：公司的开源内核；Colyseus：单一清晰抽象 + 托管收入；OpenRA：有人真的在玩；Pomelo：撤资即死），不是因为设计得好。自用框架没有这笔工资，所以唯一能长期成立的性质是**删除成本低**——这正是"只定接缝、不做抽象 + CI 强制依赖方向"的理由。
@@ -3159,6 +3280,35 @@ go list -deps ./core/... | grep -q '/worms/' && { echo "core 被游戏逻辑污�
 module  game-server-core    ← 绝不 import 任何游戏逻辑（CI 强制）
 module  worms               ← import core，实现 RoomLogic
 ```
+
+#### 实现记录（2026-11-05）：一个 module，三个 package，箭头照样只朝一个方向
+
+M4 第一刀落地的是**一个 Go module** 里的三个顶层 package，不是上面那两个
+module：
+
+```
+gitlab.papegames.com/xingyin/boom-squad
+  core/     ← 绝不 import worms/ 或 hosts/（CI 强制）
+  worms/    ← import core，实现 RoomLogic
+  hosts/    ← 可执行程序：roomd / roomcli / wazero-check / wazero-ffi
+```
+
+拆成两个 module 的那天是 core 真要独立成仓库的那天。在那之前，两个 module
+买到的只有两份 `go.mod` 和一次 `replace` 指令 —— 而**要守的那条性质和
+module 边界无关**：
+
+```bash
+go list -deps ./core/... | grep -q '/worms/\|/hosts/'   # 非空就失败
+```
+
+这一行在两个 CI 文件里都跑（`roomd` job）。`hosts/` 也进了 grep：上面那段
+原文只写了 `/worms/`，而一个从 `core` 反向 import 具体宿主的 import 同样是
+把箭头掉过头来。
+
+**这条检查刻意不在 `lint` 里**，虽然它看起来属于那里：`lint` 跑在
+`rust:1.99.1-bookworm` 上，那个镜像里没有 Go 工具链。放进去的结果是一个
+`go: command not found`，而那种红和"分层被破坏了"长得完全不一样 —— 一道会
+因为无关原因变红的闸，最后总是被人加上 `|| true`。
 
 ### 18.7 因通用化重开的结论
 

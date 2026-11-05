@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+#
+# roomd-gates.sh —— M4 第一刀的闸表。
+#
+# 退出码非零 = 有闸坏了。**包括那六条必须红的** —— 它们红不了，上面那
+# 六条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 一回事）。
+#
+# 跑法：
+#   cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+#   ./scripts/roomd-gates.sh
+#
+# 环境变量：
+#   WASM   sim_ffi.wasm 的路径（默认 target/wasm32-.../release/sim_ffi.wasm）
+#   HZ     模拟频率（默认 120 —— 见下面那段"为什么不是 60"）
+#
+# ## 为什么是 120 Hz 而不是 TickHz
+#
+# 这张表要跑十来局 900 tick，60 Hz 下就是三分钟的等待。120 Hz 不改变
+# 任何被断言的东西：锁步的确认窗口是按 **tick** 数的，墙上时间只决定
+# 一局跑多久。真正和速率有关的那个数是客户端的 `LeadTicks`，而它也是
+# 按 tick 算的。
+#
+# 一局**不**跑成"尽可能快"（`-hz 0`）：那样服务端会在客户端连上来之前
+# 就把 900 tick 跑完，于是这张表测的是录像回放而不是联机。
+
+set -u
+
+cd "$(dirname "$0")/.." || exit 2
+ROOT=$(pwd)
+
+WASM=${WASM:-$ROOT/target/wasm32-unknown-unknown/release/sim_ffi.wasm}
+HZ=${HZ:-120}
+GOLDEN=0xe77e7b8f50af16a3
+
+# TURNS 是 golden 那一局里的回合边界数。
+#
+# **这个数是量出来的，不是算出来的**：golden 跑 900 tick，而第 6 个回合
+# 在那时还没结束，所以它不是"回合数"。实测的五个边界在 tick 169、245、
+# 384、455、815。理由同 `golden.rs` 的 `T2`/`T3`/`T4`/`T6`：没量过的数
+# 不写进判据。
+TURNS=5
+
+# REJOIN_AT / CMP_AT 是 rejoin 那道闸的两个 tick。
+#
+# `CMP_AT` 必须**大于** `REJOIN_AT`，否则逐字节比发生在断线之前，而那
+# 条断言和重连没有任何关系（`roomcli` 自己也会拒绝这种组合）。
+REJOIN_AT=162
+CMP_AT=279
+
+if [ ! -f "$WASM" ]; then
+	echo "roomd-gates: $WASM is missing" >&2
+	echo "  build it with: cargo build --release -p sim-ffi --target wasm32-unknown-unknown" >&2
+	exit 2
+fi
+
+WORK=$(mktemp -d) || exit 2
+trap 'rm -rf "$WORK"' EXIT
+
+ROOMD=$WORK/roomd
+ROOMCLI=$WORK/roomcli
+go build -o "$ROOMD" ./hosts/roomd || exit 2
+go build -o "$ROOMCLI" ./hosts/roomcli || exit 2
+
+# 每一局换一个端口：上一局的 listener 可能还在 TIME_WAIT 里，而一次
+# "端口被占"长得和"服务端没起来"一模一样。
+PORT=7830
+port() {
+	PORT=$((PORT + 1))
+	echo "$PORT"
+}
+
+# 一局最多跑多久。900 tick @ 120 Hz = 7.5 秒，所以 60 秒是"卡住了"而
+# 不是"慢"。没有这一下的那天，一次死锁表现为 CI 跑满它自己的超时。
+LIMIT=60
+
+pass=0
+fail=0
+ok() { printf 'gate     %-12s %s  OK\n' "$1" "$2"; pass=$((pass + 1)); }
+no() { printf 'gate     %-12s FAIL  %s\n' "$1" "$2"; fail=$((fail + 1)); }
+
+# want 断言一段输出里有某一行。
+want() { # want <gate> <file> <pattern> <说明>
+	if grep -qF -- "$3" "$2"; then
+		return 0
+	fi
+	no "$1" "$4 (no line matching: $3)"
+	sed 's/^/           | /' "$2" >&2
+	return 1
+}
+
+# zero / nonzero 断言退出码。
+zero() { # zero <gate> <code> <说明>
+	[ "$2" -eq 0 ] && return 0
+	no "$1" "$3 exited $2, want 0"
+	return 1
+}
+nonzero() { # nonzero <gate> <code> <说明>
+	[ "$2" -ne 0 ] && return 0
+	no "$1" "$3 exited 0, but this gate must be RED"
+	return 1
+}
+
+echo "roomd-gates: $WASM at ${HZ} Hz"
+
+# ── 1/2. imports + sizes ────────────────────────────────────────
+#
+# 一次调用，两条断言。`-sizes` 不开端口，所以这两条不受时序影响。
+
+"$ROOMD" -wasm "$WASM" -sizes >"$WORK/sizes.out" 2>&1
+code=$?
+if zero sizes "$code" "roomd -sizes"; then
+	want sizes "$WORK/sizes.out" "the mirror matches  OK" \
+		"the host's protocol mirror does not match sim_*_size()" &&
+		ok sizes "$(grep -c '^sizes' "$WORK/sizes.out") lines checked"
+fi
+want imports "$WORK/sizes.out" "no imports" \
+	"sim_ffi.wasm must import nothing (§3.3)" &&
+	ok imports "sim_ffi.wasm imports nothing"
+
+# ── 3/4. 3way + turnhash ────────────────────────────────────────
+#
+# 同一局的两组断言：三个终局哈希都等于 `sim_golden_hash()`（3way），
+# 而且两个客户端各自比过全部 TURNS 个回合边界、零不符（turnhash）。
+#
+# 为什么必须有 turnhash：§3.5 那条 —— 一个从不换手、谁也不掉血的场景
+# 的终局哈希一样稳定。只看终局的那天，一个"从头到尾什么都没发生"的
+# bug 会让 3way 全绿。
+
+P=$(port)
+REPLAY=$WORK/match.wrpl
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -v \
+	-expect golden -record "$REPLAY" >"$WORK/3way.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	>"$WORK/3way.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/3way.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+three=1
+zero 3way "$srvcode" "roomd" || three=0
+zero 3way "$c0code" "seat 0" || three=0
+zero 3way "$c1code" "seat 1" || three=0
+for f in srv c0 c1; do
+	want 3way "$WORK/3way.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash()" || three=0
+done
+want 3way "$WORK/3way.srv" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || three=0
+[ $three -eq 1 ] && ok 3way "server + seat 0 + seat 1 all on $GOLDEN"
+
+turn=1
+for f in c0 c1; do
+	want turnhash "$WORK/3way.$f" "$TURNS turns  OK" \
+		"$f did not compare $TURNS turn boundaries" || turn=0
+done
+seen=$(grep -c '^[0-9:.]*  turn     tick=' "$WORK/3way.srv")
+if [ "$seen" -ne "$TURNS" ]; then
+	no turnhash "the room broadcast $seen turn hashes, want $TURNS"
+	turn=0
+fi
+[ $turn -eq 1 ] && ok turnhash "$TURNS boundaries, both seats agreed on every one"
+
+# ── 5. replay ───────────────────────────────────────────────────
+#
+# **另一个进程、另一个 wazero 实例。** 同进程里放的话，上一局留在实例
+# 里的字节可能正好补上录像里缺的东西 —— 那样这道闸证明的是"这台机器
+# 现在能放它"，不是"这份录像是自足的"。
+
+if [ -f "$REPLAY" ]; then
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$REPLAY" -expect golden \
+		>"$WORK/replay.out" 2>&1
+	code=$?
+	if zero replay "$code" "roomcli -replay"; then
+		want replay "$WORK/replay.out" "hash  $GOLDEN  OK" \
+			"the recording did not replay to sim_golden_hash()" &&
+			ok replay "$(stat -c %s "$REPLAY") bytes replayed in a fresh process"
+	fi
+else
+	no replay "roomd never wrote $REPLAY"
+fi
+
+# ── 6. rejoin ───────────────────────────────────────────────────
+#
+# 席位 1 在 tick REJOIN_AT 掉线、重连、收快照 + 后续全部权威帧，然后在
+# tick CMP_AT 上和服务端广播的那份 `State` **逐字节**比。
+#
+# 逐字节而不是比哈希：哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，而这道闸
+# 要问的恰恰是"有没有字节不在任何分段里"。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" \
+	-expect golden -snapshot-at "$CMP_AT" >"$WORK/rejoin.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	>"$WORK/rejoin.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-rejoin-at "$REJOIN_AT" -cmp-at "$CMP_AT" >"$WORK/rejoin.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+rj=1
+zero rejoin "$srvcode" "roomd" || rj=0
+zero rejoin "$c0code" "seat 0" || rj=0
+zero rejoin "$c1code" "seat 1" || rj=0
+want rejoin "$WORK/rejoin.c1" "cmp   tick=$CMP_AT" \
+	"seat 1 never compared State at tick $CMP_AT" || rj=0
+want rejoin "$WORK/rejoin.c1" "bytes identical  OK" \
+	"the resumed seat's State is not byte-for-byte the server's" || rj=0
+want rejoin "$WORK/rejoin.c1" "hash  $GOLDEN  OK" \
+	"the resumed seat did not finish on sim_golden_hash()" || rj=0
+[ $rj -eq 1 ] && ok rejoin "seat 1 dropped at $REJOIN_AT, identical at $CMP_AT"
+
+# ── 7/8. 握手级拒绝（必须红）───────────────────────────────────
+#
+# 这两条的形状是"坏客户端死了，**而服务端活着**"：一个把每一次坏握手
+# 都变成一局崩掉的服务端，和一个什么都不检查的服务端一样坏。
+#
+# 所以坏客户端先跑完（它在握手上就退 2，不占席位），然后两个正常客户端
+# 把这一局打完 —— 服务端那个 `OK` 就是"它活着"的证据。
+
+handshake_red() { # handshake_red <gate> <flag> <reason>
+	local gate=$1 flag=$2 reason=$3
+	local p
+	p=$(port)
+	"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$p" -hz "$HZ" -expect golden \
+		>"$WORK/$gate.srv" 2>&1 &
+	local srv=$!
+	sleep 1
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$p" -seat 0 "$flag" \
+		>"$WORK/$gate.bad" 2>&1
+	local badcode=$?
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$p" -seat 0 \
+		>"$WORK/$gate.c0" 2>&1 &
+	local c0=$!
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$p" -seat 1 \
+		>"$WORK/$gate.c1" 2>&1
+	local c1code=$?
+	wait $c0
+	local c0code=$?
+	wait $srv
+	local srvcode=$?
+
+	local good=1
+	nonzero "$gate" "$badcode" "the bad client" || good=0
+	if [ "$badcode" -ne 2 ]; then
+		no "$gate" "the bad client exited $badcode, want 2 (a handshake refusal)"
+		good=0
+	fi
+	want "$gate" "$WORK/$gate.bad" "Reject $reason" \
+		"the server did not answer with Reject($reason)" || good=0
+	zero "$gate" "$srvcode" "roomd (it must survive a bad handshake)" || good=0
+	zero "$gate" "$c0code" "seat 0" || good=0
+	zero "$gate" "$c1code" "seat 1" || good=0
+	want "$gate" "$WORK/$gate.srv" "hash  $GOLDEN  OK" \
+		"the match did not finish after the bad handshake" || good=0
+	[ $good -eq 1 ] && ok "$gate" "Reject($reason), client exit 2, the match still ran"
+}
+
+handshake_red bad-version -bad-version VersionSkew
+handshake_red bad-behavior -bad-behavior BehaviorSkew
+
+# ── 9/10. 局中拒绝（必须红）────────────────────────────────────
+#
+# 这两条的形状是"被拒绝的那一帧**没有**进权威日志"：客户端退 1（它收到
+# 了 Reject，而一个行为正确的客户端从来不会），而这一局仍然以
+# `sim_golden_hash()` 结束。
+#
+# 后半句是重点。一条被拒绝的意图如果照样进了日志，这一局会以另一个
+# 哈希结束 —— 而那意味着任何客户端都能靠发坏帧改变别人的对局。
+
+inmatch_red() { # inmatch_red <gate> <flag...> <reason>
+	local gate=$1 flag=$2 reason=$3
+	local p
+	p=$(port)
+	"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$p" -hz "$HZ" -expect golden \
+		>"$WORK/$gate.srv" 2>&1 &
+	local srv=$!
+	sleep 1
+	# shellcheck disable=SC2086
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$p" -seat 0 $flag \
+		>"$WORK/$gate.c0" 2>&1 &
+	local c0=$!
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$p" -seat 1 \
+		>"$WORK/$gate.c1" 2>&1
+	local c1code=$?
+	wait $c0
+	local c0code=$?
+	wait $srv
+	local srvcode=$?
+
+	local good=1
+	nonzero "$gate" "$c0code" "seat 0" || good=0
+	if [ "$c0code" -ne 1 ]; then
+		no "$gate" "seat 0 exited $c0code, want 1 (a self-checked failure)"
+		good=0
+	fi
+	want "$gate" "$WORK/$gate.c0" "Reject $reason" \
+		"the server did not answer with Reject($reason)" || good=0
+	# 这一局照样打完，而且照样是 golden —— 被拒的帧不进日志。
+	zero "$gate" "$srvcode" "roomd" || good=0
+	zero "$gate" "$c1code" "seat 1" || good=0
+	want "$gate" "$WORK/$gate.srv" "hash  $GOLDEN  OK" \
+		"a rejected frame changed the match" || good=0
+	want "$gate" "$WORK/$gate.c0" "hash  $GOLDEN  OK" \
+		"the rejected seat's own match changed" || good=0
+	[ $good -eq 1 ] && ok "$gate" "Reject($reason), exit 1, the match stayed on $GOLDEN"
+}
+
+inmatch_red stamp-tick -stamp-tick BadStamp
+inmatch_red spoof-seat "-spoof-seat 1" NotYourSeat
+
+# ── 11. drop-frame（必须红）────────────────────────────────────
+#
+# 客户端扔掉一条收到的权威帧 → 它的世界和服务端的分道扬镳。断言的不是
+# "它失败了"，而是**失败说出了哪一段** —— §3.5b 的分段哈希就是为这一刻
+# 存在的：一句"总哈希不等"只能说明散了。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	>"$WORK/drop.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 -drop-frame 1 \
+	>"$WORK/drop.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/drop.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+dr=1
+nonzero drop-frame "$c0code" "seat 0" || dr=0
+want drop-frame "$WORK/drop.c0" "diverged segments:" \
+	"the failure did not name the segments that differ (§3.5b)" || dr=0
+# 服务端也必须报出来：一个只有客户端自己知道的分叉等于没人知道。
+nonzero drop-frame "$srvcode" "roomd" || dr=0
+want drop-frame "$WORK/drop.srv" "client hash report(s) did not match" \
+	"the room did not notice the divergence" || dr=0
+# 席位 1 没动过，它的那一局必须照样是 golden —— 一个客户端的分叉不许
+# 传染给别人。
+zero drop-frame "$c1code" "seat 1 (an untouched seat must stay green)" || dr=0
+[ $dr -eq 1 ] && ok drop-frame "both sides reported the divergence, by segment name"
+
+# ── 12. skip-intent（必须红）───────────────────────────────────
+#
+# 少发一条意图 → 这一局和 golden 不是同一局了，而且**三方一致地**不是。
+# 所以断言的是"`-expect golden` 红了"，不是"三方对不上" —— 后者反而
+# 必须仍然成立，因为锁步还在工作。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	>"$WORK/skip.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 -skip-intent 1 \
+	>"$WORK/skip.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/skip.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+sk=1
+nonzero skip-intent "$srvcode" "roomd" || sk=0
+want skip-intent "$WORK/skip.srv" "FAIL" \
+	"the room finished on sim_golden_hash() with an input missing" || sk=0
+nonzero skip-intent "$c0code" "seat 0" || sk=0
+nonzero skip-intent "$c1code" "seat 1" || sk=0
+# 锁步仍然成立：服务端看到的分叉次数必须是 0。三方一致地跑了另一局，
+# 不是三方各跑了一局。
+want skip-intent "$WORK/skip.srv" "diverged=0" \
+	"a missing intent must change the match, not desynchronise it" || sk=0
+[ $sk -eq 1 ] && ok skip-intent "a missing intent changed the hash, lockstep held"
+
+# ── 收场 ────────────────────────────────────────────────────────
+
+echo
+if [ $fail -ne 0 ]; then
+	echo "roomd-gates: $pass passed, $fail FAILED"
+	exit 1
+fi
+echo "roomd-gates: $pass gates passed (6 green + 6 that had to be red)"

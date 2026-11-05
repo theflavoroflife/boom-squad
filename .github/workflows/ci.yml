@@ -162,6 +162,52 @@ jobs:
 
       - run: go vet ./...
 
+  # ── M4：房间 + 锁步 + 两人联机 ───────────────────────────────────
+  #
+  # 这个 job 回答的是另一个问题：**同一份 sim，三个进程，一条 TCP 连接，
+  # 还算出同一个哈希吗**。上面那几列换的是目标和宿主，这一列换的是
+  # "谁在驱动它" —— 一个服务端 + 两个客户端各自独立地 step，而权威输入
+  # 只在线路上传过一次。
+  #
+  # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
+  # `sim_golden_hash()` —— sim 里写死的那个常量。
+  roomd:
+    name: roomd gates (6 green + 6 that must be red)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: roomd
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: go.sum
+
+      - run: cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+
+      # 跳过 = 失败。`worms/room_test.go` 的 `testModule` 在本地找不到
+      # `sim_ffi.wasm` 时跳过（那种红会被人学会忽略），而一个在 CI 里也
+      # 只是跳过的测试**等于没有测试**。
+      - name: go test (loopback lockstep, asap stamping)
+        run: go test ./core/... ./worms/...
+        env:
+          WORMS_REQUIRE_WASM: "1"
+
+      # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
+      - name: core must not import game logic
+        run: |
+          if go list -deps ./core/... | grep -q '/worms/\|/hosts/'; then
+            echo "core imports game logic, but §18 says the arrow only points one way:"
+            go list -deps ./core/... | grep '/worms/\|/hosts/'
+            exit 1
+          fi
+
+      # 六条绿 + 六条**必须红**。后六条红不了，前六条绿就不说明任何事情。
+      - name: roomd gate table
+        run: bash scripts/roomd-gates.sh
+
   matrix:
     name: determinism matrix (12 cells)
     needs: [lint, native, wasm]

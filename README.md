@@ -91,7 +91,7 @@ darwin。所以第 3 列记成 ⚠️ 而不是 ✅，缺的那一半只能靠�
 它是替身而不是新维度。
 
 一句关于这个"绿"的说明：它蕴含哈希相等，不只蕴含进程退出了。
-`sim-check` 在 `RESULT FAIL` 时 `exit(1)`，两个 Go 宿主同样，而
+`sim-check` 在 `RESULT FAIL` 时 `exit(1)`，四个 Go 宿主同样，而
 `.gitlab-ci.yml` 里那行 `test -s ticks10k.hash` 专门挡住"期望值是空串
 所以什么都没比"这条假绿路径 —— 一个永远通过的闸和没有闸是一回事。
 
@@ -166,16 +166,61 @@ allocator）。
 | `loc` | 用户可见文字的字符串表。`no_std`，零依赖，默认英文 | `forbid` |
 | `gen-tables` | 生成 `sim/src/trig_table.rs`。跑一次，输出签进仓库 | 无 |
 
-Go 侧有两个程序，它们问的是**两个不同的问题**：
+Go 侧有四个程序，前两个问的是**两个不同的问题**：
 
 | 程序 | 问的问题 | 怎么拿到答案 |
 |---|---|---|
 | `hosts/wazero-check` | wasm 里的 sim 算出同一个哈希吗 | 跑 `sim-check.wasm`（WASI command module），解析它打印的文字，和原生那一列逐格比 |
 | `hosts/wazero-ffi` | 经 FFI 驱动它的那条管线对吗 | 跑 `sim_ffi.wasm`（没有 main、没有 stdout），自己在线性内存里开 arena，用**指针**调 `sim_step` / `sim_terrain_blit` |
+| `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
+| `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
 还是"是宿主把输入填错了"。
+
+后两个加起来回答第三个问题：**同一份 sim，三个进程，一条 TCP 连接，还算出
+同一个哈希吗**。判据不是宿主自己算出来的 —— 见下一节。
+
+## 跑一局联机对战
+
+```bash
+cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+
+# 一条命令把 12 道闸跑完（6 条必须绿 + 6 条必须红）
+bash scripts/roomd-gates.sh
+
+# 或者手动：一个服务端 + 两个客户端，打 golden 那一局
+go run ./hosts/roomd   -room 1 -seats 2 -hz 120 -v &
+go run ./hosts/roomcli -room 1 -seat 0 &
+go run ./hosts/roomcli -room 1 -seat 1
+```
+
+**第一局联机打的就是 golden 那一局**，所以期望答案不需要发明：golden 的 14
+条输入按 `InputFrame.slot`（**席位＝队伍**，不是虫子槽位）天然分成两份，
+三方跑完 900 tick 都必须打印同一个数：
+
+```
+server   hash  0xe77e7b8f50af16a3  OK
+client   hash  0xe77e7b8f50af16a3  OK
+client   hash  0xe77e7b8f50af16a3  OK
+```
+
+—— `sim_golden_hash()`，sim 里写死的那个常量。一份自己算出期望答案再和自己
+比的东西永远通过，而这里比的是另一个 crate 里的一个数。
+
+闸表里有六条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+`-spoof-seat` / `-drop-frame` / `-skip-intent`）。它们红不了，前六条绿就不说明
+任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过（另一条发送路径绕开了
+那个开关），而那一刻五条"绿"一文不值。
+
+另外两条值得知道的：
+
+- `go run ./hosts/roomd -sizes` 不开端口，只把宿主那份手抄的协议镜像和
+  `sim_*_size()` 逐个对一遍，并确认导入表为空
+- `-hz 120` 只是让 900 tick 的一局在 7.5 秒里跑完。**只有服务端有这个开关**
+  —— 客户端没有时钟，它 step 到哪取决于收到的 `Confirm{upto}`。锁步的窗口
+  按 **tick 数**算，墙上时间不进任何一条断言
 
 `sim` 是一份代码、三个宿主（`sim-dev` / Go+wazero / Unity）。
 三个宿主本身有价值：没有任何宿主能偷偷变成 `sim` 的隐含依赖。
