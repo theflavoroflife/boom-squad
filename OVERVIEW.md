@@ -1777,10 +1777,10 @@ M3  确定性验收门：CI 四目标 × 三预填 = 12 次 hash 比对 + 录像
     └─ 这是整个路线图里唯一不可调换的顺序
     └─ **分段哈希 + rejoin ✅ 2026-11-01**（§3.5b 的实现记录）：
        两侧各一份，且用注入 bug 验证过"只有它会变红"
-    └─ 矩阵目前是 **3 目标 × 3 预填 = 9 格**，其中 6 格（linux-gnu +
-       wasip1）**在 CI 里跑** —— `.gitlab-ci.yml` 2026-11-05 第一次全绿。
-       Windows 那三格手跑；缺的 arm64 一列卡在"没有 arm64 runner"，
-       不卡在代码
+    └─ 矩阵的 12 格现在是：**9 格原生验过**（linux-gnu + wasip1 在 CI 里，
+       windows-msvc 手跑），**第 3 列的指令集那一半由 aarch64 交叉编译
+       + qemu 在 CI 里覆盖**。缺的是 darwin ABI 那一半 —— 卡在"没有
+       Mac"，不卡在代码
     └─ **录像容器 `.wrpl` ✅ 2026-11-01**（§10 的实现记录）：golden 场景
        同时是一份录像，在 wasm 上经真实文件往返放出同一个哈希；
        11 种拒绝每一种都有用例，而其中一条检查曾经报过 FAIL
@@ -1809,11 +1809,11 @@ M0 的交付物**不是能跑的 demo，是一组被 CI 证明的性质**。六�
 | # | 判据 | 状态（更新至 2026-11-05） |
 |---|---|---|
 | ① | `cargo test` 通过 Fx 的 property test：结合律、饱和边界、除零、`isqrt` 精确性、**乘法走 i64 中间值且不溢出** | ✅ 136 个测试（M0 时 51 个，M1 时 78 个，M2 时 121 个），debug 和 release 同哈希 |
-| ② | **4 目标 × 3 种 scratch 预填 = 12 次运行**，同一份录像，12 个最终 State hash 全等 | ⚠️ **9 格 ✅**（windows-msvc + wasip1 + **linux-gnu**，× 3 预填）。Linux 那一列 2026-11-05 在 GitLab 的 runner 上第一次真跑过。缺的三格全在 arm64 一列 —— **没有 arm64 runner**，这是这一条唯一还缺的东西 |
+| ② | **4 目标 × 3 种 scratch 预填 = 12 次运行**，同一份录像，12 个最终 State hash 全等 | ⚠️ **9 格 ✅ 原生**（windows-msvc + wasip1 + **linux-gnu**，× 3 预填），**第 3 列的 3 格拿到 ISA 那一半**（交叉编到 `aarch64-unknown-linux-gnu` + qemu-user，哈希和 x86_64 逐位相同）。缺的是 `aarch64-apple-darwin` 的 **darwin ABI 那一半** —— 要一台 Mac，不是要写代码。qemu 不记成第 5 列：同一个指令集，是替身不是新维度 |
 | ③ | wazero 加载 `sim.wasm`，步进 10,000 tick，hash 与原生一致 | ✅ **两半都成立**：`sim-check.wasm`（WASI）和 `sim_ffi.wasm`（指针驱动，导入表为空）各跑 10 000 tick，哈希和原生逐位相同。见 `hosts/wazero-check` 和 `hosts/wazero-ffi` |
 | ④ | `sim-dev` 里：一发炮弹飞出去、挖出一个洞、洞的边缘是抗锯齿的 | ✅ **2026-11-01（M1）**：密度场地形、爆炸挖洞、软边。洞的边缘在窗口里是单独一个颜色（`C_TERRAIN_SOFT`），所以"软"是肉眼可验证的，不是一句承诺 |
 | ⑤ | **Unity 真机包能装能跑**，显示同一个洞，一条 protobuf 控制消息往返成功 | ⬜ 按 §0.5 降级为 PC 构建 |
-| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格里有 6 格在 CI 里了**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，四个 job 共 3 分 45 秒），覆盖 linux-gnu + wasip1 两列。剩下的：Windows 那三格仍是**开发机手跑**（没有 Windows runner），arm64 三格没有 runner。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
+| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格在 CI 里**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，五个 job 约 4 分钟），覆盖 linux-gnu、wasip1、以及 aarch64 的 ISA 那一半。剩下的：Windows 三格仍是**开发机手跑**（没有 Windows runner），darwin 那一半要一台 Mac。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
 
 **已经立住的额外机制**（不在原验收表里，但属于同一类）：
 
@@ -1872,14 +1872,14 @@ M2 的 sim 侧和 M1 一样，交付的**不是能玩的 demo，是一组被 CI 
 
 **M2 刻意没做的**（都是范围决定，不是遗漏）：击退（要给 `Worm` 加速度字段，会再动一次 `State` 布局）、手雷弹跳（要反射 + 能量损耗模型，而引信空爆已经够验状态机）、落水淹死（水位是一条**内容**，该和 `Rules` 一起进表）、把 `MAX_STEP` / `MAX_FALL` / `SETTLE_TICKS` 移进 `Rules` 内容块（§11，要先有上传口）。武器表和地图现在走 `sim_load_default_weapons` / `sim_load_test_map` 两个**内建**入口，它们的文档第一行就写着"这不是管线"。
 
-### M3 的验收标准（2026-11-05，三道闸全部有，第一道还缺 arm64）
+### M3 的验收标准（2026-11-05，三道闸全部有，第一道还缺 darwin 那一半）
 
 M3 交付的是**三道闸**，而它们攻击的是三件**互不蕴含**的事。这一点是整节的
 要点：前一道闸全绿不说明后一道会绿，所以三道都得在。
 
 | # | 判据 | 它攻击什么 | 状态 |
 |---|---|---|---|
-| ① | 4 目标 × 3 预填 = 12 格哈希全等 | 同一份输入在不同 CPU / 不同后端上算出不同结果 | ⚠️ **9 格 ✅**，其中 6 格在 CI 里（`.gitlab-ci.yml`，2026-11-05 第一次全绿）。缺的三格是 arm64 一列，卡在"没有 arm64 runner"——不卡在代码 |
+| ① | 4 目标 × 3 预填 = 12 格哈希全等 | 同一份输入在不同 CPU / 不同后端上算出不同结果 | ⚠️ **9 格原生 ✅**（其中 6 格在 CI 里，`.gitlab-ci.yml` 2026-11-05 第一次全绿），**第 3 列的 ISA 那一半也 ✅**（aarch64 交叉编译 + qemu，在 CI 里）。缺的是 darwin ABI 那一半，卡在"没有 Mac"——不卡在代码 |
 | ② | **分段哈希 + rejoin**（§3.5b） | 模拟把状态藏在 `State` 外面（静态变量、wasm global、跨调用的 `Scratch`） | ✅ 两侧各一份（`tests/rejoin.rs` 5 条用例 + `wazero-ffi` 的 `rejoin` 那一行），并用注入 bug 验证过"只有它会变红" |
 | ③ | **录像容器 `.wrpl`**（§10） | 一局在磁盘上待一段时间、被另一个进程读回来之后放不出原来那个结果 | ✅ golden 场景同时是一份录像；`wazero-ffi` 在 wasm 上经真实文件往返放出同一个哈希；11 种拒绝每一种都有用例 |
 

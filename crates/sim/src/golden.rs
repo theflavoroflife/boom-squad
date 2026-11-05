@@ -143,8 +143,13 @@ pub const M0_SCRIPT: [InputFrame; 14] = [
     //
     // 这一发在这里而不在 `tests/projectile.rs` 里，是因为**矩阵只跑这个
     // 场景**（§3.5）：一条只在 `cargo test` 里被覆盖的终结路径，在 wasm
-    // 和 arm64 上一次都没跑过。三条终结路径里有两条（撞地、引信）已经在
-    // 剧本里了，第三条加进来只花 3 条输入。
+    // 上一次都没跑过。三条终结路径里有两条（撞地、引信）已经在剧本里了，
+    // 第三条加进来只花 3 条输入。
+    //
+    // 原来这句话里还有 arm64。2026-11-05 之后 arm64 那一列是
+    // `cargo test --target aarch64-… ` + qemu（见 `.gitlab-ci.yml`），
+    // 整套测试在那边也跑，所以 arm64 不再属于这个论证。**wasm 仍然属于**
+    // —— `wasm32-wasip1` 那一列跑的是 `sim-check`，不是测试。
     InputFrame::select(T6, 1, 2),
     InputFrame::aim(T6 + 2, 1, 900, 65_535),
     InputFrame::fire(T6 + 4, 1),

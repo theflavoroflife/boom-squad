@@ -59,7 +59,6 @@ go run ./hosts/wazero-ffi -v          # 同一个 sim，但经 FFI 指针驱动
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（镜像到 GitHub 时用）。
-
 `wazero-ffi` 那一行**不算矩阵里的第 13 格**：它换的不是目标，是宿主抵达
 sim 的方式（指针 vs stdout），以及预填的粒度 —— 它把整个 arena
 （含 `state`）按**字节**刷成 `0x00` / `0xFF` / splitmix64，而 `sim-check`
@@ -76,8 +75,20 @@ rustc 1.75.0 → 1.99.1 的升级没有改变任何一个哈希。
 
 **`x86_64-unknown-linux-gnu` 那一列是 2026-11-05 在 GitLab 的 runner 上
 第一次验的**（docker executor，`rust:1.99.1-bookworm`，glibc 2.36），
-和 Windows 那一列逐格相同。至此 **9/12 格**已验证，缺的三格全在
-arm64 那一列 —— 没有 arm64 runner。
+和 Windows 那一列逐格相同。
+
+**`aarch64` 那一列同一天拿到了一半证据。** 第 3 列
+（`aarch64-apple-darwin`）其实问的是两件捆在一起的事：换一种**指令集**
+还算不算同一个哈希，以及 **darwin** 的 ABI 上编不编得出来。会让哈希不同
+的是前者，而它不需要 Mac —— 交叉编到 `aarch64-unknown-linux-gnu`、用
+`qemu-aarch64-static` 执行产物，三种预填加 10 000 tick 全部逐位相同
+（`0xe77e7b8f50af16a3` / `0x41ea8a14e25d2624`），整套测试也在 qemu 下过。
+
+qemu 逐指令翻译、对整数语义忠实，所以这是一条关于 **rustc/LLVM 的
+aarch64 代码生成**的强证据 —— 但它不覆盖真实 arm64 芯片，也不覆盖
+darwin。所以第 3 列记成 ⚠️ 而不是 ✅，缺的那一半只能靠一台 Mac。
+同理它**不**记成"第 5 列"：和第 3 列同一个指令集，信息量几乎全重叠，
+它是替身而不是新维度。
 
 一句关于这个"绿"的说明：它蕴含哈希相等，不只蕴含进程退出了。
 `sim-check` 在 `RESULT FAIL` 时 `exit(1)`，两个 Go 宿主同样，而
@@ -234,13 +245,13 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   直接攻击 `sim-dev` 存在的理由（`cargo run` 两秒出画面）。
   需要音频／手柄／调试面板时再换。
 - CI 在 GitLab 上跑起来了（runner tag `evol-dev`，docker executor），
-  `.gitlab-ci.yml` 覆盖 **Linux 原生 + wasm 两列 = 6 格**，
-  2026-11-05 第一次全绿，四个 job 共 3 分 45 秒。
+  2026-11-05 第一次全绿。五个 job 共约 4 分钟，覆盖 **Linux 原生、
+  wasm、以及 aarch64 的指令集那一半**。
   `.github/workflows/ci.yml` 留着，但在自建 GitLab 上**永远不会被触发**
   —— 两份文件验的是同一批东西，能验到的列不一样，别当成同一份。
 
-  **arm64 那一列仍是未验证的**，M0 的验收 ⑥ 只卡这一件事：没有 arm64
-  runner。Windows 那一列在开发机上手跑（9/12）。
+  **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。
+  第 2 列（Windows）在开发机上手跑。
 
   刻意不写一份"把四列都列上"的 `.gitlab-ci.yml`：GitLab 上一个
   `tags:` 匹配不到任何 runner 的 job 会**永久 pending**，既不红也不绿。
