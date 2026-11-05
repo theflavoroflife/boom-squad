@@ -7,16 +7,40 @@
 # 哪天镜像到 GitHub，那份是现成的。两份文件验的是同一批东西，但**能验
 # 到的列不一样**（见下），所以不要把它们当成同一份文件的两种语法。
 #
-# ## 这份只覆盖 4 列里的 2 列，而且这是刻意写明的
+# ## 这份覆盖 5 列里的 3 列，而且这是刻意写明的
 #
 # | 列 | 目标 | 这里跑吗 | 为什么 |
 # |---|---|---|---|
-# | 1 | `x86_64-unknown-linux-gnu` | ✅ | runner 是 x86_64 Linux |
-# | 2 | `x86_64-pc-windows-msvc`   | ❌ | 没有 Windows runner；开发机上手跑 |
-# | 3 | `aarch64-apple-darwin`     | ❌ | 没有 arm64 runner，§14 的验收仍缺这一列 |
-# | 4 | `wasm32-wasip1`            | ✅ | 在 wazero 里跑，和第 1 列逐格比 |
+# | 1 | `x86_64-unknown-linux-gnu`   | ✅ | runner 是 x86_64 Linux |
+# | 2 | `x86_64-pc-windows-msvc`     | ❌ | 没有 Windows runner；开发机上手跑 |
+# | 3 | `aarch64-apple-darwin`       | ❌ | 没有 **macOS** runner |
+# | 4 | `wasm32-wasip1`              | ✅ | 在 wazero 里跑，和第 1 列逐格比 |
+# | 5 | `aarch64-unknown-linux-gnu`  | ✅ | 交叉编译 + qemu-user，见下 |
 #
-# 2 列 × 3 种预填 = **6 格**。加上开发机手跑的 Windows 那一列是 9/12。
+# 3 列 × 3 种预填 = **9 格在 CI 里**。加上开发机手跑的 Windows 那一列
+# 是 12/15，缺的三格是第 3 列 —— 需要一台 Mac，不是需要写代码。
+#
+# ## 第 5 列是新加的，它关掉的是第 3 列的**一半**
+#
+# 第 3 列原本问的是两件捆在一起的事：
+#
+#   (a) 换一种**指令集**，这份整数代码还算出同一个哈希吗
+#   (b) **darwin** 的 ABI 上编得出来吗 / Apple Silicon 开发机上跑得起来吗
+#
+# 会让哈希不同的是 (a) —— sim 是 `no_std`、零浮点、零系统调用，操作系统
+# 在它的执行路径上根本不出现。而 (a) 不需要 Mac：交叉编到
+# `aarch64-unknown-linux-gnu`，再用 `qemu-aarch64-static` 执行产物。
+#
+# **这不等于一台真 arm64 机器，差别要说清楚。** qemu 是逐指令翻译的，
+# 对整数运算语义忠实，所以"哈希相等"是一条关于 **rustc/LLVM 的 aarch64
+# 代码生成**的强证据；它不覆盖真实 arm64 芯片的勘误、也不覆盖 (b)。
+# 所以第 3 列仍然挂着 ❌，而不是被这一列顶替掉。
+#
+# 实现上刻意**不装 binfmt、不要 privileged**：x86_64 上原生速度交叉编译
+# （rustc 跑在 x86_64 上，不被模拟），只有**产物的执行**走 qemu。宿主机
+# 零改动 —— 那台 CentOS 7 是别的团队也在用的共享机器。
+#
+# 实测过可行：kernel 3.10 上 bookworm 容器里的 qemu-aarch64 7.2.22 跑得动。
 #
 # **刻意不写第 2、3 列的 job。** GitLab 上一个 `tags:` 匹配不到任何
 # runner 的 job 会**永久 pending** —— 既不红也不绿，流水线挂在那里。
@@ -140,6 +164,41 @@ native:linux:
 
     # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
     - cargo build --release -p sim-ffi
+
+# ── 第 5 列：aarch64 Linux（交叉编译 + qemu 执行）────────────────────
+
+native:linux-arm64:
+  stage: build
+  <<: *rust
+  variables:
+    # cargo 读这两个环境变量，所以不需要 `.cargo/config.toml` ——
+    # 少一份会和这里漂移的文件。
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    # 这一个是关键：有了它，`cargo test` / `cargo run --target aarch64…`
+    # 会自动把产物交给 qemu 执行，于是**整套测试**也在 aarch64 上跑，
+    # 不只是 sim-check。
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64-static -L /usr/aarch64-linux-gnu
+  script:
+    # `--no-install-recommends` 不是省几秒：不加它，qemu-user-static 会
+    # 拖进 systemd 和一串 postinst 脚本（实测），而这个 job 一个服务都
+    # 不需要起。
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu qemu-user-static
+    - qemu-aarch64-static --version | head -1
+    - rustup target add aarch64-unknown-linux-gnu
+
+    # 一列 = 3 格。rustc 自己跑在 x86_64 上（不被模拟），只有产物走 qemu。
+    - cargo run --release -p sim-check --target aarch64-unknown-linux-gnu -- -v
+    - cargo run --release -p sim-check --target aarch64-unknown-linux-gnu -- --ticks 10000
+
+    # 整套测试也在 aarch64 上跑一遍。第 1 列只证明了 x86_64 上这些断言
+    # 成立；`isqrt`、`Fx` 的饱和、`rotate_left` 这类东西恰恰是换指令集
+    # 之后最可能分叉的地方，而它们只有 `cargo test` 在验（§3.5 说过：
+    # 只被 cargo test 覆盖的路径从来没在别的目标上跑过）。
+    - cargo test --release --workspace --exclude sim-dev --target aarch64-unknown-linux-gnu
+
+    # cdylib 要能在每个目标上成链。
+    - cargo build --release -p sim-ffi --target aarch64-unknown-linux-gnu
 
 # ── 第 4 列的前半：把 wasm 建出来 ────────────────────────────────────
 
