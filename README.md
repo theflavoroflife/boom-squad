@@ -74,6 +74,16 @@ sim 的方式（指针 vs stdout），以及预填的粒度 —— 它把整个 
 7 个分段哈希也逐个对齐。
 rustc 1.75.0 → 1.99.1 的升级没有改变任何一个哈希。
 
+**`x86_64-unknown-linux-gnu` 那一列是 2026-11-05 在 GitLab 的 runner 上
+第一次验的**（docker executor，`rust:1.99.1-bookworm`，glibc 2.36），
+和 Windows 那一列逐格相同。至此 **9/12 格**已验证，缺的三格全在
+arm64 那一列 —— 没有 arm64 runner。
+
+一句关于这个"绿"的说明：它蕴含哈希相等，不只蕴含进程退出了。
+`sim-check` 在 `RESULT FAIL` 时 `exit(1)`，两个 Go 宿主同样，而
+`.gitlab-ci.yml` 里那行 `test -s ticks10k.hash` 专门挡住"期望值是空串
+所以什么都没比"这条假绿路径 —— 一个永远通过的闸和没有闸是一回事。
+
 **哈希相等不蕴含"有游戏在跑"。** 一个从不换手、谁也不掉血的场景的哈希
 一样稳定，而只被 `cargo test` 覆盖的路径从来没有在 wasm 上跑过（§3.5）。
 所以 golden 场景里那 6 个回合、4 发炮弹、3 个洞、1 次掉血也由宿主数一遍
@@ -223,13 +233,11 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   `crates/sim-dev/Cargo.toml` 的注释：SDL3 在 Windows 上的安装摩擦
   直接攻击 `sim-dev` 存在的理由（`cargo run` 两秒出画面）。
   需要音频／手柄／调试面板时再换。
-- CI 在 GitLab 上有 runner 了（`evol-dev`，docker executor），
-  `.gitlab-ci.yml` 覆盖 **Linux 原生 + wasm 两列 = 6 格**。
+- CI 在 GitLab 上跑起来了（runner tag `evol-dev`，docker executor），
+  `.gitlab-ci.yml` 覆盖 **Linux 原生 + wasm 两列 = 6 格**，
+  2026-11-05 第一次全绿，四个 job 共 3 分 45 秒。
   `.github/workflows/ci.yml` 留着，但在自建 GitLab 上**永远不会被触发**
   —— 两份文件验的是同一批东西，能验到的列不一样，别当成同一份。
-
-  **第一次流水线还没确认过**（这一行在第一次全绿后删掉）。在它绿之前，
-  "有 CI"只意味着文件写好了、runner 在线 —— 不意味着那 6 格真的跑过。
 
   **arm64 那一列仍是未验证的**，M0 的验收 ⑥ 只卡这一件事：没有 arm64
   runner。Windows 那一列在开发机上手跑（9/12）。
