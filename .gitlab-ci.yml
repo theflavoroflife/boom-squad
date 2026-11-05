@@ -182,8 +182,19 @@ native:linux-arm64:
     # `--no-install-recommends` 不是省几秒：不加它，qemu-user-static 会
     # 拖进 systemd 和一串 postinst 脚本（实测），而这个 job 一个服务都
     # 不需要起。
+    #
+    # 但它也是这个 job 第一次红的原因，所以 `libc6-dev-arm64-cross`
+    # **必须显式写出来**：那个包是 `gcc-aarch64-linux-gnu` 的
+    # **Recommends**，不是 Depends，于是 `--no-install-recommends`
+    # 正好把它砍掉。症状是链接期
+    #
+    #     ld: cannot find Scrt1.o: No such file or directory
+    #     ld: cannot find crti.o: No such file or directory
+    #
+    # —— 一个指向 ld 的报错，真正的原因在上面这一行的 flag 里。
+    # 交叉编译器只提供编译器，aarch64 的 C 运行时启动对象在那个包里。
     - apt-get update -qq
-    - apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu qemu-user-static
+    - apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static
     - qemu-aarch64-static --version | head -1
     - rustup target add aarch64-unknown-linux-gnu
 
