@@ -1,0 +1,332 @@
+//! # loc —— 用户可见文字的字符串表
+//!
+//! 默认英文。中文是第二语言，不是第一语言。
+//!
+//! ## 为什么是一个 crate，而不是散落的字面量
+//!
+//! 散落的字面量意味着"加一种语言"是一次全仓库搜索 —— 那是纪律。
+//! 这里两条轴都由编译器管（**要机制，不要纪律**）：
+//!
+//! | 改动 | 编译器的反应 |
+//! |---|---|
+//! | 加一条消息 | `Msg::strings`（私有）的 match 不穷尽 → 编译失败，直到每种语言都给了译文 |
+//! | 加一种语言 | [`LANG_COUNT`] 变大 → **每一条**消息的数组字面量长度不对 → 编译失败 |
+//!
+//! 所以漏译不可能进仓库。代价是加语言时要改 N 处，但那正是想要的：
+//! 漏译在运行期表现为空白标签，在编译期表现为错误，后者便宜得多。
+//!
+//! ## 什么**不**进这张表
+//!
+//! CI 和脚本 grep 的那些词不翻译：列名（`cell` / `golden` / `segment` /
+//! `RESULT`）、判定词（`OK` / `PASS` / `FAIL` / `MISMATCH` / `DIFFERS`）、
+//! 十六进制数。**翻译它们会让 CI 的判定依赖 locale** —— 一个本该
+//! 永远不变的东西依赖一个会变的东西。
+//!
+//! 表里只有散文：用法、诊断、按键说明。
+//!
+//! ## 这不是产品的本地化方案
+//!
+//! §0.5 把游戏本体的本地化划在范围外（PC/Steam 单平台，先跑起来）。
+//! 这里管的是**工具的输出**。真正的 UI 文案以后要走内容表 + 外部文件，
+//! 因为策划改文案不该重新编译 Rust。那时这个 crate 的角色是
+//! 「兜底语言 + 开发工具」，不是全部。
+
+// `not(test)`：`#[test]` 需要 std 的测试宿主。平时是 no_std，
+// 跑测试时才借用 std —— 被交付的那份构建里没有 std。
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::string::String;
+
+/// 支持的语言。
+///
+/// 加一种语言：加一个变体，改 [`LANG_COUNT`] 和 [`LANGS`]，
+/// 然后编译器会把 `Msg::strings` 里每一条都标红，直到译完。
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Lang {
+    /// 默认。所有工具在没有明确指定时说英文。
+    #[default]
+    En,
+    Zh,
+}
+
+pub const LANG_COUNT: usize = 2;
+
+/// 全部语言，顺序必须和 [`Lang::index`] 一致。
+pub const LANGS: [Lang; LANG_COUNT] = [Lang::En, Lang::Zh];
+
+/// `LANGS` 的顺序和 `index()` 对得上 —— 对不上的话每条消息都会错位串台，
+/// 而那种 bug 看起来像"翻译写错了"，非常难查。所以编译期钉住。
+const _: () = {
+    let mut i = 0;
+    while i < LANG_COUNT {
+        assert!(LANGS[i].index() == i);
+        i += 1;
+    }
+};
+
+impl Lang {
+    /// 在每条消息的译文数组里的下标。
+    pub const fn index(self) -> usize {
+        match self {
+            Lang::En => 0,
+            Lang::Zh => 1,
+        }
+    }
+
+    /// BCP-47 的主语言子标签。
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Zh => "zh",
+        }
+    }
+
+    /// 解析一个语言标签。
+    ///
+    /// 只看主子标签：`zh`、`zh-CN`、`zh_Hans_CN` 都是 [`Lang::Zh`]。
+    /// 区域差异（zh-CN / zh-TW）先不分 —— 分了就得维护两份表，
+    /// 而现在连一份都还没有人校对过。
+    ///
+    /// 不认识的标签返回 `None`，由调用方决定是回退还是报错。
+    /// **不**静默回退：静默回退过的拼写错误会一直拼错。
+    pub fn parse(s: &str) -> Option<Lang> {
+        let primary = s.split(['-', '_']).next().unwrap_or(s).trim();
+        // 手写大小写折叠：`str::to_lowercase` 要 alloc，而且只为了比两个标签。
+        let mut buf = [0u8; 8];
+        let b = primary.as_bytes();
+        if b.len() > buf.len() {
+            return None;
+        }
+        let mut i = 0;
+        while i < b.len() {
+            buf[i] = b[i].to_ascii_lowercase();
+            i += 1;
+        }
+        match &buf[..b.len()] {
+            b"en" | b"eng" | b"english" => Some(Lang::En),
+            b"zh" | b"chi" | b"zho" | b"cn" => Some(Lang::Zh),
+            _ => None,
+        }
+    }
+}
+
+/// 一条用户可见消息。
+///
+/// `{0}` / `{1}` 是占位符，用 [`fmt1`] / [`fmt2`] 填。
+/// 用编号而不是顺序占位，是因为**语序会变** —— 中文里把数字放前面、
+/// 英文里放后面，是很常见的事。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Msg {
+    // ── 命令行 ──────────────────────────────────────────────────
+    /// `{0}` = 选项名
+    ArgNeedsNumber,
+    /// `{0}` = 用户给的那个参数
+    ArgUnknown,
+    /// `{0}` = 用户给的那个标签
+    LangUnknown,
+    CheckUsage,
+    DevUsage,
+
+    // ── sim-check 的诊断 ────────────────────────────────────────
+    HintUnwrittenScratch,
+    /// `{0}` = 实际算出来的哈希
+    HintPhysicsChanged,
+    /// `{0}` = 实际 tick 数，`{1}` = golden 要求的 tick 数
+    GoldenSkipped,
+
+    // ── sim-dev ─────────────────────────────────────────────────
+    DevKeyHelp,
+    DevErrOpenWindow,
+    DevErrPresent,
+    /// `{0}` = 种子（十六进制）
+    DevReset,
+    /// `{0}` = 丢弃的事件数
+    DevEventOverflow,
+    /// 标题栏里的暂停标记，前后带空格。
+    DevPaused,
+}
+
+impl Msg {
+    /// 取这条消息的译文。
+    pub const fn get(self, lang: Lang) -> &'static str {
+        self.strings()[lang.index()]
+    }
+
+    /// 全部语言的译文，顺序同 [`LANGS`]。
+    ///
+    /// 这个 match 是整个 i18n 机制的落点：它必须穷尽 [`Msg`]，
+    /// 每条又必须给出 [`LANG_COUNT`] 个字符串。两个方向都是编译错误。
+    const fn strings(self) -> [&'static str; LANG_COUNT] {
+        match self {
+            // ── 命令行 ──
+            Msg::ArgNeedsNumber => ["{0} requires a number", "{0} 需要一个数字"],
+            Msg::ArgUnknown => ["unknown argument: {0}", "未知参数：{0}"],
+            Msg::LangUnknown => [
+                "unknown language tag: {0} (known: en, zh)",
+                "未知的语言标签：{0}（可用：en、zh）",
+            ],
+            Msg::CheckUsage => [
+                "usage: sim-check [--ticks N] [-v|--verbose] [--lang en|zh]\n\
+                 \n\
+                 Runs the M0 golden scenario once per scratch prefill and prints\n\
+                 the resulting state hashes. Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.\n\
+                 \n\
+                 One invocation is one cell of the determinism matrix: the same\n\
+                 scenario must produce the same hash on every target.",
+                "用法：sim-check [--ticks N] [-v|--verbose] [--lang en|zh]\n\
+                 \n\
+                 对每种 scratch 预填各跑一遍 M0 golden 场景，打印状态哈希。\n\
+                 退出码 0 = PASS，1 = FAIL，2 = 参数错误。\n\
+                 \n\
+                 跑一次就是确定性矩阵里的一格：同一份场景在每个目标上\n\
+                 都必须给出同一个哈希。",
+            ],
+            Msg::DevUsage => [
+                "usage: sim-dev [--lang en|zh]",
+                "用法：sim-dev [--lang en|zh]",
+            ],
+
+            // ── sim-check 的诊断 ──
+            Msg::HintUnwrittenScratch => [
+                "^ sim read scratch bytes it had not written this call \
+                 (violates the invariant documented in scratch.rs)",
+                "↑ sim 读了自己本次未写入的 scratch 字节（违反 scratch.rs 的不变量）",
+            ],
+            Msg::HintPhysicsChanged => [
+                "^ physics behaviour changed. If that was intended, \
+                 set sim::golden::M0_HASH to {0}",
+                "↑ 物理行为变了。如果是有意的，把 sim::golden::M0_HASH 改成 {0}",
+            ],
+            Msg::GoldenSkipped => [
+                "skipped (--ticks {0} != golden {1})",
+                "跳过（--ticks {0} ≠ golden 的 {1}）",
+            ],
+
+            // ── sim-dev ──
+            Msg::DevKeyHelp => [
+                "left/right walk   up/down aim   Z/X power   1-3 weapon   \
+                 Space fire   Enter end turn   Shift faster\n  \
+                 P pause   . step   R reset   L replay check   Esc quit",
+                "← → 走   ↑ ↓ 瞄准   Z X 力度   1-3 换武器   \
+                 空格 开火   Enter 结束回合   Shift 加速\n  \
+                 P 暂停   . 单步   R 重开   L 重放校验   Esc 退出",
+            ],
+            Msg::DevErrOpenWindow => ["failed to open a window", "开窗失败"],
+            Msg::DevErrPresent => ["failed to present the frame buffer", "刷新画面失败"],
+            Msg::DevReset => ["-- reset, seed={0}", "-- 重开，种子={0}"],
+            Msg::DevEventOverflow => [
+                "!! event buffer overflowed, dropped={0}",
+                "!! 事件缓冲溢出，丢弃={0}",
+            ],
+            Msg::DevPaused => ["  [PAUSED]", "  [已暂停]"],
+        }
+    }
+}
+
+/// 填一个占位符。
+pub fn fmt1(template: &str, a: &str) -> String {
+    template.replace("{0}", a)
+}
+
+/// 填两个占位符。
+pub fn fmt2(template: &str, a: &str, b: &str) -> String {
+    template.replace("{0}", a).replace("{1}", b)
+}
+
+/// 从命令行参数里取出 `--lang`，并把它从参数表里摘掉。
+///
+/// 返回 `Err(bad_tag)`，不静默回退 —— 拼错了要当场知道。
+///
+/// 环境变量的回退顺序由调用方决定，不在这里：读环境变量需要 `std`，
+/// 而这个 crate 要能在 `no_std` 的宿主里用。
+pub fn take_lang_flag(args: &mut alloc::vec::Vec<String>) -> Result<Option<Lang>, String> {
+    let mut found = None;
+    let mut i = 0;
+    while i < args.len() {
+        let (tag, consume) = if args[i] == "--lang" {
+            match args.get(i + 1) {
+                Some(v) => (v.clone(), 2),
+                None => return Err(String::new()),
+            }
+        } else if let Some(rest) = args[i].strip_prefix("--lang=") {
+            (String::from(rest), 1)
+        } else {
+            i += 1;
+            continue;
+        };
+        match Lang::parse(&tag) {
+            Some(l) => found = Some(l),
+            None => return Err(tag),
+        }
+        args.drain(i..i + consume);
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_message_has_every_language() {
+        // 这条测试在编译期就已经被保证了（`strings()` 的数组长度）。
+        // 它在这里是为了抓**另一类**漏译：占位符用了但没翻过去。
+        for m in [
+            Msg::ArgNeedsNumber,
+            Msg::ArgUnknown,
+            Msg::LangUnknown,
+            Msg::CheckUsage,
+            Msg::DevUsage,
+            Msg::HintUnwrittenScratch,
+            Msg::HintPhysicsChanged,
+            Msg::GoldenSkipped,
+            Msg::DevKeyHelp,
+            Msg::DevErrOpenWindow,
+            Msg::DevErrPresent,
+            Msg::DevReset,
+            Msg::DevEventOverflow,
+            Msg::DevPaused,
+        ] {
+            let en = m.get(Lang::En);
+            for l in LANGS {
+                let s = m.get(l);
+                assert!(!s.trim().is_empty(), "{m:?} is empty in {}", l.tag());
+                // 占位符必须在每种语言里都出现同样多次 —— 少了就是
+                // 译文吞掉了一个值，多了就是 fmt1/fmt2 填不满。
+                for ph in ["{0}", "{1}"] {
+                    assert_eq!(
+                        en.matches(ph).count().min(1),
+                        s.matches(ph).count().min(1),
+                        "{m:?}: placeholder {ph} present in en but not in {}",
+                        l.tag()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn language_tags_round_trip() {
+        for l in LANGS {
+            assert_eq!(Lang::parse(l.tag()), Some(l));
+        }
+        assert_eq!(Lang::parse("en-US"), Some(Lang::En));
+        assert_eq!(Lang::parse("zh_Hans_CN"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("ZH"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("klingon"), None);
+        assert_eq!(Lang::parse(""), None);
+        // 默认必须是英文 —— 这是用户给的要求，不是实现细节。
+        assert_eq!(Lang::default(), Lang::En);
+    }
+
+    #[test]
+    fn interpolation_fills_every_placeholder() {
+        assert_eq!(fmt1("a {0} b", "X"), "a X b");
+        assert_eq!(fmt2("{1} then {0}", "A", "B"), "B then A");
+        // 语序可以颠倒 —— 这就是用编号占位符的理由。
+        assert!(!fmt2(Msg::GoldenSkipped.get(Lang::Zh), "7", "240").contains('{'));
+    }
+}

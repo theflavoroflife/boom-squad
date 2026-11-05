@@ -1,0 +1,168 @@
+# 确定性矩阵（OVERVIEW §3.5）+ 常规检查。
+#
+# ## 这个文件存在的理由
+#
+# 验收项 ⑥ 是「以上全部在 CI 里」。不是因为流程好看，而是因为
+# 确定性要靠**编译器和 CI**保证，不靠纪律（总纲 ①）。
+# 一条只在某人想起来的时候才跑的检查，等于没有这条检查。
+#
+# ## 矩阵是什么
+#
+# 4 个目标 × 3 种 `scratch` 预填 = 12 次跑同一份 golden 录像，哈希全等。
+#
+# | 列 | 目标 | runner | 怎么跑 |
+# |---|---|---|---|
+# | 1 | `x86_64-unknown-linux-gnu`  | ubuntu-latest | `sim-check` 原生 |
+# | 2 | `x86_64-pc-windows-msvc`    | windows-latest | `sim-check` 原生 |
+# | 3 | `aarch64-apple-darwin`      | macos-14（arm64） | `sim-check` 原生 |
+# | 4 | `wasm32-wasip1`               | ubuntu-latest | `sim-check` 在 wazero 里 |
+#
+# 三种预填那一维在 `sim-check` **内部**，不在这个 yml 里 —— 见
+# `sim::golden::PREFILLS`。宿主各写一遍预填的话，漏填某个字段的那个宿主
+# 会永远通过检查，而它本来是来抓漏读的。
+#
+# ## 矩阵之外还有一列
+#
+# `hosts/wazero-ffi` 用的是同一份 sim，但走 `sim-ffi` 的指针接口
+# （`wasm32-unknown-unknown`，没有 WASI、没有 stdout）。它**不是第 13 格**：
+# 12 格问的是「哪个目标算出了不同的哈希」，这一列问的是「宿主把 sim
+# 接进来的那条线对不对」—— 输入是宿主自己填的，地形是宿主自己读的，
+# 两者错了上面 12 格照样全绿。见那个文件的头注释。
+#
+# ## 为什么不需要把哈希作为 artifact 传来传去比对
+#
+# 期望答案（`sim::golden::M0_HASH`）**跟着场景一起住在 `sim` 里**。
+# 于是每一列都能自己判断对不对，`RESULT PASS` 就蕴含"等于 M0_HASH"，
+# 而"全都等于同一个常量"蕴含"彼此相等"。少一条可能出错的信道。
+#
+# arm64 那一列是唯一的例外用途：它不止验哈希，还验**这份代码能在
+# 另一种指令集上编译并跑出同样的结果** —— §0.5 砍掉了手机，但没砍掉
+# Apple Silicon 开发机。
+
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 输出里的散文默认英文（crates/loc）。CI 的日志要能被任何人读，
+  # 也要能被 grep —— 所以这里显式钉死，不靠 runner 的 locale。
+  SIM_LANG: en
+
+jobs:
+  lint:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - run: cargo fmt --all --check
+      # `-D warnings`：clippy 的警告在这个仓库里是错误。
+      # sim-dev 要 X11/Wayland 的开发包，在 Linux runner 上装它们
+      # 只为了 lint 一个没有游戏逻辑的调试工具，不值得。
+      - run: cargo clippy --all-targets --workspace --exclude sim-dev -- -D warnings
+
+  native:
+    name: native ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # 一列红了，剩下几列的结果照样有诊断价值
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-14
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # sim-dev 只在开发机上跑（minifb 要窗口系统），所以从 CI 里排掉。
+      # 代价说清楚：它的编译错误只会在有人本地 `cargo run -p sim-dev`
+      # 时才暴露。可以接受 —— 那个 crate 里一行游戏逻辑都没有（§9.4）。
+      - name: tests (debug)
+        run: cargo test --workspace --exclude sim-dev
+
+      # release 也跑一遍。`overflow-checks` 在两个 profile 里取同一个值，
+      # 而"debug 过了 release 不同步"正是那条设置要排除的 bug 类型（§3.7）。
+      - name: tests (release)
+        run: cargo test --release --workspace --exclude sim-dev
+
+      # 一列 = 3 格。`RESULT PASS` 蕴含三种预填相等**且**等于 M0_HASH。
+      - name: matrix column (3 prefills)
+        run: cargo run --release -p sim-check -- -v
+
+      # 验收 ③ 要求 10,000 tick。这一跑不比 golden（tick 数不同），
+      # 只比三种预填是否一致 —— 长程下 scratch 漏读更容易暴露。
+      - name: matrix column, 10k ticks
+        run: cargo run --release -p sim-check -- --ticks 10000
+
+      # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
+      - name: cdylib links
+        run: cargo build --release -p sim-ffi
+
+  wasm:
+    name: wasm via wazero (wasip1 + ffi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm # 这个 job 建两个 wasm 目标，共用一个缓存槽
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: go.sum
+
+      - run: cargo build --release -p sim-check --target wasm32-wasip1
+      - run: cargo build --release -p sim-check # 要和原生那一列逐格比
+
+      # 这一步回答的是「wasm 里的 sim 算出同一个哈希」—— 验收 ③ 的前半，
+      # 也是唯一能推翻 wazero 选型的那一半。
+      - name: wasm vs native, golden ticks
+        run: go run ./hosts/wazero-check -v
+      - name: wasm vs native, 10k ticks
+        run: go run ./hosts/wazero-check -ticks 10000
+
+      # ③ 的后半：同一份 sim，但宿主拿的是**线性内存里的指针**，不是 stdout。
+      # 它问的是另一个问题 —— 「经 FFI 驱动它的那条管线对不对」：
+      # 宿主自己填 `InputFrame`、自己拿事件、自己按 `sim_carved_rect` 给的
+      # 矩形读地形。填错一个字段或读错一个 stride，上面那一列照样全绿。
+      #
+      # 这一列的 3 格**不计入那 12 格**：它换的不是目标，是宿主抵达 sim 的
+      # 方式，以及预填的粒度（整个 arena 的字节 vs `scratch` 的字段）。
+      - run: cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+      - name: ffi pointer path, golden ticks
+        run: go run ./hosts/wazero-ffi -v
+
+      # 换了 tick 数之后 golden 哈希不可比（它只对 golden 的那个 tick 数有意义），
+      # 所以先从原生那一列取一个期望值递过去。
+      - name: ffi pointer path, 10k ticks
+        run: |
+          h=$(cargo run --release -p sim-check -- --ticks 10000 \
+              | awk '$1=="cell" && $2=="zero" {print $3}')
+          test -n "$h"
+          go run ./hosts/wazero-ffi -ticks 10000 -expect "$h"
+
+      - run: go vet ./...
+
+  matrix:
+    name: determinism matrix (12 cells)
+    needs: [lint, native, wasm]
+    runs-on: ubuntu-latest
+    # 不加 `if: always()`：任何一列失败，这个 job 就不该变绿。
+    steps:
+      - name: all four columns agree
+        run: |
+          echo "4 targets x 3 scratch prefills = 12 cells, all equal to sim::golden::M0_HASH"
+          echo "plus: the same sim driven through sim-ffi pointers (hosts/wazero-ffi)"

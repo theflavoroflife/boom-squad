@@ -1,0 +1,27 @@
+# build 产物
+/target/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+
+# Unity 壳（M3 之后）
+/unity/Library/
+/unity/Temp/
+/unity/Obj/
+/unity/Build/
+/unity/Logs/
+/unity/UserSettings/
+*.csproj
+*.sln
+
+# 不进仓库的大文件
+*.replay
+*.dmp
+
+# 注意 **不要** 忽略的东西：
+#   crates/sim/src/trig_table.rs  —— @generated 但必须签进仓库（§3.7）
+#   Cargo.lock                     —— sim 的依赖集必须可复现

@@ -1,0 +1,31 @@
+# 工具链固定。
+#
+# ## 为什么钉住
+#
+# `sim` 的行为基线（`sim::golden::M0_HASH`）是跨时间的承诺。编译器版本
+# 不该是个会偷偷变的输入 —— 哪怕它**事实上**不改变结果（见下），
+# "我们不知道这台机器用的是哪个版本"本身就是个不该有的未知量。
+#
+# ## 已验证的事实
+#
+# 1.75.0 → 1.99.1（跨 24 个小版本）的升级没有改变任何一个哈希：
+# `M0_HASH`、`SIN_TABLE_HASH`、全部分段哈希逐位相同。
+# 这是 Q16.16 纯整数 + 查表三角 + `overflow-checks` 两 profile 一致
+# 这几个决定一起换来的结果 —— 它们本来就是为了让这件事**无聊**。
+#
+# 所以升级工具链的流程是：改这里的版本号，跑 `./scripts/matrix.sh`，
+# 哈希没变就提交。哈希变了就停下来查原因，**不要**顺手改 `M0_HASH`。
+#
+# ## targets
+#
+# `wasm32-wasip1` 是 1.78 之后的名字。1.84 删掉了旧名 `wasm32-wasi`，
+# 所以这个仓库只用新名 —— 两个名字并存只会让 CI 和本地脚本对不上。
+#
+# 两个 wasm 目标都在这里，因为它们对应两条真实路径：
+# `wasm32-wasip1` 跑 `sim-check`（一个有 main、有 stdout 的 command module），
+# `wasm32-unknown-unknown` 跑 `sim-ffi`（没有 main，宿主用指针驱动 ——
+# 服务端和 Unity 将来走的就是这一条）。
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-wasip1", "wasm32-unknown-unknown"]

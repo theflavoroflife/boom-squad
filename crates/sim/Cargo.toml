@@ -1,0 +1,18 @@
+[package]
+name = "sim"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+
+# 测试要在堆上造 `State`（530 KB，而且 `Pod` 强制 `Copy`）。
+# `extern_crate_alloc` 只在 `[dev-dependencies]` 里开 —— 库本体仍然
+# 是 no_std 无分配器，测试代码不在确定性边界内。
+[dev-dependencies]
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+
+[features]
+default = []

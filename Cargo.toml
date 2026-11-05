@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sim",
+    "crates/sim-ffi",
+    "crates/sim-dev",
+    "crates/sim-check",
+    "crates/gen-tables",
+    "crates/loc",
+]
+
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# 唯一允许进 sim 的依赖。见 OVERVIEW §3.7：
+# "零依赖" 准确的说法是「除 bytemuck 外零依赖」。
+#
+# min_const_generics 是必需的，不是可选的：没有它，bytemuck 只给
+# 若干特定长度的数组实现 Pod（32 以下 + 48/64/.../4096），
+# 而 `Scratch` 里是 `[u64; 8192]`。
+bytemuck = { version = "1.13", default-features = false, features = [
+    "derive",
+    "min_const_generics",
+] }
+
+# ── 确定性相关的编译期设置 ─────────────────────────────────────────
+# overflow-checks 在两个 profile 里取同一个值。
+# 理由（OVERVIEW §3.7）：Rust 默认 debug panic / release 环绕，
+# 两者行为不同本身就是一类确定性 bug —— CI 的 debug 目标过了，线上 release 不同步。
+# Fx 的运算全部显式饱和，所以这里设 true 只是一道额外的保险，不改变 sim 的语义。
+
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+# 不开 lto/panic=abort：sim 要能被 cdylib / wasm / 测试三种方式消费

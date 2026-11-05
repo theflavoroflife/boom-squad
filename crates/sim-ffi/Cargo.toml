@@ -1,0 +1,15 @@
+[package]
+name = "sim-ffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib → Unity 的 DllImport / iOS staticlib
+# rlib   → 本地测试能直接链
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sim = { path = "../sim" }
+bytemuck = { workspace = true }

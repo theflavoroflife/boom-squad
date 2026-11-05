@@ -1,0 +1,25 @@
+# 装工具链 —— 装的是 `rust-toolchain.toml` 里钉住的那一个。
+#
+# ## 为什么不是 `dtolnay/rust-toolchain@stable`
+#
+# 因为那样 CI 和开发机就跑在两个不同的编译器上，而仓库里刚好有一个
+# 「编译器版本固定」的文件（`rust-toolchain.toml`）。两个事实源互相矛盾时，
+# 坏的那种结局是：CI 绿的，本地红的，没人知道该信哪个。
+#
+# runner 镜像自带 rustup，rustup 读到 `rust-toolchain.toml` 会自动装上
+# 对应的 channel、components 和 targets。所以这里只要**触发**它，
+# 并且把它选中的版本打进日志 —— 失败时第一个要确认的就是版本。
+
+name: rust
+description: Install the toolchain pinned by rust-toolchain.toml
+
+runs:
+  using: composite
+  steps:
+    - name: install the pinned toolchain
+      shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustup show
+        cargo --version
+        rustc --version

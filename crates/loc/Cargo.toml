@@ -1,0 +1,11 @@
+[package]
+name = "loc"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Zero dependencies, `no_std`. A string table is `&'static str` and nothing else,
+# so there is no reason for this crate to be unable to compile for any target
+# that `sim` itself compiles for.

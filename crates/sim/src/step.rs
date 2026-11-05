@@ -1,0 +1,382 @@
+//! `sim_step` —— 唯一的入口。
+//!
+//! M2 范围：虫子 + 回合状态机 + 武器表 + 伤害，外加 M1 的抛射物和地形。
+//!
+//! ## 一 tick 里的四件事，顺序是契约
+//!
+//! ```text
+//! 1. apply_inputs      意图 → Turn 的字段（走、瞄、选武器、开火、结束）
+//! 2. step_worms         重力和行走
+//! 3. step_projectiles   抛物线、子步进、碰撞、爆炸、伤害
+//! 4. step_turn          相位计时和换手
+//! ```
+//!
+//! 每一条都有理由，而且**每一条反过来都会变成一个 bug**：
+//!
+//! - 输入在最前：这一 tick 的意图要在这一 tick 生效，不然每个操作都慢一帧。
+//! - 虫子在抛射物之前：于是爆炸看到的是虫子**走完之后**的位置。反过来的话
+//!   "我明明躲开了"会变成一个真实的抱怨。
+//! - 回合在最后：它读"还剩几个抛射物""还有虫子在掉吗"，而那两个答案
+//!   必须是这一 tick **之后**的。
+//! - `tick += 1` 在最后，所以 `tick` 是"已经算完的 tick 数"。
+//!
+//! ## 抛射物在**每个**相位都走
+//!
+//! 包括 `Settling` 和下一个回合的 `Aiming`。于是一颗长引信的雷会跨过
+//! 回合边界继续飞，并且在别人的回合里炸 —— 那是经典行为，而且它是
+//! **免费**的：代价是不要写"回合结束时清掉所有抛射物"那一行。
+//! 那一行会制造第二条终结路径，而第二条路径上没有事件、没有挖洞。
+
+use crate::event::{Event, EventKind, EventSink};
+use crate::fx::{Fx, Vec2};
+use crate::input::{InputFrame, IntentKind};
+use crate::isqrt::dist_px;
+use crate::scratch::Scratch;
+use crate::state::{State, MAX_SUBSTEPS, WORLD_H, WORLD_W};
+use crate::trig::{self, Angle};
+use crate::turn::{step_turn, TurnPhase};
+use crate::weapon::{Weapon, MAX_WEAPONS};
+use crate::worm::{DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
+
+/// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
+/// 所有速度的单位都是 px/tick，重力是 px/tick²。
+///
+/// 唯一的入口。**纯函数：同样的 `(State, inputs)` 永远产生同样的结果。**
+///
+/// 四个接触点，没有第五个（ARCHITECTURE §2.1）。
+pub fn sim_step(s: &mut State, scratch: &mut Scratch, inputs: &[InputFrame], out: &mut EventSink) {
+    // 爆炸挖洞是纯局部操作，不需要工作内存；唯一需要 `Scratch` 的是悬空坍塌，
+    // 而那一项在范围上不做（§4.7）。签名仍然带着它，见 scratch.rs 头注释。
+    let _ = scratch;
+
+    apply_inputs(s, inputs);
+    step_worms(s, out);
+    step_projectiles(s, out);
+    step_turn(s, out);
+    s.tick += 1;
+}
+
+fn apply_inputs(s: &mut State, inputs: &[InputFrame]) {
+    for inp in inputs {
+        // 两道门，都在 sim 里（不在宿主里 —— 宿主各写一遍就各错一遍）：
+        //   1. 字节是个合法意图吗（§5.4：Pod 转换安全，语义校验显式）
+        //   2. 这个席位现在有权操作吗（相位 + 队伍）
+        let kind = match inp.kind() {
+            Some(k) => k,
+            None => continue,
+        };
+        if !s.turn.accepts_from(inp.slot) {
+            continue;
+        }
+
+        match kind {
+            // 只看符号：线上来的 `x` 可以是任何 i16。
+            IntentKind::Move => s.turn.walk = (inp.x as i32).signum() as i8,
+            IntentKind::Aim => {
+                // 角度不校验范围 —— 1024 步整圈，`Angle::from_steps` 自己绕回来，
+                // 所以任何 u16 都是一个合法角度。力度同理（归一化分数）。
+                s.turn.aim = inp.angle;
+                s.turn.power = inp.power;
+            }
+            IntentKind::UseItem => {
+                // 越界或空槽位的选择**被忽略**，不是落到一个 DUD：
+                // 后者会让一次 UI 打错变成"我的武器静默变成了打不出去"。
+                if (inp.weapon as usize) < MAX_WEAPONS && s.weapons.get(inp.weapon).is_valid() {
+                    s.turn.weapon = inp.weapon as u8;
+                }
+            }
+            IntentKind::Fire => fire(s),
+            IntentKind::EndTurn => {
+                // 进 `Settling` 而不是直接换手：于是"回合结束"只有一条
+                // 路径（主动结束、超时、开火打完都经过它），而不是三条。
+                s.turn.phase = TurnPhase::Settling as u8;
+                s.turn.phase_ticks = 0;
+                s.turn.walk = 0;
+            }
+        }
+    }
+}
+
+/// 开火。角度、力度、武器全部来自 `State`，**线上一个参数都不带**（§4.1）。
+fn fire(s: &mut State) {
+    if s.turn.fired != 0 {
+        return; // 一个回合一发
+    }
+    let slot = s.turn.worm as usize;
+    if slot >= MAX_WORMS || s.worms[slot].alive == 0 {
+        return;
+    }
+    let w = s.weapons.get(s.turn.weapon as u16);
+    if !w.is_valid() {
+        // 武器表里没这把 → 打不出去。见 `Weapon::is_valid` 的注释：
+        // 一个配置错误不该有能力造出一发永远不动的炮弹。
+        return;
+    }
+
+    let a = Angle::from_steps(s.turn.aim as i32);
+    // power 是 [0,1) 的归一化分数，量纲在武器的 `max_power` 里。
+    let frac = Fx::from_bits(s.turn.power as i32);
+    let speed = w.max_power * frac;
+    let vel = trig::dir(a).scale(speed);
+    let pos = s.worms[slot].muzzle(a);
+
+    // 槽位耗尽时 `fired` 留 0，于是玩家可以再按一次。静默吞掉一次开火
+    // 并消耗掉回合，是比"没打出去"更糟的结果。
+    if s.spawn_projectile(pos, vel, s.turn.weapon as u16, w.fuse as u32) {
+        s.turn.fired = 1;
+    }
+}
+
+// ── 虫子 ────────────────────────────────────────────────────────
+
+/// 重力、落地伤害、当前虫子的行走。
+///
+/// 重力对**所有**虫子生效，每个相位都生效 —— 爆炸炸掉谁脚下的地，谁就掉。
+fn step_worms(s: &mut State, out: &mut EventSink) {
+    for i in 0..MAX_WORMS {
+        if s.worms[i].alive == 0 {
+            continue;
+        }
+
+        if s.worms[i].supported(&s.terrain) {
+            if s.worms[i].falling != 0 {
+                land(s, i, out);
+            }
+            continue;
+        }
+
+        if s.worms[i].falling == 0 {
+            s.worms[i].falling = 1;
+            s.worms[i].fall_from = s.worms[i].y;
+        }
+
+        if s.worms[i].fall(&s.terrain) {
+            // 掉出世界底边 = 死，和抛射物的 `OutOfBounds` 同一条边界。
+            // 扣满血而不是直接置 `alive = 0`：死亡只有一条路径
+            // （`damage_worm`），于是 `WormDamaged` → `WormDied` 的
+            // 事件顺序对每一种死法都成立。
+            let hp = s.worms[i].hp;
+            damage_worm(s, i, hp, DEATH_VOID, out);
+            continue;
+        }
+
+        if s.worms[i].supported(&s.terrain) {
+            land(s, i, out);
+        }
+    }
+
+    // 行走：只有当前虫子、只在瞄准相位、只在站着的时候。
+    //
+    // "站着的时候"那一条是刻意的：半空中不能改方向。能改的话
+    // 走路就变成了飞行（按住方向键 + 反复走下悬崖）。
+    let slot = s.turn.worm as usize;
+    if s.turn.walk != 0
+        && s.turn.phase() == Some(TurnPhase::Aiming)
+        && slot < MAX_WORMS
+        && s.worms[slot].alive != 0
+        && s.worms[slot].falling == 0
+    {
+        let dir = s.turn.walk as i32;
+        s.worms[slot].walk(&s.terrain, dir);
+    }
+}
+
+/// 落地。只在"上一 tick 在掉、这一 tick 站住了"的那一刻调一次。
+fn land(s: &mut State, i: usize, out: &mut EventSink) {
+    s.worms[i].falling = 0;
+    let dmg = s.worms[i].fall_damage();
+    if dmg > 0 {
+        damage_worm(s, i, dmg, DEATH_FALL, out);
+    }
+}
+
+/// 扣血，可能致死。**唯一的伤害入口和唯一的死亡入口。**
+///
+/// 爆炸、落地、掉出世界三种来源都走这里，于是：
+/// - `WormDamaged` 的 `param` 永远是**实际**掉血量（残血虫子被 45 点
+///   伤害打死时是它剩的那几点）—— 飘字因此不会说谎；
+/// - `WormDied` 永远紧跟在一个 `WormDamaged` 后面，壳可以无条件地
+///   "收到掉血就飘字，收到死亡就播动画"。
+fn damage_worm(s: &mut State, i: usize, amount: u16, cause: i32, out: &mut EventSink) {
+    if s.worms[i].alive == 0 || amount == 0 {
+        return;
+    }
+    let actual = amount.min(s.worms[i].hp);
+    s.worms[i].hp -= actual;
+
+    let pos = s.worms[i].centre_fx();
+    out.push(Event::new(EventKind::WormDamaged, i, pos, actual as i32));
+
+    if s.worms[i].hp == 0 {
+        s.worms[i].alive = 0;
+        out.push(Event::new(EventKind::WormDied, i, pos, cause));
+    }
+}
+
+/// `(px, py)` 落在哪只活虫身上。**槽位小的优先** —— 顺序必须是定的。
+fn worm_at(s: &State, px: i32, py: i32) -> Option<usize> {
+    (0..MAX_WORMS).find(|&i| s.worms[i].alive != 0 && s.worms[i].contains_px(px, py))
+}
+
+// ── 抛射物 ──────────────────────────────────────────────────────
+
+/// 杀掉一个抛射物并记一个终结事件。
+///
+/// 三条终结路径（撞地 / 出界 / 子步闸）原来各写一遍「置 `alive`、减
+/// `proj_count`、push 事件」。收成一个函数不是为了短，是因为 M1 给撞地
+/// 那条路径加了第四步（挖洞），M2 又加了第五步（伤害）—— 复制三遍的
+/// 代码里，漏掉一遍的那次不会报错，只会让某条路径上的炮弹不伤人。
+fn terminate(s: &mut State, i: usize, kind: EventKind, pos: Vec2, param: i32, out: &mut EventSink) {
+    let w = s.weapons.get(s.projectiles[i].kind);
+    // `Impact` 的 `param` 就是爆炸半径，而半径只有武器表知道 ——
+    // 在这里取一次，而不是在两个 `Impact` 调用点各取一次。
+    let param = if kind == EventKind::Impact {
+        w.blast_r as i32
+    } else {
+        param
+    };
+
+    s.projectiles[i].alive = 0;
+    s.proj_count = s.proj_count.saturating_sub(1);
+    out.push(Event::new(kind, i, pos, param));
+
+    if kind == EventKind::Impact {
+        explode(s, i, pos, w, out);
+    }
+}
+
+/// 爆炸：先挖地，再伤人。
+///
+/// 事件顺序因此固定为 `Impact` → `TerrainCarved` → `WormDamaged`*
+/// → `WormDied`*。这个顺序是**对外契约**（壳按它放音效、刷纹理、飘字），
+/// 所以它写在这里，不写在某个宿主里。
+///
+/// 先挖后伤的理由：挖完地面，被炸空脚下的虫子在**同一 tick** 就开始下落。
+/// 反过来的话落地伤害会晚一帧判定，而那一帧里虫子站在一个已经不存在的
+/// 地面上。
+fn explode(s: &mut State, slot: usize, pos: Vec2, w: Weapon, out: &mut EventSink) {
+    let (cx, cy) = pos.to_px();
+
+    let rect = s
+        .terrain
+        .carve_circle(cx, cy, w.blast_r as i32, w.blast_core as i32, w.carve);
+    // 爆心完全落在界外时什么都没挖 —— 那就不发事件，宿主也不用上传。
+    if !rect.is_empty() {
+        out.push(Event::new(
+            EventKind::TerrainCarved,
+            slot,
+            pos,
+            w.blast_r as i32,
+        ));
+    }
+
+    for i in 0..MAX_WORMS {
+        if s.worms[i].alive == 0 {
+            continue;
+        }
+        let (wx, wy) = s.worms[i].centre_px();
+        // 整数像素距离。**不在 `Fx` 里算平方**：`Fx` 的整数范围是 ±32768,
+        // 而 1024² 会饱和（§3.7）。
+        let d = dist_px(wx - cx, wy - cy);
+        let dmg = w.damage_at(d);
+        damage_worm(s, i, dmg, DEATH_BLAST, out);
+    }
+}
+
+fn step_projectiles(s: &mut State, out: &mut EventSink) {
+    let gravity = s.gravity;
+    let wind = s.wind;
+
+    for i in 0..s.projectiles.len() {
+        if s.projectiles[i].alive == 0 {
+            continue;
+        }
+
+        // ── 积分：半隐式欧拉。先更新速度，再用新速度更新位置。 ───────
+        //
+        // 顺序是刻意固定的。显式欧拉（先位置后速度）在能量上更不稳定，
+        // 但两者都确定 —— 选半隐式只是因为抛物线更接近解析解。
+        // **真正重要的是这个顺序写下来了，不会有人"顺手"改。**
+        s.projectiles[i].vel.y += gravity;
+        // 风只吹受风的武器（`W_WIND`）—— 经典里霰弹和近战不受风。
+        if s.weapons.get(s.projectiles[i].kind).wind_affected() {
+            s.projectiles[i].vel.x += wind;
+        }
+
+        let vel = s.projectiles[i].vel;
+
+        // ── 子步进 ──────────────────────────────────────────────
+        //
+        // 步数 = ceil(max(|vx|, |vy|)) ，保证每个子步移动不超过 1 px，
+        // 于是不会穿过 1 px 厚的墙（§4.3）。
+        //
+        // 用 max 而不是距离：距离要算平方（§3.7 禁止），而 max
+        // 是它的 1 倍到 √2 倍，偏保守的方向。
+        let span = vel.x.abs().max(vel.y.abs());
+        let want = span.floor_int() + 1;
+        let steps = if want < 1 {
+            // 今天到不了这里：`span >= 0`，所以 `want >= 1`。它是一道
+            // **守门**，守的是有人把上面那个公式改成带符号的那一天 ——
+            // `steps == 0` 的炮弹不动、不终结、永远占着一个槽位，而它
+            // 不崩溃也不报错（`tests/projectile.rs` 里那条
+            // `the_weakest_possible_shot_still_moves_and_still_lands`
+            // 就是从外面钉这件事的）。
+            1
+        } else if want as u32 > MAX_SUBSTEPS {
+            // 闸触发：抛射物被强制终止，并且这件事是**可观测的**。
+            // 不挖洞 —— 这是一个参数错误，不是一次命中。
+            let pos = s.projectiles[i].pos;
+            terminate(s, i, EventKind::SubstepLimit, pos, want, out);
+            continue;
+        } else {
+            want as u32
+        };
+
+        let dp = vel.div_int(steps as i32);
+        let mut hit = false;
+
+        for _ in 0..steps {
+            let next = s.projectiles[i].pos + dp;
+            let (px, py) = next.to_px();
+
+            // 终结顺序：出界 → 虫子 → 地形。三者在同一个像素上同时成立时
+            // 这个顺序决定了结果，所以它必须是定的。
+            if !(0..WORLD_W).contains(&px) || py >= WORLD_H {
+                terminate(s, i, EventKind::OutOfBounds, next, 0, out);
+                hit = true;
+                break;
+            }
+
+            // 直接命中一只虫子 = 一次普通的 `Impact`。**没有"直击伤害"**：
+            // 爆炸的径向伤害在 d ≈ 0 处已经是全额，再加一份就有了两条
+            // 伤害路径 —— 而两条路径里总有一条忘了发事件。
+            if worm_at(s, px, py).is_some() {
+                terminate(s, i, EventKind::Impact, next, 0, out);
+                hit = true;
+                break;
+            }
+
+            // py < 0 不算出界：炮弹可以飞到画面上方再掉回来（经典行为）。
+            if py >= 0 && s.terrain.is_solid(px, py) {
+                terminate(s, i, EventKind::Impact, next, 0, out);
+                hit = true;
+                break;
+            }
+
+            s.projectiles[i].pos = next;
+        }
+
+        if hit {
+            continue;
+        }
+
+        if s.projectiles[i].fuse > 0 {
+            s.projectiles[i].fuse -= 1;
+            if s.projectiles[i].fuse == 0 {
+                // 引信到点 = 空爆，一样挖洞、一样伤人。
+                let pos = s.projectiles[i].pos;
+                terminate(s, i, EventKind::Impact, pos, 0, out);
+            }
+        }
+    }
+}

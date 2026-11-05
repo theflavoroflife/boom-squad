@@ -1,0 +1,25 @@
+[package]
+name = "sim-dev"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+# `extern_crate_alloc` 的理由见 sim-check/Cargo.toml：`zeroed_box`。
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+loc = { path = "../loc" }
+
+# 窗口 + 帧缓冲 + 键盘，纯 Rust，无原生依赖。
+#
+# 文档里写的是 SDL3（§1）。这里**刻意偏离**：SDL3 在 Windows 上要么 vendor
+# 一个 DLL 要么要 cmake，而 sim-dev 的全部价值就是 `cargo run` 两秒出画面 ——
+# 装环境的摩擦直接攻击的就是那个价值。
+#
+# minifb 给的是"一块 u32 像素缓冲 + 键盘"，而这正好是 sim-dev 需要的全部：
+# 地形本来就是一张位图，抛射物是几个点。
+#
+# 升级路径：真需要音频/手柄/egui 调试面板时换 SDL3 或 winit+wgpu。
+# 那时 sim-dev 的渲染代码不到 100 行，换掉是半天的事。
+minifb = "0.25"

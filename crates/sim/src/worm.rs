@@ -1,0 +1,387 @@
+//! 虫子 —— 以及"虫子移动是规则，不是物理"这件事（OVERVIEW §4.4）。
+//!
+//! ```text
+//! 向右走 1 像素：
+//!   ├─ 目标格空 → 向下探 ≤ MAX_FALL 像素找地面 → 落脚
+//!   ├─ 目标格实 → 向上探 ≤ MAX_STEP 像素找空位 → 爬上去
+//!   └─ 都失败 → 被挡住，不动
+//! ```
+//!
+//! [`MAX_STEP`] 和 [`MAX_FALL`] 两个整数决定了全部地形手感 —— 比任何物理
+//! 引擎都好调，而且**天然确定**。这也是经典《百战天虫》的做法：虫子不是刚体。
+//!
+//! ## 为什么位置是 `i16` 像素，不是 `Vec2`
+//!
+//! 因为上面那三条规则里没有一个小数。抛射物需要定点（它走抛物线，每 tick
+//! 位移不是整数），虫子不需要 —— 它每次恰好动 1 像素。
+//!
+//! 用 `Vec2` 存虫子位置**能跑**，但它会让"虫子有亚像素位置"这件事看起来
+//! 合法，而第一个往 `pos.x` 上加 `Fx` 的人不会收到任何警告。类型是这条
+//! 设计约束唯一的执法者（§0 总纲 ①：不靠纪律）。
+//!
+//! 副作用是 [`Worm`] 只有 16 字节，16 只虫子一共 256 字节。
+//!
+//! ## 这里没有事件，也没有 `State`
+//!
+//! 本模块只有**纯规则**：输入是地形和一只虫子，输出是新位置或"被挡住"。
+//! 伤害、死亡、落地伤害这些要发事件、要改别的虫子的事情全在 `step.rs`
+//! —— 于是"走一步"这条规则可以被单独测，不需要造一个 `State`。
+
+use crate::fx::{Fx, Vec2};
+use crate::state::{WORLD_H, WORLD_W};
+use crate::terrain::Terrain;
+use bytemuck::{Pod, Zeroable};
+
+/// 队伍数上限。
+///
+/// 席位是**定容**的（§3.2），4 不是"够用"：它是 `State` 布局的一部分。
+pub const MAX_TEAMS: usize = 4;
+
+/// 每队虫子数上限。
+pub const WORMS_PER_TEAM: usize = 4;
+
+/// 虫子槽位总数。
+pub const MAX_WORMS: usize = MAX_TEAMS * WORMS_PER_TEAM;
+
+/// 槽位 → 队伍。**队伍不是 [`Worm`] 的一个字段**，它是槽位的函数。
+///
+/// 这不是省 1 个字节，是 §4.1 那条"派生数据只该有一份实现"：队伍存一份
+/// 在虫子里，就有了两个来源（槽位的位置和字段的内容），而两者哪天对不上
+/// 的症状是"这只虫子打死了自己的队友"。
+///
+/// 取模而不是整除，于是**槽位顺序就是回合顺序**：槽 0 是队 0、槽 1 是队 1、
+/// 槽 4 又是队 0 的第二只。回合推进因此只有一条规则 ——
+/// "从当前槽位往后数的第一只活虫" —— 它自动做到了队伍轮转、队内轮转、
+/// 跳过死虫、跳过空队。换成整除排布（队内连号）就要额外存一个每队游标。
+#[inline]
+pub const fn team_of(slot: usize) -> u8 {
+    (slot % MAX_TEAMS) as u8
+}
+
+/// 同队里的第几只。只用于诊断输出。
+#[inline]
+pub const fn index_in_team(slot: usize) -> u8 {
+    (slot / MAX_TEAMS) as u8
+}
+
+// ── 手感常量（§4.4 的那两个整数，外加下落的三个） ──────────────────
+//
+// 这五个数**还没有进内容表**（§11），而武器参数已经进了。区别是：
+// 武器参数是策划要逐把调的平衡数值，而这五个是全局手感 —— 一局之内
+// 不会按武器变，也不会按地图变。把它们做成规则配置的那天，正确的位置
+// 是 `SimSpec` 旁边的一个 `Rules` 块（§6.4 的 `RuleConfig`），
+// 不是武器表。现在它们是常量，因为**一个没人调的旋钮只是一个会填错的字段**。
+
+/// 身体半宽（像素）。身体占 `[x - WORM_HALF_W, x + WORM_HALF_W]`。
+pub const WORM_HALF_W: i32 = 3;
+
+/// 身高（像素）。身体占 `[y - WORM_H + 1, y]`，`y` 是**脚底**那一行。
+pub const WORM_H: i32 = 8;
+
+/// 一步能爬多高。
+pub const MAX_STEP: i32 = 4;
+
+/// 一步能走下多深。超过这个深度不是"走下去"，是"掉下去"
+/// —— 于是落地伤害只会出现在真的掉了一段的时候。
+pub const MAX_FALL: i32 = 8;
+
+/// 下落速度（像素/tick）。**恒定，不加速。**
+///
+/// 加速要存一个速度字段，而速度字段会让"虫子移动是规则不是物理"这句话
+/// 变成半句真话。手感上的代价是下落偏"软"；真正需要抛物线运动的那天
+/// （被爆炸击飞），那是一个新机制，应该显式地加一个状态，而不是让
+/// 下落悄悄变成物理。
+pub const FALL_SPEED: i32 = 2;
+
+/// 这个高度以内的下落不掉血。
+pub const FALL_SAFE: i32 = 16;
+
+/// 炮口到身体中心的距离（像素）。
+///
+/// 必须大于身体的半对角线（`√(3² + 4²) = 5`），否则炮弹在出生的那一个
+/// 子步里就撞上开火的那只虫子 —— 症状是"开火就炸自己"，而原因在
+/// 一个和开火完全无关的函数里（碰撞检测）。10 留了一倍余量。
+///
+/// 它**不是**武器参数：炮口在哪取决于虫子多大，不取决于拿的是什么。
+pub const MUZZLE_DIST: i32 = 10;
+
+/// 超出 [`FALL_SAFE`] 的每几像素掉 1 点血。
+pub const FALL_DAMAGE_DIV: i32 = 2;
+
+/// 死亡原因，进 `WormDied` 事件的 `param`。
+///
+/// **数值永不复用、永不重排** —— 录像里存着它们（和 `EventKind` 同一条规矩）。
+pub const DEATH_BLAST: i32 = 1;
+pub const DEATH_FALL: i32 = 2;
+pub const DEATH_VOID: i32 = 3;
+
+/// 一只虫子。16 字节。
+#[repr(C)]
+#[derive(Copy, Clone, Default, Debug, Pod, Zeroable)]
+pub struct Worm {
+    /// 脚底中心的 x（像素）。
+    pub x: i16,
+    /// **脚底**那一行的 y（像素）。身体往上长，见 [`WORM_H`]。
+    ///
+    /// 脚底而不是中心：§4.4 的三条规则全部是关于脚底的，而"站在哪"这个
+    /// 问题只有脚底能回答。中心点要在每条规则里加一次 `WORM_H / 2`。
+    pub y: i16,
+    /// §16.4 的状态位域钩子（中毒、着火、冰冻、护盾）。
+    ///
+    /// 现在恒为 0，而它**已经进了哈希** —— 于是将来往里写位的那天，
+    /// 12 格矩阵和分段哈希不需要任何改动就覆盖了它。
+    /// 这就是那条钩子要的全部效果，代价是每只虫子 4 个字节。
+    pub status: u32,
+    /// 剩余生命。`alive == 0` 时**无意义**（可能是上一只虫子的残值）。
+    pub hp: u16,
+    /// 开始下落时的 y。`falling == 0` 时无意义。
+    pub fall_from: i16,
+    /// 0 = 空槽**或**已死。非 0 = 这个槽位上有一只活虫。
+    ///
+    /// 用 `u8` 而不是 `bool`：`bool` 的 `Pod` 有陷阱（字节值不是 0/1 就是
+    /// UB），而这块内存会被 `memcpy`、被网络传、被宿主预填。
+    ///
+    /// "空槽"和"死虫"是**同一个状态**，刻意的：渲染、伤害、胜负判定
+    /// 这三处都只关心"这里有没有一只能动的虫子"。区分它们会多出一个
+    /// 没有任何代码需要的状态，而多出来的状态就是多出来的不同步面。
+    pub alive: u8,
+    /// 正在下落。
+    pub falling: u8,
+    /// 朝向：`+1` 右、`-1` 左。走路时跟着更新，表现层画镜像用。
+    pub facing: i8,
+    pub _pad: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<Worm>() == 16);
+
+/// 身体盒子：`(x0, x1, y0, y1)`，**四条边都闭**。
+///
+/// 一份定义，两个用途：[`fits_at`]（能不能站在这儿）和
+/// [`Worm::contains_px`]（这个像素算不算打中）。各写一遍的话，
+/// 两者哪天差一个像素的症状是"看着打中了却没掉血"和"卡在墙里"——
+/// 看起来是两个 bug，其实是一个（§4.1）。
+#[inline]
+pub const fn body_box(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    (x - WORM_HALF_W, x + WORM_HALF_W, y - WORM_H + 1, y)
+}
+
+/// 身体盒子里没有实体格。
+///
+/// 界外的 x 直接判"不行" —— 虫子走不出地图。界外的 y（头顶探出画面上方）
+/// 是允许的：`Terrain::at` 在界外给空气，所以身体探出去的部分不挡路。
+pub fn fits_at(t: &Terrain, x: i32, y: i32) -> bool {
+    if !(0..WORLD_W).contains(&x) {
+        return false;
+    }
+    let (x0, x1, y0, y1) = body_box(x, y);
+    let mut yy = y0;
+    while yy <= y1 {
+        let mut xx = x0;
+        while xx <= x1 {
+            if t.is_solid(xx, yy) {
+                return false;
+            }
+            xx += 1;
+        }
+        yy += 1;
+    }
+    true
+}
+
+/// 脚底下一行里有实体格 —— 即"站得住"。
+///
+/// 世界底边**不是地板**：`y + 1 >= WORLD_H` 的虫子踩空，然后由 `step.rs`
+/// 判定它掉出了世界（[`DEATH_VOID`]）。给底边加一块看不见的地板会让
+/// "掉下去死"这条规则有一个例外，而例外是回头最难想起来的东西。
+pub fn supported_at(t: &Terrain, x: i32, y: i32) -> bool {
+    if y + 1 >= WORLD_H {
+        return false;
+    }
+    let mut xx = x - WORM_HALF_W;
+    while xx <= x + WORM_HALF_W {
+        if t.is_solid(xx, y + 1) {
+            return true;
+        }
+        xx += 1;
+    }
+    false
+}
+
+impl Worm {
+    /// 身体中心（像素）。爆炸距离从这里量 —— 从脚底量会让头顶中弹不掉血。
+    #[inline]
+    pub fn centre_px(&self) -> (i32, i32) {
+        (self.x as i32, self.y as i32 - WORM_H / 2)
+    }
+
+    /// 身体中心，定点。抛射物的世界是定点的，虫子的不是（见模块头），
+    /// 所以这次转换要有**一个**地方 —— 就是这里。
+    #[inline]
+    pub fn centre_fx(&self) -> Vec2 {
+        let (x, y) = self.centre_px();
+        Vec2::new(Fx::from_int(x), Fx::from_int(y))
+    }
+
+    /// 炮口位置：身体中心沿瞄准方向外推 [`MUZZLE_DIST`] 像素。
+    ///
+    /// 由 sim 算，不由宿主传。M0 的 `Fire` 意图里带着 `x` / `y`，
+    /// 那是**客户端说自己在哪** —— 一个不可信输入（§5.4），而且和
+    /// sim 自己已经知道的数字重复（§4.1）。M2 把它删掉了。
+    #[inline]
+    pub fn muzzle(&self, a: crate::trig::Angle) -> Vec2 {
+        self.centre_fx() + crate::trig::dir(a).scale(Fx::from_int(MUZZLE_DIST))
+    }
+
+    /// 这个像素落在身体里吗。抛射物的命中判定用。
+    ///
+    /// 和 [`fits_at`] 共用 [`body_box`]。
+    #[inline]
+    pub fn contains_px(&self, px: i32, py: i32) -> bool {
+        let (x0, x1, y0, y1) = body_box(self.x as i32, self.y as i32);
+        px >= x0 && px <= x1 && py >= y0 && py <= y1
+    }
+
+    /// 把一只虫子放到 `x` 列的地表上。放不下返回 `false`。
+    ///
+    /// 走 `Terrain::surface_y`（§4.4 的"向下探找地面"是同一个操作），
+    /// 于是虫子的站位来自地形，不来自一个会和地形对不上的常量。
+    ///
+    /// ## 为什么要往上抬
+    ///
+    /// `surface_y` 只问**中心那一列**，而身体宽 7 像素。在一个 1:1 的斜坡上，
+    /// 上坡那侧的地表比中心高 3 个像素 —— 于是 `y = surface - 1` 的身体
+    /// 会和山坡重叠，`fits_at` 判死。
+    ///
+    /// 这不是假想：`fill_test_map` 的密度场里大片都是这种斜坡，第一版
+    /// 不抬的实现在 8 个槽位里摆失败 2 个（两边的斜坡区），而症状是
+    /// **"第一个回合不是队 0 的"** —— 一个看起来像回合顺序 bug 的地形 bug。
+    ///
+    /// 抬的上限用 [`MAX_STEP`]，和走路向上探的那条分支共用一个常量：
+    /// 于是"虫子能被摆在哪"和"虫子能走到哪"是同一个判据，不是两个。
+    ///
+    /// 抬完之后**不要求站得住**：抬起来的身体脚下可能是空的（斜坡的缝隙），
+    /// 而那种情况下落规则会在下一 tick 把它放下来 —— 让已有的机制处理它，
+    /// 比在这里加一条"摆放时也要支撑"的特例好。落差只有几个像素，
+    /// 远小于 [`FALL_SAFE`]，所以不会掉血。
+    ///
+    /// **放置属于场景，不属于 `State::init`** —— 它要读地形，而 `init`
+    /// 之后地形是全空气（§4.8：地形生成在确定性边界之外）。
+    pub fn place(&mut self, t: &Terrain, x: i32, hp: u16) -> bool {
+        let surface = match t.surface_y(x) {
+            Some(y) => y,
+            // 整列空气：这一列放不了虫子。调用方负责换一列，
+            // 不是在这里 panic —— 地图长得怪不该掉房间。
+            None => return false,
+        };
+
+        let mut lift = 0;
+        let y = loop {
+            if lift > MAX_STEP {
+                return false;
+            }
+            let y = surface - 1 - lift;
+            if fits_at(t, x, y) {
+                break y;
+            }
+            lift += 1;
+        };
+
+        *self = Worm {
+            x: x as i16,
+            y: y as i16,
+            status: 0,
+            hp,
+            fall_from: y as i16,
+            alive: 1,
+            falling: 0,
+            facing: 1,
+            _pad: 0,
+        };
+        true
+    }
+
+    /// 走一像素（§4.4 的那三条分支）。返回"动了没有"。
+    ///
+    /// `dir` 只看符号。朝向**总是**跟着更新，哪怕被挡住 ——
+    /// 顶着墙按方向键时虫子该转身，这是经典行为。
+    pub fn walk(&mut self, t: &Terrain, dir: i32) -> bool {
+        if dir == 0 {
+            return false;
+        }
+        let step = if dir > 0 { 1 } else { -1 };
+        self.facing = step as i8;
+
+        let nx = self.x as i32 + step;
+        let y = self.y as i32;
+
+        if fits_at(t, nx, y) {
+            // 目标位置是空的 → 向下探 ≤ MAX_FALL 找地面。
+            let mut d = 0;
+            while d <= MAX_FALL {
+                let ny = y + d;
+                if fits_at(t, nx, ny) && supported_at(t, nx, ny) {
+                    self.x = nx as i16;
+                    self.y = ny as i16;
+                    return true;
+                }
+                d += 1;
+            }
+            // MAX_FALL 以内没有地面 → 走出去，然后由下落规则接手。
+            // **不是"被挡住"**：走到悬崖边再按一下方向键就该掉下去。
+            self.x = nx as i16;
+            true
+        } else {
+            // 目标位置被占 → 向上探 ≤ MAX_STEP 找空位。
+            let mut d = 1;
+            while d <= MAX_STEP {
+                let ny = y - d;
+                if fits_at(t, nx, ny) {
+                    self.x = nx as i16;
+                    self.y = ny as i16;
+                    return true;
+                }
+                d += 1;
+            }
+            // 都失败 → 被挡住，不动。
+            false
+        }
+    }
+
+    /// 站得住吗。
+    #[inline]
+    pub fn supported(&self, t: &Terrain) -> bool {
+        supported_at(t, self.x as i32, self.y as i32)
+    }
+
+    /// 往下挪最多 [`FALL_SPEED`] 像素，**一像素一探**。
+    ///
+    /// 一像素一探而不是一次挪 `FALL_SPEED`：后者会穿过 1 像素厚的地板，
+    /// 和抛射物的子步进是同一条理由（§4.3）。
+    ///
+    /// 返回落到世界外面去了没有。
+    pub fn fall(&mut self, t: &Terrain) -> bool {
+        let mut n = 0;
+        while n < FALL_SPEED {
+            if supported_at(t, self.x as i32, self.y as i32) {
+                return false;
+            }
+            self.y += 1;
+            if self.y as i32 >= WORLD_H {
+                return true;
+            }
+            n += 1;
+        }
+        false
+    }
+
+    /// 这次下落该掉多少血。
+    #[inline]
+    pub fn fall_damage(&self) -> u16 {
+        let drop = self.y as i32 - self.fall_from as i32;
+        if drop <= FALL_SAFE {
+            0
+        } else {
+            ((drop - FALL_SAFE) / FALL_DAMAGE_DIV) as u16
+        }
+    }
+}

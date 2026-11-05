@@ -1,0 +1,17 @@
+[package]
+name = "sim-check"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+# `extern_crate_alloc` 只给 `bytemuck::zeroed_box` —— `State` 是 530 KB，
+# 必须直接在堆上造出来，不能先在栈上造一份（wasm 默认栈 1 MB）。
+#
+# **只开在宿主上，不开在 `sim` 上**：`sim` 是 no_std 无分配器，
+# 那条性质是确定性边界的一部分（lib.rs 的表格里「无 `Vec`/`Box`」那一行）。
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+# loc 也是零依赖 no_std，所以它不会让 sim-check 在某个目标上编不过。
+loc = { path = "../loc" }
