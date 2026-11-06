@@ -123,6 +123,8 @@ pub enum Msg {
     // ── 命令行 ──────────────────────────────────────────────────
     /// `{0}` = 选项名
     ArgNeedsNumber,
+    /// `{0}` = 选项名
+    ArgNeedsValue,
     /// `{0}` = 用户给的那个参数
     ArgUnknown,
     /// `{0}` = 用户给的那个标签
@@ -147,6 +149,15 @@ pub enum Msg {
     DevEventOverflow,
     /// 标题栏里的暂停标记，前后带空格。
     DevPaused,
+
+    // ── sim-dev 的联机模式 ──────────────────────────────────────
+    /// `{0}` = 地址，`{1}` = 服务端给的席位
+    DevOnlineJoined,
+    /// `{0}` = 获胜队伍（-1 = 没有）
+    DevOnlineBye,
+    /// `{0}` = 拒绝原因
+    DevOnlineRefused,
+    DevOnlineServerOwns,
 }
 
 impl Msg {
@@ -163,6 +174,7 @@ impl Msg {
         match self {
             // ── 命令行 ──
             Msg::ArgNeedsNumber => ["{0} requires a number", "{0} 需要一个数字"],
+            Msg::ArgNeedsValue => ["{0} requires a value", "{0} 需要一个值"],
             Msg::ArgUnknown => ["unknown argument: {0}", "未知参数：{0}"],
             Msg::LangUnknown => [
                 "unknown language tag: {0} (known: en, zh)",
@@ -185,8 +197,23 @@ impl Msg {
                  都必须给出同一个哈希。",
             ],
             Msg::DevUsage => [
-                "usage: sim-dev [--lang en|zh]",
-                "用法：sim-dev [--lang en|zh]",
+                "usage: sim-dev [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
+                 \n\
+                 Without --connect this is a local hot-seat match: one window, one\n\
+                 clock, every turn played on the same keyboard.\n\
+                 \n\
+                 With --connect it joins a roomd lockstep match. The server owns the\n\
+                 clock and the opening contract; this window only draws what the sim\n\
+                 says and sends intents. There is no prediction yet, so your own\n\
+                 crosshair lags by the confirmation delay (about 100 ms at 60 Hz).",
+                "用法：sim-dev [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
+                 \n\
+                 不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
+                 都在同一个键盘上打。\n\
+                 \n\
+                 带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
+                 服务端；这个窗口只画 sim 说的东西、只发意图。目前还没有预测，\n\
+                 所以自己的准星会落后一个确认窗口（60 Hz 下约 100 毫秒）。",
             ],
 
             // ── sim-check 的诊断 ──
@@ -222,6 +249,24 @@ impl Msg {
                 "!! 事件缓冲溢出，丢弃={0}",
             ],
             Msg::DevPaused => ["  [PAUSED]", "  [已暂停]"],
+
+            // ── sim-dev 的联机模式 ──
+            Msg::DevOnlineJoined => [
+                "-- joined {0} as seat {1}; the server owns the clock and the opening contract",
+                "-- 已加入 {0}，席位 {1}；时钟和开局契约都归服务端",
+            ],
+            Msg::DevOnlineBye => [
+                "-- the match is over, winning team {0}",
+                "-- 对局结束，获胜队伍 {0}",
+            ],
+            Msg::DevOnlineRefused => [
+                "-- the server refused this client: {0}",
+                "-- 服务端拒绝了这个客户端：{0}",
+            ],
+            Msg::DevOnlineServerOwns => [
+                "-- this match belongs to the server; R does nothing here",
+                "-- 这一局归服务端；R 在这里什么都不做",
+            ],
         }
     }
 }
@@ -276,6 +321,7 @@ mod tests {
         // 它在这里是为了抓**另一类**漏译：占位符用了但没翻过去。
         for m in [
             Msg::ArgNeedsNumber,
+            Msg::ArgNeedsValue,
             Msg::ArgUnknown,
             Msg::LangUnknown,
             Msg::CheckUsage,
@@ -289,6 +335,10 @@ mod tests {
             Msg::DevReset,
             Msg::DevEventOverflow,
             Msg::DevPaused,
+            Msg::DevOnlineJoined,
+            Msg::DevOnlineBye,
+            Msg::DevOnlineRefused,
+            Msg::DevOnlineServerOwns,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

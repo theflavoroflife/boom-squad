@@ -10,6 +10,13 @@ sim = { path = "../sim" }
 # `extern_crate_alloc` 的理由见 sim-check/Cargo.toml：`zeroed_box`。
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 loc = { path = "../loc" }
+# 联机那一半的全部逻辑住在这里（协议 + 锁步客户端，无窗口依赖）。
+#
+# 为什么不直接写在这个 crate 里：minifb 在 Linux 上要 X11/Wayland，所以
+# sim-dev 在**两个 CI 文件里都被排除在外**（`--exclude sim-dev`）。写进来
+# 等于写进一个没有闸的地方。`roomnet` 吃 `clippy -D warnings`、有单元测试，
+# 而且它的无头 bin `room-check` 进闸表。
+roomnet = { path = "../roomnet" }
 
 # 窗口 + 帧缓冲 + 键盘，纯 Rust，无原生依赖。
 #

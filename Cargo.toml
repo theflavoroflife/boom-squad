@@ -12,6 +12,7 @@ members = [
     "crates/sim-ffi",
     "crates/sim-dev",
     "crates/sim-check",
+    "crates/roomnet",
     "crates/gen-tables",
     "crates/loc",
 ]

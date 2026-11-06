@@ -229,6 +229,11 @@ wasm:build:
     - cargo build --release -p sim-check # 要和原生那一列逐格比
     - cargo build --release -p sim-ffi --target wasm32-unknown-unknown
 
+    # M4 第二刀的那个无头客户端：原生 sim + Rust 手抄的协议，闸表后四条
+    # 用的就是它。`roomd:gates` 的镜像是 `golang:1.25-bookworm`，里面没有
+    # cargo，所以这个二进制必须从这一段当 artifact 递过去。
+    - cargo build --release -p roomnet
+
     # 换了 tick 数之后 golden 哈希不可比（它只对 golden 的那个 tick 数
     # 有意义），所以从原生这一列取一个期望值，写成文件递给下一段。
     # Go 那个镜像里没有 cargo，算不出这个数。
@@ -240,11 +245,13 @@ wasm:build:
   artifacts:
     expire_in: 1 day
     paths:
-      # 这三个就是两个宿主 `-wasm` / `-native` 的默认路径。原样传过去，
+      # 前三个就是两个宿主 `-wasm` / `-native` 的默认路径。原样传过去，
       # 下一段就不用给任何路径参数 —— 少一处能写错的地方。
       - target/wasm32-wasip1/release/sim-check.wasm
       - target/wasm32-unknown-unknown/release/sim_ffi.wasm
       - target/release/sim-check
+      # 闸表的 `ROOM_CHECK` 默认路径，同理。
+      - target/release/room-check
       - ticks10k.hash
 
 # ── 第 4 列的后半：在 wazero 里放一遍，并和原生逐格比 ────────────────
@@ -297,6 +304,10 @@ roomd:gates:
     # 只是跳过的测试**等于没有测试**。这个变量就是那条机制的开关。
     WORMS_REQUIRE_WASM: "1"
   script:
+    # artifact 里的可执行位在打包时会丢，补回来 —— 这个二进制是闸表后四条
+    # 的那个原生客户端，而这个镜像里没有 cargo，自己编不出来。
+    - chmod +x target/release/room-check
+
     - go test ./core/... ./worms/...
 
     # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
@@ -312,5 +323,5 @@ roomd:gates:
         exit 1
       fi
 
-    # 六条绿 + 六条**必须红**。后六条红不了，前六条绿就不说明任何事情。
+    # 八条绿 + 八条**必须红**。后八条红不了，前八条绿就不说明任何事情。
     - bash scripts/roomd-gates.sh

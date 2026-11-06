@@ -19,6 +19,7 @@ cargo test                  # 136 个测试，0.5 秒
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
+./scripts/roomd-gates.sh    # 联机闸表（16 条：8 绿 + 8 必须红）
 ```
 
 `sim-dev` 的操作：
@@ -36,6 +37,11 @@ cargo clippy --all-targets  # 必须零 warning
 
 `L` 用输入日志从头跑一遍再比对哈希 —— 窗口里那一局和矩阵里那一格
 必须是同一个东西。
+
+同一个窗口也能加入一局联机对战（`--connect`，见下）。那时上表只有三处
+不同：`P` / `.` 不接（时钟归服务端，一次本机暂停只会让 `lag` 涨上去然后
+猛追，而那看起来像一个 bug）、`R` 打印一行"这一局归服务端"然后什么都不做、
+`L` 照旧（权威输入日志就在手里，拿它从头重跑一遍是免费的）。
 
 开火打到地上会挖出一个洞，洞的边缘有一圈**单独颜色**的软边：那一圈的密度
 在 `0 < d <= 128`，即"有东西但穿得过去"。给它一个自己的颜色不是为了好看
@@ -161,10 +167,17 @@ allocator）。
 |---|---|---|
 | `sim` | **全部游戏规则。** `#![no_std]`，Q16.16 定点，零浮点，含地形密度场、回合状态机、武器表 | `forbid` |
 | `sim-ffi` | 唯一的 FFI 边界，~770 行指针转引用 + 尺寸查询，零逻辑（50 个导出，0 个导入） | 唯一允许 |
-| `sim-dev` | 本机宿主：开窗、读键盘、画像素。**零游戏逻辑** | 无 |
+| `sim-dev` | 本机宿主：开窗、读键盘、画像素。两种模式（热座 / `--connect`），**零游戏逻辑** | 无 |
 | `sim-check` | 矩阵里的一格：跑 golden 场景打印哈希。零依赖，能编到 wasm | 无 |
+| `roomnet` | 协议 + 锁步客户端，**无窗口依赖**。零第三方网络库（只有 `sim` + `bytemuck`），零游戏逻辑 | `forbid` |
 | `loc` | 用户可见文字的字符串表。`no_std`，零依赖，默认英文 | `forbid` |
 | `gen-tables` | 生成 `sim/src/trig_table.rs`。跑一次，输出签进仓库 | 无 |
+
+`roomnet` 带一个 bin `room-check`：**第二份客户端实现**，跑的是**原生**
+sim（`roomcli` 跑的是 wasm）。它存在的理由不是方便，是闸 —— minifb 要
+X11/Wayland，所以 `sim-dev` 在两份 CI 里都被排除在外，联机那一半的逻辑
+写进它就等于写进一个没有闸的地方。写在 `roomnet` 里，闸打在 `room-check`
+上，于是**CI 验得到的那一半几乎等于全部逻辑**。
 
 Go 侧有四个程序，前两个问的是**两个不同的问题**：
 
@@ -186,15 +199,31 @@ Go 侧有四个程序，前两个问的是**两个不同的问题**：
 
 ```bash
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+cargo build --release -p roomnet
 
-# 一条命令把 12 道闸跑完（6 条必须绿 + 6 条必须红）
+# 一条命令把 16 道闸跑完（8 条必须绿 + 8 条必须红）
 bash scripts/roomd-gates.sh
 
 # 或者手动：一个服务端 + 两个客户端，打 golden 那一局
 go run ./hosts/roomd   -room 1 -seats 2 -hz 120 -v &
 go run ./hosts/roomcli -room 1 -seat 0 &
 go run ./hosts/roomcli -room 1 -seat 1
+
+# 混合：席位 1 换成跑**原生** sim 的 Rust 客户端
+go run ./hosts/roomd   -room 1 -seats 2 -hz 120 -v &
+go run ./hosts/roomcli -room 1 -seat 0 &
+./target/release/room-check -room 1 -seat 1 -v
+
+# 看得见的那一局：席位 1 是一个窗口，自己走、自己瞄、自己开火
+go run ./hosts/roomd   -room 1 -seats 2 -hz 60 -v &
+go run ./hosts/roomcli -room 1 -seat 0 &
+cargo run --release -p sim-dev -- --connect 127.0.0.1:7801 --seat 1
 ```
+
+最后那一局里标题栏多三样：席位、`lag`（落后服务端几个 tick）、以及每个
+回合边界的比对结果。`lag` 就是**自己准星的那 100 ms 延迟** —— 没有预测/
+回滚（M4.5），瞄准发的是绝对值而基准取自 `State`，而 `State` 落后一个确认
+窗口。那个数是量出来的，不是写在注释里的。
 
 **第一局联机打的就是 golden 那一局**，所以期望答案不需要发明：golden 的 14
 条输入按 `InputFrame.slot`（**席位＝队伍**，不是虫子槽位）天然分成两份，
@@ -209,8 +238,16 @@ client   hash  0xe77e7b8f50af16a3  OK
 —— `sim_golden_hash()`，sim 里写死的那个常量。一份自己算出期望答案再和自己
 比的东西永远通过，而这里比的是另一个 crate 里的一个数。
 
-闸表里有六条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
-`-spoof-seat` / `-drop-frame` / `-skip-intent`）。它们红不了，前六条绿就不说明
+混合那一局比的是更强的一件事：**同一条 TCP 连接上，原生 sim 和 wasm sim
+还相等吗**。12 格矩阵比的是离线哈希；这一条比的是三个进程、两种语言、
+两种构建方式在一条真实连接上的同一个数。再强一步的是 `statebytes`：
+服务端发来的快照和原生客户端自己那一刻的 `State` 必须 **531,248 字节
+逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
+任何分段的字节也算。
+
+闸表里有八条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+`-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
+`--drop-frame` / `--skip-intent`）。它们红不了，前八条绿就不说明
 任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过（另一条发送路径绕开了
 那个开关），而那一刻五条"绿"一文不值。
 

@@ -1,0 +1,17 @@
+[package]
+name = "roomnet"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+# `extern_crate_alloc` 只给 `bytemuck::zeroed_box` —— `State` 是 531 KB，
+# 必须直接在堆上造出来（同 `sim-check` 的那段注释）。
+#
+# **这是这个 crate 的全部依赖。** 没有第三方网络库：协议是
+# `[u32 len][u8 channel][u8 type][u16 flags][payload]`，传输是
+# `std::net::TcpStream`，而载荷是 `Pod` 结构体的字节。多一个
+# async 运行时就多一处"它那边怎么分帧的"要去读的代码（总纲 ②）。
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }

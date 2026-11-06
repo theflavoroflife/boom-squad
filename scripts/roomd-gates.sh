@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
 #
-# roomd-gates.sh —— M4 第一刀的闸表。
+# roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那六条必须红的** —— 它们红不了，上面那
-# 六条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那八条必须红的** —— 它们红不了，上面那
+# 八条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
 #   cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+#   cargo build --release -p roomnet
 #   ./scripts/roomd-gates.sh
 #
 # 环境变量：
-#   WASM   sim_ffi.wasm 的路径（默认 target/wasm32-.../release/sim_ffi.wasm）
-#   HZ     模拟频率（默认 120 —— 见下面那段"为什么不是 60"）
+#   WASM        sim_ffi.wasm 的路径（默认 target/wasm32-.../release/sim_ffi.wasm）
+#   ROOM_CHECK  room-check 的路径（默认 target/release/room-check）
+#   HZ          模拟频率（默认 120 —— 见下面那段"为什么不是 60"）
+#
+# ## 两种客户端，不是一种
+#
+# `roomcli` 跑 wasm 里的 sim，协议是 Go 手抄的；`room-check` 跑**原生**
+# sim，协议是 Rust 手抄的。后四条闸用的是第二种 —— 12 格确定性矩阵比的
+# 是离线哈希，而 `mixed` / `statebytes` 比的是一条真实 TCP 连接上的
+# 原生 vs wasm。
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
-# 这张表要跑十来局 900 tick，60 Hz 下就是三分钟的等待。120 Hz 不改变
+# 这张表要跑十几局 900 tick，60 Hz 下就是四分钟的等待。120 Hz 不改变
 # 任何被断言的东西：锁步的确认窗口是按 **tick** 数的，墙上时间只决定
 # 一局跑多久。真正和速率有关的那个数是客户端的 `LeadTicks`，而它也是
 # 按 tick 算的。
@@ -30,6 +39,7 @@ cd "$(dirname "$0")/.." || exit 2
 ROOT=$(pwd)
 
 WASM=${WASM:-$ROOT/target/wasm32-unknown-unknown/release/sim_ffi.wasm}
+ROOM_CHECK=${ROOM_CHECK:-$ROOT/target/release/room-check}
 HZ=${HZ:-120}
 GOLDEN=0xe77e7b8f50af16a3
 
@@ -51,6 +61,16 @@ CMP_AT=279
 if [ ! -f "$WASM" ]; then
 	echo "roomd-gates: $WASM is missing" >&2
 	echo "  build it with: cargo build --release -p sim-ffi --target wasm32-unknown-unknown" >&2
+	exit 2
+fi
+
+# Windows 上那个产物带 `.exe`，而这张表在开发机上也要能跑。
+if [ ! -x "$ROOM_CHECK" ] && [ -x "$ROOM_CHECK.exe" ]; then
+	ROOM_CHECK=$ROOM_CHECK.exe
+fi
+if [ ! -x "$ROOM_CHECK" ]; then
+	echo "roomd-gates: $ROOM_CHECK is missing" >&2
+	echo "  build it with: cargo build --release -p roomnet" >&2
 	exit 2
 fi
 
@@ -102,6 +122,7 @@ nonzero() { # nonzero <gate> <code> <说明>
 }
 
 echo "roomd-gates: $WASM at ${HZ} Hz"
+echo "roomd-gates: $ROOM_CHECK (native client)"
 
 # ── 1/2. imports + sizes ────────────────────────────────────────
 #
@@ -391,6 +412,155 @@ want skip-intent "$WORK/skip.srv" "diverged=0" \
 	"a missing intent must change the match, not desynchronise it" || sk=0
 [ $sk -eq 1 ] && ok skip-intent "a missing intent changed the hash, lockstep held"
 
+# ── 13. mixed ───────────────────────────────────────────────────
+#
+# 同一局里：服务端跑 wasm，席位 0 是 `roomcli`（wasm + Go 协议），席位 1 是
+# `room-check`（**原生 sim** + Rust 协议）。
+#
+# 12 格确定性矩阵比的是**离线**哈希 —— 同一台机器跑完再比文件。这一条比的
+# 是三个进程、两种构建方式、一条真实 TCP 连接。原生和 wasm 的浮点、布局、
+# 以及两份手抄的协议，必须在同一局里收敛到同一个数。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -v -expect golden \
+	>"$WORK/mixed.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	>"$WORK/mixed.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 1 \
+	>"$WORK/mixed.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+mx=1
+zero mixed "$srvcode" "roomd" || mx=0
+zero mixed "$c0code" "seat 0 (roomcli, wasm)" || mx=0
+zero mixed "$c1code" "seat 1 (room-check, native)" || mx=0
+for f in srv c0 c1; do
+	want mixed "$WORK/mixed.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash()" || mx=0
+done
+# 回合边界也要两边都比过：只看终局的那天，一局"什么都没发生"也是绿的。
+for f in c0 c1; do
+	want mixed "$WORK/mixed.$f" "$TURNS turns  OK" \
+		"$f did not compare $TURNS turn boundaries" || mx=0
+done
+want mixed "$WORK/mixed.srv" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || mx=0
+[ $mx -eq 1 ] && ok mixed "wasm seat 0 + native seat 1 both on $GOLDEN"
+
+# ── 14. statebytes ──────────────────────────────────────────────
+#
+# 服务端在 tick CMP_AT 广播整份 `State`，原生客户端拿自己的结构体和它
+# **逐字节**比。531,248 字节，一个不许不一样。
+#
+# 为什么它比 `mixed` 强：哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，而这一条
+# 问的是"不属于任何分段的字节也一样吗" —— 一次 `#[repr(C)]` 的填充差异、
+# 一次 wasm32 和 x86-64 之间的对齐差异，最可能就藏在那里，而且不会影响
+# 哈希。**这是第一条跨语言的布局闸。**
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" \
+	-expect golden -snapshot-at "$CMP_AT" >"$WORK/bytes.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	>"$WORK/bytes.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 1 --cmp-at "$CMP_AT" \
+	>"$WORK/bytes.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+sb=1
+zero statebytes "$srvcode" "roomd" || sb=0
+zero statebytes "$c0code" "seat 0" || sb=0
+zero statebytes "$c1code" "seat 1 (room-check, native)" || sb=0
+want statebytes "$WORK/bytes.c1" "cmp   tick=$CMP_AT" \
+	"the native seat never compared State at tick $CMP_AT" || sb=0
+want statebytes "$WORK/bytes.c1" "bytes identical  OK" \
+	"the native State is not byte-for-byte the wasm server's" || sb=0
+want statebytes "$WORK/bytes.c1" "hash  $GOLDEN  OK" \
+	"the native seat did not finish on sim_golden_hash()" || sb=0
+[ $sb -eq 1 ] && ok statebytes "native State == wasm State at tick $CMP_AT, byte for byte"
+
+# ── 15. rust-drop-frame（必须红）───────────────────────────────
+#
+# 上面两条绿不了就不说明任何事情。原生客户端扔掉一条收到的权威帧 → 它和
+# 服务端分道扬镳，而断言的不是"它失败了"，是**失败说出了哪一段**。
+#
+# 席位 0：golden 席位 0 的前几条输入都在 `LEAD_TICKS` 以内，所以这条路上
+# 走的是 `presend` —— 第一刀里恰好悄悄错掉的那一条。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	>"$WORK/rdrop.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 0 --drop-frame 1 \
+	>"$WORK/rdrop.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/rdrop.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+rd=1
+nonzero rust-drop-frame "$c0code" "seat 0 (room-check)" || rd=0
+want rust-drop-frame "$WORK/rdrop.c0" "diverged segments:" \
+	"the failure did not name the segments that differ (§3.5b)" || rd=0
+nonzero rust-drop-frame "$srvcode" "roomd" || rd=0
+want rust-drop-frame "$WORK/rdrop.srv" "client hash report(s) did not match" \
+	"the room did not notice the native client's divergence" || rd=0
+# 没动过的那个席位必须照样绿：一个客户端的分叉不许传染给别人。
+zero rust-drop-frame "$c1code" "seat 1 (an untouched seat must stay green)" || rd=0
+[ $rd -eq 1 ] && ok rust-drop-frame "the native client's divergence was named, by segment"
+
+# ── 16. rust-skip-intent（必须红）──────────────────────────────
+#
+# 原生客户端少发一条意图 → 这一局不是 golden 了，而且**三方一致地**不是。
+# 所以断言的是"`-expect golden` 红了"**加上**"`diverged=0` 仍然成立"：
+# 锁步还在工作，只是在打另一局。
+#
+# 同样用席位 0，理由同上一条。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	>"$WORK/rskip.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 0 --skip-intent 1 \
+	>"$WORK/rskip.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/rskip.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+rs=1
+nonzero rust-skip-intent "$srvcode" "roomd" || rs=0
+want rust-skip-intent "$WORK/rskip.srv" "FAIL" \
+	"the room finished on sim_golden_hash() with an input missing" || rs=0
+nonzero rust-skip-intent "$c0code" "seat 0 (room-check)" || rs=0
+nonzero rust-skip-intent "$c1code" "seat 1" || rs=0
+want rust-skip-intent "$WORK/rskip.srv" "diverged=0" \
+	"a missing intent must change the match, not desynchronise it" || rs=0
+[ $rs -eq 1 ] && ok rust-skip-intent "a missing native intent changed the hash, lockstep held"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -398,4 +568,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (6 green + 6 that had to be red)"
+echo "roomd-gates: $pass gates passed (8 green + 8 that had to be red)"
