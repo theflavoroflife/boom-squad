@@ -364,10 +364,21 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   直接攻击 `sim-dev` 存在的理由（`cargo run` 两秒出画面）。
   需要音频／手柄／调试面板时再换。
 - CI 在 GitLab 上跑起来了（runner tag `evol-dev`，docker executor），
-  2026-11-05 第一次全绿。五个 job 共约 4 分钟，覆盖 **Linux 原生、
+  2026-11-05 第一次全绿。**六个 job 约 15 分钟**，覆盖 **Linux 原生、
   wasm、以及 aarch64 的指令集那一半**。
   `.github/workflows/ci.yml` 留着，但在自建 GitLab 上**永远不会被触发**
   —— 两份文件验的是同一批东西，能验到的列不一样，别当成同一份。
+
+  **arm64 那一列跑的是整套 `cargo test`，不只是 `sim-check`**：
+  `CARGO_TARGET_AARCH64_..._RUNNER` 指向 `qemu-aarch64-static`，于是
+  `cargo test --target aarch64-unknown-linux-gnu` 的产物也交给 qemu 执行。
+  `isqrt`、`Fx` 的饱和、`UndoLog` 的 `#[repr(C)]` 布局这类东西只有
+  `cargo test` 在验，而它们恰恰是换指令集之后最先分叉的地方。
+
+  **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
+  起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
+  检查、以及闸表那 16 条 —— 每条都是一局 900 tick 的锁步对战。
+  它继续长的话，先并行，不要减闸。
 
   **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。
   第 2 列（Windows）在开发机上手跑。

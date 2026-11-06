@@ -2014,7 +2014,7 @@ M0 的交付物**不是能跑的 demo，是一组被 CI 证明的性质**。六�
 | ③ | wazero 加载 `sim.wasm`，步进 10,000 tick，hash 与原生一致 | ✅ **两半都成立**：`sim-check.wasm`（WASI）和 `sim_ffi.wasm`（指针驱动，导入表为空）各跑 10 000 tick，哈希和原生逐位相同。见 `hosts/wazero-check` 和 `hosts/wazero-ffi` |
 | ④ | `sim-dev` 里：一发炮弹飞出去、挖出一个洞、洞的边缘是抗锯齿的 | ✅ **2026-11-01（M1）**：密度场地形、爆炸挖洞、软边。洞的边缘在窗口里是单独一个颜色（`C_TERRAIN_SOFT`），所以"软"是肉眼可验证的，不是一句承诺 |
 | ⑤ | **Unity 真机包能装能跑**，显示同一个洞，一条 protobuf 控制消息往返成功 | ⬜ 按 §0.5 降级为 PC 构建 |
-| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格在 CI 里**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，五个 job 约 4 分钟），覆盖 linux-gnu、wasip1、以及 aarch64 的 ISA 那一半。剩下的：Windows 三格仍是**开发机手跑**（没有 Windows runner），darwin 那一半要一台 Mac。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
+| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格在 CI 里**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，六个 job 约 15 分钟，其中 `roomd:gates` 一个人占 672–746 s），覆盖 linux-gnu、wasip1、以及 aarch64 的 ISA 那一半。剩下的：Windows 三格仍是**开发机手跑**（没有 Windows runner），darwin 那一半要一台 Mac。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
 
 **已经立住的额外机制**（不在原验收表里，但属于同一类）：
 
