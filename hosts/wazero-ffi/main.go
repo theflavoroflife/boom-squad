@@ -40,6 +40,8 @@
 //	view     sim_render_view 的 tick 和跑的 tick 数一致
 //	rejoin   半局的 State 字节搬进第二个实例、配一块敌意 scratch 接着跑，
 //	         逐 tick 逐字节相同 —— 模拟的状态全在 State 里（§3.5b）
+//	undo     每 20 tick 投机往前跑 16 tick 再回滚，531,248 字节逐字节还原，
+//	         整局哈希不变；**不回滚的那一次必须让字节变**（§8.2 ③ / §16.4）
 //	replay   golden 那一局写成一个磁盘上的 .wrpl、读回来放一遍，哈希相同；
 //	         改一个字节的 magic → BadMagic，翻一帧输入的一个位 → StateHash
 //
@@ -393,6 +395,7 @@ type layout struct {
 	wholeLen, rectBufLen    uint32
 	inputsLen, refInputsLen uint32
 	stateLen, scratchLen    uint32
+	undo, undoLen           uint32
 	rpHdr, rpFrames, rpHash uint32
 	rpHdrLen, rpFramesLen   uint32
 	base, total             uint32
@@ -632,6 +635,13 @@ func main() {
 	// 放在最后，因为它要重跑半局 —— 前面那些检查失败时，先看前面的。
 	h.checkRejoin(n)
 
+	// ── spec：往前跑再逐字节退回原样（§8.2 ③ / §16.4）─────────────
+	//
+	// 同样重跑整局，所以同样放在后面。它和 rejoin 问的是**相反**的问题：
+	// rejoin 问"状态有没有藏在 State 之外"，spec 问"State 之内的改动能
+	// 不能全部撤掉"。两条都绿，`State` 这串字节才真的是全部真相。
+	h.checkSpeculation(n)
+
 	// ── replay：一局在磁盘上走一个往返再放出来（§10）─────────────
 	//
 	// 同样放在最后，而且在 rejoin 之后：它跑的是 golden 那 900 tick
@@ -695,6 +705,14 @@ func (h *host) checkSizes() {
 		"terrain  %dx%d solid>%d  (%.1f%% of State)",
 		h.u32("sim_terrain_w"), h.u32("sim_terrain_h"), h.u32("sim_terrain_solid"),
 		100*float64(h.u32("sim_terrain_w")*h.u32("sim_terrain_h"))/float64(state))
+
+	// 撤销日志装得下一份非地形头 + 一整份地形影子，所以它**必然比
+	// `State` 大**。宿主不镜像它的布局（见 `layoutArena`），但这一条
+	// 不等式足以把一个返回 0 或返回 `State` 大小的坏查询变红 ——
+	// 而那两种坏法的症状都是回滚时静默地少还原一块。
+	undo := h.u32("sim_undo_size")
+	h.check(undo > state, "undo     %d  (State is %d, +%d for the dirty bitmap)",
+		undo, state, undo-state)
 }
 
 func (h *host) layoutArena(verbose bool) {
@@ -722,6 +740,10 @@ func (h *host) layoutArena(verbose bool) {
 	l.segs = a.alloc(8 * h.u32("sim_segment_count"))
 	l.spec = a.alloc(simSpecSize)
 	l.refSpec = a.alloc(simSpecSize)
+	// 投机的撤销日志（§8.2 ③）。大小**问 sim**，不镜像 —— 它比 `State`
+	// 多 24 字节，而那 24 字节是 sim 的内部布局，宿主不该知道。
+	l.undoLen = h.u32("sim_undo_size")
+	l.undo = a.alloc(l.undoLen)
 	l.wholeLen = w * ht
 	l.whole = a.alloc(l.wholeLen)
 	l.rectBufLen = singleRectBufCap
@@ -759,6 +781,7 @@ func (h *host) layoutArena(verbose bool) {
 	h.l.segs += l.base
 	h.l.spec += l.base
 	h.l.refSpec += l.base
+	h.l.undo += l.base
 	h.l.whole += l.base
 	h.l.rectBuf += l.base
 	h.l.rpHdr += l.base
@@ -1165,6 +1188,179 @@ func (h *host) checkRejoin(total uint32) {
 
 	h.check(true, "rejoin   joined at tick %d, %d ticks byte-identical (hostile scratch)",
 		at, until-at)
+}
+
+// ── 投机与回滚：bot rollout 和客户端预测的那个前提（§8.2 ③ / §16.4）──
+
+// feedTickSpec 和 feedTick 做同一件事，只是走**带撤销日志**的那条入口。
+//
+// 两份而不是一份带 flag 的：`sim_step_ffi` 和 `sim_step_speculative_ffi`
+// 是两个导出、参数个数不同，而 sim 侧那两条入口共用同一个函数体
+// （`sim/src/step.rs`）—— 要验的正是「经 FFI 走第二条入口，结果不变」。
+func (h *host) feedTickSpec(state, scratch, undo, tick uint32, buf []byte) {
+	n := uint32(0)
+	for i := range hostScript {
+		if hostScript[i].tick == tick {
+			hostScript[i].encode(buf[n*inputFrameSize:])
+			n++
+		}
+	}
+	ptr := uint64(0)
+	if n > 0 {
+		h.write(h.l.inputs, buf[:n*inputFrameSize])
+		ptr = uint64(h.l.inputs)
+	}
+	if rc := h.i32("sim_step_speculative_ffi", uint64(state), uint64(scratch),
+		ptr, uint64(n), uint64(h.l.events), uint64(undo)); rc != 0 {
+		die("sim_step_speculative_ffi returned %d at tick %d", rc, tick)
+	}
+}
+
+// detour 投机地往前跑 span 个 tick，返回这次投机存下了几块瓦片。
+//
+// 喂的是**剧本自己的后续输入** —— 那正是客户端预测在做的事（本地先跑
+// 已知的输入，权威帧到了再回滚重放），也是 bot rollout 的形状。
+func (h *host) detour(from, span uint32, buf []byte) uint32 {
+	for t := from; t < from+span; t++ {
+		h.feedTickSpec(h.l.state, h.l.scratch, h.l.undo, t, buf)
+	}
+	return h.u32("sim_undo_tiles_saved", uint64(h.l.undo))
+}
+
+// checkSpeculation 在 wasm 里经 FFI 指针做一遍「往前跑 N tick，再逐字节
+// 退回原样」，然后**自己证伪自己**：同一次绕道不回滚的话，字节必须变。
+//
+// ## 为什么这条检查必须在宿主侧也跑一遍
+//
+// 和 rejoin 同一条理由（§3.5）：`crates/sim/tests/speculation.rs` 那九条
+// 从来没有在 wasm 上跑过。这条路径上多出来的藏身处是 wasm 的线性内存 ——
+// 撤销日志和 `State` 在**同一块**内存里相邻排着，一个算错了的区间会去
+// 盖到隔壁，而在原生测试里它们是两个独立的 `Box`。
+//
+// bot 的 rollout 将来就跑在这条路上（ARCHITECTURE §5.5）。
+//
+// ## 判据是三条，少一条都不成立
+//
+//  1. 每一次回滚之后，`State` 的全部字节 == 绕道之前（宿主侧快照比对）；
+//  2. 整局跑完哈希仍是 `sim_golden_hash()`；
+//  3. **不回滚的那一次必须让字节变** —— 没有这条，前两条可以靠一个
+//     「投机根本没发生」的实现免费通过（§「一个永远通过的测试」）。
+//
+// 外加一条非空断言：至少有一次绕道真的挖过地（`tiles_saved > 0`）。
+// 地形在局中只有 `carve_circle` 写，所以存下过瓦片**就是**真挖过的证据。
+func (h *host) checkSpeculation(total uint32) {
+	// 每 20 tick 绕道一次，一次投机 16 tick。两个数都挑得让绕道窗口
+	// 压到剧本那四发炮弹的飞行段上 —— 一段什么都没发生的投机必然能
+	// 回滚成功，而它看起来和一条真检查一样绿。
+	const every, span = 20, 16
+	if total < every+span {
+		fmt.Printf("undo     skipped (%d ticks is too short to speculate)\n", total)
+		return
+	}
+
+	garbage := make([]byte, h.l.total)
+	prefills[0].fill(garbage) // 原局从零页开始
+	h.write(h.l.base, garbage)
+	// 日志缓冲**敌意预填**：真实的 rollout worker 拿到的就是上一次搜索
+	// 留在那儿的字节，而一块全零的缓冲和一块"sim 自己写满了的"长得一样。
+	hostile := make([]byte, h.l.undoLen)
+	prefills[2].fill(hostile)
+	h.write(h.l.undo, hostile)
+	// 垃圾字节里 `active` 几乎肯定不是 0，于是第一次 `begin` 会被正确地
+	// 拒掉。归一化一次是**宿主的责任**（和开局前零初始化 `State` 同一条）：
+	// 两个返回码都合法 —— 垃圾里 active != 0 给 OK，碰巧是 0 给 INACTIVE。
+	h.call("sim_end_speculation", uint64(h.l.undo))
+	h.openScenario(h.l.state)
+
+	buf := make([]byte, h.l.inputsLen)
+	detours, carving, maxTiles := 0, 0, uint32(0)
+	for t := range total {
+		if t > 0 && t%every == 0 && t+span <= total {
+			// 快照就是那串字节 —— 和 rejoin 同一个性质（§2.2）。
+			before := h.read(h.l.state, h.l.stateLen)
+			snap := make([]byte, len(before))
+			copy(snap, before) // h.read 返回的是线性内存的视图，会被 step 改掉
+
+			if rc := h.i32("sim_begin_speculation",
+				uint64(h.l.state), uint64(h.l.undo)); rc != 0 {
+				h.check(false, "undo     sim_begin_speculation returned %d at tick %d", rc, t)
+				return
+			}
+			// 嵌套必须被拒，而且**不改一个字节**。在这儿顺手验掉：一条
+			// 永远不被执行的拒绝分支和一条写对了的在正常运行里一模一样。
+			if rc := h.i32("sim_begin_speculation",
+				uint64(h.l.state), uint64(h.l.undo)); rc == 0 {
+				h.check(false, "undo     a nested sim_begin_speculation was accepted at tick %d", t)
+				return
+			}
+
+			tiles := h.detour(t, span, buf)
+			if tiles > 0 {
+				carving++
+			}
+			maxTiles = max(maxTiles, tiles)
+
+			if rc := h.i32("sim_rollback", uint64(h.l.state), uint64(h.l.undo)); rc != 0 {
+				h.check(false, "undo     sim_rollback returned %d at tick %d", rc, t)
+				return
+			}
+			if !bytes.Equal(h.read(h.l.state, h.l.stateLen), snap) {
+				h.check(false, "undo     rollback at tick %d did not restore all %d bytes",
+					t, h.l.stateLen)
+				fmt.Printf("         %d tiles were saved; the undo log and State are neighbours "+
+					"in one linear memory\n", tiles)
+				return
+			}
+			// 回滚**结束**这次投机，所以再回滚一次必须被拒。
+			if rc := h.i32("sim_rollback", uint64(h.l.state), uint64(h.l.undo)); rc == 0 {
+				h.check(false, "undo     a second sim_rollback was accepted at tick %d", t)
+				return
+			}
+			detours++
+		}
+		h.feedTick(h.l.state, h.l.scratch, t, buf)
+	}
+
+	h.check(detours > 0 && carving > 0 && maxTiles > 0,
+		"undo     %d detours x %d ticks, every rollback byte-identical, %d carved, max %d tiles",
+		detours, span, carving, maxTiles)
+
+	// golden 只在跑满标准 tick 数时可比 —— 和主流程那一行同一条理由。
+	if total == h.u32("sim_golden_ticks") {
+		golden := h.call("sim_golden_hash")
+		got := h.call("sim_hash", uint64(h.l.state))
+		h.check(got == golden, "undo     golden survived %d detours  %#016x", detours, got)
+	}
+
+	// ── 配对验证：**不回滚的那一次必须让字节变** ─────────────────
+	//
+	// 放在最后，因为它会把这一局弄脏，而上面那些都跑完了。
+	at := total / 2
+	h.write(h.l.base, garbage)
+	h.write(h.l.undo, hostile)
+	h.call("sim_end_speculation", uint64(h.l.undo))
+	h.openScenario(h.l.state)
+	for t := range at {
+		h.feedTick(h.l.state, h.l.scratch, t, buf)
+	}
+	before := h.read(h.l.state, h.l.stateLen)
+	snap := make([]byte, len(before))
+	copy(snap, before)
+
+	if rc := h.i32("sim_begin_speculation", uint64(h.l.state), uint64(h.l.undo)); rc != 0 {
+		h.check(false, "undo     sim_begin_speculation returned %d at tick %d", rc, at)
+		return
+	}
+	h.detour(at, span, buf)
+	if rc := h.i32("sim_end_speculation", uint64(h.l.undo)); rc != 0 {
+		h.check(false, "undo     sim_end_speculation returned %d", rc)
+		return
+	}
+	h.check(!bytes.Equal(h.read(h.l.state, h.l.stateLen), snap),
+		"undo     a detour committed instead of rolled back does change the bytes")
+	// 提交之后再 `end` 一次必须被拒 —— 和上面那条第二次 rollback 同一条。
+	h.check(h.i32("sim_end_speculation", uint64(h.l.undo)) != 0,
+		"undo     a second sim_end_speculation is refused")
 }
 
 // ── 录像容器 `.wrpl`（§10） ──────────────────────────────────────

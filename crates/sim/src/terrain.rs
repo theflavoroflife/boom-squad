@@ -32,6 +32,7 @@ use crate::isqrt::isqrt_u32;
 use crate::rng::Rng;
 use crate::state::{WORLD_H, WORLD_W};
 use crate::trig::{self, Angle, ANGLE_STEPS};
+use crate::undo::Undo;
 use bytemuck::{Pod, Zeroable};
 
 /// 密度场的分辨率。
@@ -288,11 +289,36 @@ impl Terrain {
     ///
     /// 最后一条有编译期保险（`Fx` 不提供 `sqr`），前两条有
     /// `tests/terrain.rs::carving_is_order_independent` 作配对验证。
-    pub fn carve_circle(&mut self, cx: i32, cy: i32, r: i32, r_core: i32, power: u8) -> Rect {
+    ///
+    /// ## `undo` 那个参数
+    ///
+    /// 这是**局中唯一的地形写入者**（`clear` 只在 `State::init` 里，
+    /// `fill_test_map` 只在开局），所以投机模拟的撤销日志只需要钩在这里
+    /// 一处（`crate::undo`）。
+    ///
+    /// 记录发生在早返回**之后**、逐格循环**之前**，一次调用覆盖整个脏矩形：
+    /// 于是关掉投机时那个内循环里压根没有新代码。
+    ///
+    /// 参数是加在**签名**上而不是另开一个 `carve_circle_logged`，这样
+    /// 编译器会在每一个挖地形的地方强迫作者写下「我的日志是哪个」。
+    /// 说句老实话：它拦不住将来有人**新写**一个不带 `undo` 的地形改写
+    /// 函数 —— 真正守这件事的是
+    /// `tests/speculation.rs::dirty_tiles_cover_the_real_diff`，
+    /// 它比对的是真实的字节 diff，不是一份写入点清单。
+    pub fn carve_circle(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        r: i32,
+        r_core: i32,
+        power: u8,
+        undo: &mut Undo<'_>,
+    ) -> Rect {
         let rect = Rect::from_circle(cx, cy, r);
         if rect.is_empty() || power == 0 {
             return Rect::EMPTY;
         }
+        undo.save_rect(&self.cells, rect);
         // 核心半径大于外半径是个参数错误，不是一个要在这里报的错：
         // 夹一下，语义退化成「全挖」。武器参数是热重载的 JSON（§11），
         // 策划填错不该掉房间 —— 和 `Fx` 的除零不 trap 是同一条理由。

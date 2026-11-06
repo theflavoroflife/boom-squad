@@ -28,13 +28,24 @@ use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
 use sim::weapon::{WeaponTable, MAX_WEAPONS};
 use sim::worm::{MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
 use sim::{
-    golden, hash, render_view, sim_step, Event, EventSink, InputFrame, Rect, RenderView,
-    ReplayHeader, Scratch, SimSpec, State, Turn,
+    golden, hash, render_view, sim_step, sim_step_speculative, Event, EventSink, InputFrame, Rect,
+    RenderView, ReplayHeader, Scratch, SimSpec, State, Turn, UndoLog,
 };
 
 /// 返回码。负值 = 失败。
 pub const OK: i32 = 0;
 pub const ERR_NULL: i32 = -1;
+/// [`sim_begin_speculation`] 撞上一个已经在投机中的日志。
+///
+/// **不支持嵌套**（`sim::undo` 的头注释）：树搜索的做法是从回滚后的根
+/// 节点重新 `begin`。一次嵌套的 `begin` 是调用方的编排错误，所以它是
+/// 一次响亮的拒绝，不是一个静默的覆盖。
+pub const ERR_SPEC_ACTIVE: i32 = -2;
+/// [`sim_rollback`] / [`sim_end_speculation`] 撞上一个没在投机的日志。
+///
+/// 这一条比上一条更要紧：静默地「还原」一块没 `begin` 过的日志，等于把
+/// 上一次投机的残留字节写进 `State`。
+pub const ERR_SPEC_INACTIVE: i32 = -3;
 
 // ── 尺寸查询：宿主用它分配内存，不用硬编码 ────────────────────────
 //
@@ -54,6 +65,19 @@ pub extern "C" fn sim_state_size() -> u32 {
 #[no_mangle]
 pub extern "C" fn sim_scratch_size() -> u32 {
     core::mem::size_of::<Scratch>() as u32
+}
+
+/// 投机模拟的撤销日志有多大（`sim::undo`、OVERVIEW §8.2 ③）。
+///
+/// 和 `Scratch` 同一条路：**宿主分配一次，sim 不持有**。它不能住在
+/// `State` 里 —— 那会改 `sim_state_size()`、改 golden 哈希、打穿
+/// `statebytes` 那道逐字节的跨语言闸。
+///
+/// 名字里是 `undo` 而不是 `spec`：`sim_spec_size` 已经是 `SimSpec` 的
+/// 意思了，两个 `spec` 在同一张导出表里是一次等着发生的误读。
+#[no_mangle]
+pub extern "C" fn sim_undo_size() -> u32 {
+    core::mem::size_of::<UndoLog>() as u32
 }
 
 #[no_mangle]
@@ -270,6 +294,129 @@ pub unsafe extern "C" fn sim_step_ffi(
     ev.clear();
     sim_step(s, scr, inp, ev);
     OK
+}
+
+// ── 投机模拟（OVERVIEW §8.2 ③ / §16.4）────────────────────────────
+//
+// 五个导出，配对用法是：
+//
+//   sim_begin_speculation(state, undo)
+//   sim_step_speculative_ffi(...) × N
+//   sim_rollback(state, undo)          // 退回原样
+//   —— 或者 ——
+//   sim_end_speculation(undo)          // 留下结果
+//
+// bot 的 rollout 搜索（§8.2）和客户端预测（§16.4）要的是同一个机制。
+// 本体全在 `sim::undo` 里，这里只有指针转引用。
+
+/// 开始一次投机。`undo` 指向 `sim_undo_size()` 字节。
+///
+/// `state` 是 `*const`：这一步**只读** `State`（它把非地形头拷进日志），
+/// 而签名说出这件事比一句注释说出它更有用。
+///
+/// # Safety
+/// 见模块头的契约。
+#[no_mangle]
+pub unsafe extern "C" fn sim_begin_speculation(state: *const u8, undo: *mut u8) -> i32 {
+    if state.is_null() || undo.is_null() {
+        return ERR_NULL;
+    }
+    let log = &mut *(undo as *mut UndoLog);
+    if log.begin(&*(state as *const State)) {
+        OK
+    } else {
+        ERR_SPEC_ACTIVE
+    }
+}
+
+/// 回滚：把 `State` 还原成 `sim_begin_speculation` 那一刻的**字节**，
+/// 并结束这次投机。
+///
+/// # Safety
+/// 见模块头的契约。
+#[no_mangle]
+pub unsafe extern "C" fn sim_rollback(state: *mut u8, undo: *mut u8) -> i32 {
+    if state.is_null() || undo.is_null() {
+        return ERR_NULL;
+    }
+    let log = &mut *(undo as *mut UndoLog);
+    if log.rollback(&mut *(state as *mut State)) {
+        OK
+    } else {
+        ERR_SPEC_INACTIVE
+    }
+}
+
+/// 提交：投机的结果留在 `State` 里，日志作废。
+///
+/// 它存在不是为了 API 对称，是为了那道配对验证的闸：把 `rollback` 换成
+/// 它，同一跑**必须**得到不同的哈希（`wazero-ffi` 的 `spec` 第二行）。
+///
+/// # Safety
+/// 见模块头的契约。
+#[no_mangle]
+pub unsafe extern "C" fn sim_end_speculation(undo: *mut u8) -> i32 {
+    if undo.is_null() {
+        return ERR_NULL;
+    }
+    if (*(undo as *mut UndoLog)).end() {
+        OK
+    } else {
+        ERR_SPEC_INACTIVE
+    }
+}
+
+/// 投机期间的 `sim_step_ffi`。多一个 `undo` 参数，别的完全一样。
+///
+/// **不是第二份物理实现** —— `sim::sim_step` 和
+/// `sim::sim_step_speculative` 共用同一个函数体（`sim/src/step.rs`）。
+///
+/// 事件照常写进 `events`，由调用方决定丢不丢：事件缓冲本来就是宿主的，
+/// 不在 `State` 里，所以它不需要自己的回滚语义。
+///
+/// # Safety
+/// 见模块头的契约。`inputs` 必须指向 `n` 个连续的 `InputFrame`。
+#[no_mangle]
+pub unsafe extern "C" fn sim_step_speculative_ffi(
+    state: *mut u8,
+    scratch: *mut u8,
+    inputs: *const InputFrame,
+    n: u32,
+    events: *mut u8,
+    undo: *mut u8,
+) -> i32 {
+    if state.is_null() || scratch.is_null() || events.is_null() || undo.is_null() {
+        return ERR_NULL;
+    }
+    let inp: &[InputFrame] = if n == 0 || inputs.is_null() {
+        &[]
+    } else {
+        core::slice::from_raw_parts(inputs, n as usize)
+    };
+
+    let s = &mut *(state as *mut State);
+    let scr = &mut *(scratch as *mut Scratch);
+    let ev = &mut *(events as *mut EventSink);
+    let log = &mut *(undo as *mut UndoLog);
+    ev.clear();
+    sim_step_speculative(s, scr, inp, ev, log);
+    OK
+}
+
+/// 本次投机到目前为止存下了几块瓦片（一块 `TILE × TILE` 格）。
+///
+/// 它**不进任何断言** —— 没量过的数不写进判据，而这个导出存在的理由
+/// 正是让那个数可以被量到：宿主拿它乘上瓦片字节数，就知道这次 rollout
+/// 实际拷了多少，而不是去相信注释里的一个估计值。
+///
+/// # Safety
+/// 见模块头的契约。
+#[no_mangle]
+pub unsafe extern "C" fn sim_undo_tiles_saved(undo: *const u8) -> u32 {
+    if undo.is_null() {
+        return 0;
+    }
+    (*(undo as *const UndoLog)).tiles_saved()
 }
 
 // ── 只读查询 ────────────────────────────────────────────────────

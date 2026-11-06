@@ -15,7 +15,7 @@
 
 ```bash
 cargo run -p sim-dev        # 开窗，看 sim 在跑
-cargo test                  # 136 个测试，0.5 秒
+cargo test                  # 150 个测试，0.5 秒
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
@@ -166,7 +166,7 @@ allocator）。
 | crate | 作用 | unsafe |
 |---|---|---|
 | `sim` | **全部游戏规则。** `#![no_std]`，Q16.16 定点，零浮点，含地形密度场、回合状态机、武器表 | `forbid` |
-| `sim-ffi` | 唯一的 FFI 边界，~770 行指针转引用 + 尺寸查询，零逻辑（50 个导出，0 个导入） | 唯一允许 |
+| `sim-ffi` | 唯一的 FFI 边界，~920 行指针转引用 + 尺寸查询，零逻辑（56 个导出，0 个导入） | 唯一允许 |
 | `sim-dev` | 本机宿主：开窗、读键盘、画像素。两种模式（热座 / `--connect`），**零游戏逻辑** | 无 |
 | `sim-check` | 矩阵里的一格：跑 golden 场景打印哈希。零依赖，能编到 wasm | 无 |
 | `roomnet` | 协议 + 锁步客户端，**无窗口依赖**。零第三方网络库（只有 `sim` + `bytemuck`），零游戏逻辑 | `forbid` |
@@ -277,6 +277,43 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 `sim_muzzle`，"这个席位现在能不能操作"问 `sim_accepts_input`，
 身体框问 `body_box`，队伍问 `team_of`。窗口里的准星和弹丸的出生点
 于是不可能分叉 —— 它们是同一个函数。
+
+## 投机与回滚
+
+`sim` 能往前推几步再**逐字节退回原样**（`crates/sim/src/undo.rs`，
+OVERVIEW §8.2 ③）。bot 的 rollout 搜索和客户端预测要的是同一个机制，
+这一刀只做机制，两个用户都还没做。
+
+```rust
+let mut undo = bytemuck::zeroed_box::<UndoLog>();   // 宿主分配，sim 不持有
+undo.begin(&state);
+sim_step_speculative(&mut state, &mut scratch, &inputs, &mut events, &mut undo);
+undo.rollback(&mut state);     // State 回到 begin 之前那 531,248 字节
+```
+
+`State` 的 531,248 字节里地形占 98.7%，所以问题劈成两半：**非地形头
+（6,960 字节）整块拷**，于是虫子/抛射物/回合/rng 的写入一个钩子都不用加；
+**地形走写时复制瓦片**（64×64，共 128 块 + 一个 2×`u64` 脏位图）。
+瓦片而不是 `(index, old_value)` 列表的理由是**没有溢出路径** ——
+最坏情况恰好退化成一次全量拷贝。
+
+实测（200 次 rollout × 8 tick，release）：每次 rollout 平均只存下
+**2.0 块瓦片 = 8,192 字节**，墙上时间 **3.8–4.3 ms**，而用整份 `State`
+来回 memcpy 是 531,248 字节 / **7.0–8.2 ms**。
+
+```bash
+cargo test -p sim --test speculation                       # 9 条闸
+go run ./hosts/wazero-ffi -v | grep undo                   # wasm 里经 FFI 再验一遍
+cargo test --release -p sim -- --ignored --nocapture measure_rollback_cost
+```
+
+最后那条**不是闸**，它是上面那几个数的来源 —— 没量过的数不写进判据。
+
+两边都做过变异验证：把 `UndoLog::rollback` 里的地形还原拆掉，Rust 侧
+9 条里 5 条转红，wasm 侧 `RESULT FAIL`。闸里的「每次回滚之后字节相同」
+单独很容易假绿（一个什么都不做的 `begin` 照样通过），所以每一条逐字节
+断言旁边都有一个「投机段真的挖了地、真的扣了血」的计数器断言，外加一条
+把 `rollback` 换成 `end` 的配对验证 —— 那一跑的哈希**必须**变。
 
 ## 不许做的事
 

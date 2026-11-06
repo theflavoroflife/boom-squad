@@ -22,6 +22,7 @@
 
 use sim::golden::{self, Prefill, PREFILLS};
 use sim::input::IntentKind;
+use sim::undo::Undo;
 use sim::{hash, sim_step, EventKind, EventSink, InputFrame, Scratch, SimSpec, State};
 
 const SEED: u64 = golden::M0_SEED;
@@ -638,7 +639,7 @@ fn hash_is_sensitive_to_every_byte_of_state() {
     // 地形是 State 里最后、也最大的一块。它要是没进哈希，
     // 整个 M1 就在确定性检查之外 —— 挖洞挖出分歧也不会有人知道。
     let mut m = fresh_state();
-    m.terrain.carve_circle(500, 400, 8, 4, 255);
+    m.terrain.carve_circle(500, 400, 8, 4, 255, &mut Undo::Off);
     assert_ne!(
         hash::hash_state(&m),
         h0,

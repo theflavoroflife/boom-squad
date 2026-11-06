@@ -20,6 +20,7 @@ use sim::fx::Fx;
 use sim::golden;
 use sim::terrain::{Rect, Terrain, SOLID, TH, TW};
 use sim::trig::Angle;
+use sim::undo::Undo;
 use sim::{turn, worm, State};
 
 /// 堆上的空地形。512 KB，别放栈上。
@@ -104,7 +105,7 @@ fn carve_returns_exactly_the_rect_the_host_would_compute() {
     // `from_circle`。这两个数分叉的症状是「有一小条地形永远不刷新」，极难查。
     let mut t = solid_block();
     for &(cx, cy, r) in &[(500, 400, 24), (5, 5, 24), (TW as i32 - 3, 100, 24)] {
-        let got = t.carve_circle(cx, cy, r, r / 2, 255);
+        let got = t.carve_circle(cx, cy, r, r / 2, 255, &mut Undo::Off);
         assert_eq!(
             got,
             Rect::from_circle(cx, cy, r),
@@ -133,7 +134,7 @@ fn the_rect_a_host_reaches_through_the_event_is_the_rect_that_was_carved() {
             Fx::from_int(cy) + Fx::ratio(1, 2),
         );
         let (px, py) = pos.to_px();
-        let carved = t.carve_circle(px, py, 24, 12, 255);
+        let carved = t.carve_circle(px, py, 24, 12, 255, &mut Undo::Off);
 
         let ev = Event::new(EventKind::TerrainCarved, 0, pos, 24);
         assert_eq!(
@@ -163,7 +164,7 @@ fn carve_touches_nothing_outside_the_returned_rect() {
     // 这条性质就是「爆炸成本与地图大小无关」的全部依据（§4.6）。
     let mut t = solid_block();
     let before = *t;
-    let rect = t.carve_circle(500, 400, 24, 12, 255);
+    let rect = t.carve_circle(500, 400, 24, 12, 255, &mut Undo::Off);
     assert!(!rect.is_empty());
 
     let mut changed_inside = 0u32;
@@ -196,12 +197,12 @@ fn carving_is_order_independent() {
     let b = (512, 408, 20, 10, 170u8);
 
     let mut ab = solid_block();
-    ab.carve_circle(a.0, a.1, a.2, a.3, a.4);
-    ab.carve_circle(b.0, b.1, b.2, b.3, b.4);
+    ab.carve_circle(a.0, a.1, a.2, a.3, a.4, &mut Undo::Off);
+    ab.carve_circle(b.0, b.1, b.2, b.3, b.4, &mut Undo::Off);
 
     let mut ba = solid_block();
-    ba.carve_circle(b.0, b.1, b.2, b.3, b.4);
-    ba.carve_circle(a.0, a.1, a.2, a.3, a.4);
+    ba.carve_circle(b.0, b.1, b.2, b.3, b.4, &mut Undo::Off);
+    ba.carve_circle(a.0, a.1, a.2, a.3, a.4, &mut Undo::Off);
 
     assert_eq!(
         ab.cells, ba.cells,
@@ -214,9 +215,9 @@ fn carving_is_order_independent() {
 #[test]
 fn full_power_carve_is_idempotent() {
     let mut t = solid_block();
-    t.carve_circle(300, 300, 16, 16, 255);
+    t.carve_circle(300, 300, 16, 16, 255, &mut Undo::Off);
     let once = *t;
-    t.carve_circle(300, 300, 16, 16, 255);
+    t.carve_circle(300, 300, 16, 16, 255, &mut Undo::Off);
     assert_eq!(once.cells, t.cells, "re-carving an empty hole changed it");
     assert_eq!(t.at(300, 300), 0);
     assert!(!t.is_solid(300, 300));
@@ -227,7 +228,7 @@ fn carve_has_a_soft_rim_not_a_hard_edge() {
     // 外环线性衰减 —— 那一圈就是渲染拿到的抗锯齿边，也是 `u8` 而不是
     // `bool` 的全部理由。如果边是硬的，这个断言会垮。
     let mut t = solid_block();
-    t.carve_circle(500, 400, 24, 8, 255);
+    t.carve_circle(500, 400, 24, 8, 255, &mut Undo::Off);
     assert_eq!(t.at(500, 400), 0, "the core should be fully removed");
 
     let mut soft = 0u32;
@@ -247,11 +248,13 @@ fn carve_has_a_soft_rim_not_a_hard_edge() {
 fn degenerate_carve_parameters_do_not_panic() {
     let mut t = solid_block();
     // 零力度 = 什么都没发生，而且脏矩形是空的（宿主因此不上传）。
-    assert!(t.carve_circle(500, 400, 24, 12, 0).is_empty());
+    assert!(t
+        .carve_circle(500, 400, 24, 12, 0, &mut Undo::Off)
+        .is_empty());
     assert_eq!(t.at(500, 400), 255);
     // 核心半径 > 外半径：夹成「全挖」，不是掉房间。武器参数是热重载的
     // JSON（§11），策划填错不该让一局崩掉。
-    let r = t.carve_circle(500, 400, 10, 999, 255);
+    let r = t.carve_circle(500, 400, 10, 999, 255, &mut Undo::Off);
     assert_eq!(r, Rect::from_circle(500, 400, 10));
     assert_eq!(t.at(500, 400), 0);
     assert_eq!(
@@ -261,7 +264,7 @@ fn degenerate_carve_parameters_do_not_panic() {
     );
     // 半径 0：圆心那一格。
     let mut t2 = solid_block();
-    let r0 = t2.carve_circle(100, 100, 0, 0, 255);
+    let r0 = t2.carve_circle(100, 100, 0, 0, 255, &mut Undo::Off);
     assert_eq!(r0.len(), 1);
     assert_eq!(t2.at(100, 100), 0);
     assert_eq!(t2.at(101, 100), 255);
@@ -270,7 +273,7 @@ fn degenerate_carve_parameters_do_not_panic() {
 #[test]
 fn carve_partially_off_field_clips_instead_of_wrapping() {
     let mut t = solid_block();
-    t.carve_circle(0, 300, 24, 12, 255);
+    t.carve_circle(0, 300, 24, 12, 255, &mut Undo::Off);
     assert_eq!(t.at(0, 300), 0);
     // 行优先的索引算错一格就会从上一行的右端开始挖 —— 那是经典的回绕 bug。
     assert_eq!(

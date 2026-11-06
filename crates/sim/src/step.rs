@@ -35,6 +35,7 @@ use crate::scratch::Scratch;
 use crate::state::{State, MAX_SUBSTEPS, WORLD_H, WORLD_W};
 use crate::trig::{self, Angle};
 use crate::turn::{step_turn, TurnPhase};
+use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
 use crate::worm::{DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
 
@@ -45,13 +46,43 @@ use crate::worm::{DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
 ///
 /// 四个接触点，没有第五个（ARCHITECTURE §2.1）。
 pub fn sim_step(s: &mut State, scratch: &mut Scratch, inputs: &[InputFrame], out: &mut EventSink) {
+    step(s, scratch, inputs, out, &mut Undo::Off)
+}
+
+/// 带撤销日志的 `sim_step`，给投机模拟用（`crate::undo`、OVERVIEW §8.2 ③）。
+///
+/// `log` 必须已经 [`UndoLog::begin`] 过，否则这一步和 [`sim_step`] 完全
+/// 等价（日志不记、`rollback` 之后无从还原）—— 所以调用方的配对是
+/// `begin` → 若干次 `sim_step_speculative` → `rollback` 或 `end`。
+///
+/// **这不是第二份物理实现。** 它和 [`sim_step`] 共用下面那个 `step`，
+/// 两条入口因此在结构上无法分叉 —— 这正是为什么没有把日志写成
+/// 一个「投机版 step 函数」。
+pub fn sim_step_speculative(
+    s: &mut State,
+    scratch: &mut Scratch,
+    inputs: &[InputFrame],
+    out: &mut EventSink,
+    log: &mut UndoLog,
+) {
+    step(s, scratch, inputs, out, &mut Undo::On(log))
+}
+
+/// 唯一的实现。两条公开入口的区别只有最后那个参数。
+fn step(
+    s: &mut State,
+    scratch: &mut Scratch,
+    inputs: &[InputFrame],
+    out: &mut EventSink,
+    undo: &mut Undo<'_>,
+) {
     // 爆炸挖洞是纯局部操作，不需要工作内存；唯一需要 `Scratch` 的是悬空坍塌，
     // 而那一项在范围上不做（§4.7）。签名仍然带着它，见 scratch.rs 头注释。
     let _ = scratch;
 
     apply_inputs(s, inputs);
     step_worms(s, out);
-    step_projectiles(s, out);
+    step_projectiles(s, out, undo);
     step_turn(s, out);
     s.tick += 1;
 }
@@ -226,7 +257,15 @@ fn worm_at(s: &State, px: i32, py: i32) -> Option<usize> {
 /// `proj_count`、push 事件」。收成一个函数不是为了短，是因为 M1 给撞地
 /// 那条路径加了第四步（挖洞），M2 又加了第五步（伤害）—— 复制三遍的
 /// 代码里，漏掉一遍的那次不会报错，只会让某条路径上的炮弹不伤人。
-fn terminate(s: &mut State, i: usize, kind: EventKind, pos: Vec2, param: i32, out: &mut EventSink) {
+fn terminate(
+    s: &mut State,
+    i: usize,
+    kind: EventKind,
+    pos: Vec2,
+    param: i32,
+    out: &mut EventSink,
+    undo: &mut Undo<'_>,
+) {
     let w = s.weapons.get(s.projectiles[i].kind);
     // `Impact` 的 `param` 就是爆炸半径，而半径只有武器表知道 ——
     // 在这里取一次，而不是在两个 `Impact` 调用点各取一次。
@@ -241,7 +280,7 @@ fn terminate(s: &mut State, i: usize, kind: EventKind, pos: Vec2, param: i32, ou
     out.push(Event::new(kind, i, pos, param));
 
     if kind == EventKind::Impact {
-        explode(s, i, pos, w, out);
+        explode(s, i, pos, w, out, undo);
     }
 }
 
@@ -254,12 +293,19 @@ fn terminate(s: &mut State, i: usize, kind: EventKind, pos: Vec2, param: i32, ou
 /// 先挖后伤的理由：挖完地面，被炸空脚下的虫子在**同一 tick** 就开始下落。
 /// 反过来的话落地伤害会晚一帧判定，而那一帧里虫子站在一个已经不存在的
 /// 地面上。
-fn explode(s: &mut State, slot: usize, pos: Vec2, w: Weapon, out: &mut EventSink) {
+fn explode(
+    s: &mut State,
+    slot: usize,
+    pos: Vec2,
+    w: Weapon,
+    out: &mut EventSink,
+    undo: &mut Undo<'_>,
+) {
     let (cx, cy) = pos.to_px();
 
     let rect = s
         .terrain
-        .carve_circle(cx, cy, w.blast_r as i32, w.blast_core as i32, w.carve);
+        .carve_circle(cx, cy, w.blast_r as i32, w.blast_core as i32, w.carve, undo);
     // 爆心完全落在界外时什么都没挖 —— 那就不发事件，宿主也不用上传。
     if !rect.is_empty() {
         out.push(Event::new(
@@ -283,7 +329,7 @@ fn explode(s: &mut State, slot: usize, pos: Vec2, w: Weapon, out: &mut EventSink
     }
 }
 
-fn step_projectiles(s: &mut State, out: &mut EventSink) {
+fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
     let gravity = s.gravity;
     let wind = s.wind;
 
@@ -326,7 +372,7 @@ fn step_projectiles(s: &mut State, out: &mut EventSink) {
             // 闸触发：抛射物被强制终止，并且这件事是**可观测的**。
             // 不挖洞 —— 这是一个参数错误，不是一次命中。
             let pos = s.projectiles[i].pos;
-            terminate(s, i, EventKind::SubstepLimit, pos, want, out);
+            terminate(s, i, EventKind::SubstepLimit, pos, want, out, undo);
             continue;
         } else {
             want as u32
@@ -342,7 +388,7 @@ fn step_projectiles(s: &mut State, out: &mut EventSink) {
             // 终结顺序：出界 → 虫子 → 地形。三者在同一个像素上同时成立时
             // 这个顺序决定了结果，所以它必须是定的。
             if !(0..WORLD_W).contains(&px) || py >= WORLD_H {
-                terminate(s, i, EventKind::OutOfBounds, next, 0, out);
+                terminate(s, i, EventKind::OutOfBounds, next, 0, out, undo);
                 hit = true;
                 break;
             }
@@ -351,14 +397,14 @@ fn step_projectiles(s: &mut State, out: &mut EventSink) {
             // 爆炸的径向伤害在 d ≈ 0 处已经是全额，再加一份就有了两条
             // 伤害路径 —— 而两条路径里总有一条忘了发事件。
             if worm_at(s, px, py).is_some() {
-                terminate(s, i, EventKind::Impact, next, 0, out);
+                terminate(s, i, EventKind::Impact, next, 0, out, undo);
                 hit = true;
                 break;
             }
 
             // py < 0 不算出界：炮弹可以飞到画面上方再掉回来（经典行为）。
             if py >= 0 && s.terrain.is_solid(px, py) {
-                terminate(s, i, EventKind::Impact, next, 0, out);
+                terminate(s, i, EventKind::Impact, next, 0, out, undo);
                 hit = true;
                 break;
             }
@@ -375,7 +421,7 @@ fn step_projectiles(s: &mut State, out: &mut EventSink) {
             if s.projectiles[i].fuse == 0 {
                 // 引信到点 = 空爆，一样挖洞、一样伤人。
                 let pos = s.projectiles[i].pos;
-                terminate(s, i, EventKind::Impact, pos, 0, out);
+                terminate(s, i, EventKind::Impact, pos, 0, out, undo);
             }
         }
     }

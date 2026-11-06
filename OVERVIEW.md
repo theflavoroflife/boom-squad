@@ -173,10 +173,30 @@ pub fn sim_step(s: &mut State, scratch: &mut Scratch,
 // _script），让宿主开局前能自己回答"我加载的 sim 是我以为的那个吗"——
 // 这个问题在 lockstep 里值一局游戏
 
-// 之后：bot 的投机模拟支持
-#[no_mangle] pub extern "C" fn sim_begin_speculation(state: *mut u8);
-#[no_mangle] pub extern "C" fn sim_rollback(state: *mut u8);
+// 投机模拟（bot 的 rollout 搜索 / 客户端预测）。撤销日志**归宿主所有**，
+// 和 `Scratch` 同一条路（§3.1b）：sim 不持有任何可变的全局状态。
+// 实现见 §8.2 ③；`sim_undo_size()` 今天是 531,272 字节（`State` + 24）
+#[no_mangle] pub extern "C" fn sim_undo_size() -> u32;
+#[no_mangle] pub extern "C" fn sim_begin_speculation(state: *const u8, undo: *mut u8) -> i32;
+#[no_mangle] pub extern "C" fn sim_step_speculative_ffi(state: *mut u8, scratch: *mut u8,
+                                                       inputs: *const u8, n: u32,
+                                                       events: *mut u8, undo: *mut u8) -> i32;
+#[no_mangle] pub extern "C" fn sim_rollback(state: *mut u8, undo: *mut u8) -> i32;
+#[no_mangle] pub extern "C" fn sim_end_speculation(undo: *mut u8) -> i32;
+/// 这一段投机实际存下了几块瓦片 —— 让"省了多少"可量，不靠估计
+#[no_mangle] pub extern "C" fn sim_undo_tiles_saved(undo: *const u8) -> u32;
 ```
+
+> **实现记录：草图里的 `sim_begin_speculation(state: *mut u8)` 实现不了。**
+> 没有缓冲参数的话，日志只能住在两个地方，两个都不行：
+>
+> - **住进 `State`**：那会改 `sim_state_size()`、改 `M0_HASH`、改快照路径，
+>   并且直接打穿 `statebytes` 那道逐字节的跨语言闸。
+> - **住进 `sim` 的全局变量**：`sim` 里不许有全局可变状态，`rejoin` 那道闸
+>   存在的全部目的就是抓它。
+>
+> 所以真正的形状是 `(state, undo)` 两个指针。宿主分配、sim 不持有 ——
+> 和 `Scratch` 一模一样。
 
 **为什么有 `sim_terrain_blit`：** 客户端自己跑 sim，所以它手里**有**地形——但 §9.4 的红线禁止 C# 直接读 `State`，而地形 512 KB 不可能每帧塞进 `RenderView`。所以地形需要一条独立的、事件驱动的、按矩形取数的通道。
 
@@ -1065,7 +1085,13 @@ T % 6 == 0 时广播 Confirm{upto = T + Delay - 1, 这一窗口里新定下来�
 
 第一版把「我这里没有这个 tick 的哈希」直接记成分叉，结果 golden 那一局的 **5 个回合边界全部**报成假分叉（服务端的日志里，客户端的自报比它自己的 `turn tick=455` 早 25 ms）。一道会假阳的闸最后总是被人加上 `|| true`，所以现在超前的自报先存着（`worms.claim`），等服务端走到那一刻再判；服务端已经走过、却没有回合边界的自报才是真分叉。
 
-**没有预测、没有回滚**（`sim_begin_speculation` 按 §16.4 留到 M4.5），所以**自己的准星也有这 100 ms 延迟**。回合制游戏里可接受，但这是一个要说出来的事实，不是一个让人自己发现的现象。
+**没有预测、没有回滚**，所以**自己的准星也有这 100 ms 延迟**。回合制游戏里可接受，但这是一个要说出来的事实，不是一个让人自己发现的现象。
+
+> **M4.5 第一刀之后**：回滚的**机制**已经落地了（`sim_begin_speculation` /
+> `sim_step_speculative_ffi` / `sim_rollback`，见 §8.2 ③），预测**还没有**。
+> 缺的不是回滚，是「重放本地未确认输入」的编排和一套视觉平滑 ——
+> 那是第二刀。在那之前 `crates/sim-dev/src/controls.rs` 里的输入合成缓冲
+> 仍然是遮住这 100 ms 的东西。
 
 #### 实现记录（2026-11-06）：协议现在有两份独立实现
 
@@ -1515,15 +1541,40 @@ pub fn bot_decide(snapshot: &[u8], cfg: &BotConfig) -> Vec<Intent>;
 
 battle 不区分"这个席位是人还是 bot"。bot 的 Intent 和人类的 Intent 走同一个队列、同一个权威打包逻辑。
 
-**③ 投机模拟用撤销日志，不用 memcpy**
+**③ 投机模拟用撤销日志，不用 memcpy** —— M4.5 已实现（`crates/sim/src/undo.rs`）
 
-一次 rollout 搜索要试几百个候选。每次 `memcpy` 520 KB 的 State 太贵。
+一次 rollout 搜索要试几百个候选。每次 `memcpy` 531 KB 的 State 太贵。
 
 ```rust
-sim_begin_speculation(&mut state);  // 开启撤销日志
-sim_step(...);                      // 地形写入被记录为 (index, old_value)
-sim_rollback(&mut state);           // 按日志逆序还原
+let mut undo = bytemuck::zeroed_box::<UndoLog>();   // 宿主分配，sim 不持有
+undo.begin(&state);                                  // 拷下非地形头，清空脏位图
+sim_step_speculative(&mut state, .., &mut undo);     // 地形写入走写时复制瓦片
+undo.rollback(&mut state);                           // 脏瓦片拷回 + 头拷回
 ```
+
+**问题劈成两半**，因为 `State` 的 531,248 字节里地形占 524,288（98.7%）：
+
+- **非地形头**（6,960 字节）：`begin` 时**无条件整块拷贝**。于是虫子、抛射物、
+  回合、rng、武器表的每一次写入都被覆盖了，**一个钩子都不用加**。
+  正确性压在「`terrain` 是 `State` 的最后一个字段」上，而那一条由
+  `tests/speculation.rs::terrain_is_the_tail_of_state` 从外面钉死。
+- **地形**：切成 64×64 的瓦片（16×8 = 128 块）+ 一个 2 × `u64` 的脏位图
+  + 一份 512 KB 影子。第一次碰到某块瓦片就整块存下并置位。
+
+> **为什么不是草图里的 `(index, old_value)` 列表**：列表有上限，上限意味着
+> 一条「日志满了」的错误路径，而那条路径在正常运行里从不执行 ——
+> 一条永远不被执行的拒绝分支和一条写对了的拒绝分支长得一模一样。
+> 写时复制瓦片的**最坏情况恰好退化成一次全量拷贝，永远不会溢出**。
+
+实测（`measure_rollback_cost`，release，200 次 rollout × 8 tick）：
+每次 rollout 平均存下 **2.0 块瓦片 = 8,192 字节**，而全量来回拷是
+531,248 字节；墙上时间 **3.8–4.3 ms vs 7.0–8.2 ms**。省的是**时间**
+不是内存 —— 每个 rollout worker 要为这块日志多付 531,272 字节。
+
+闸：`crates/sim/tests/speculation.rs`（9 条）+ `wazero-ffi` 的 `undo` 两行
+（同样的事在 **wasm 里经 FFI 指针**做一遍，因为 bot 的 rollout 将来跑在
+那条路上）。两边都做过变异验证：把 `rollback` 里的地形还原拆掉，Rust 侧
+5 条转红、wasm 侧 `RESULT FAIL`。
 
 ### 8.3 一个子系统，五个功能
 
@@ -1710,7 +1761,7 @@ pub struct RenderView {
 
 - **没有本机暂停。** `P` / `.` 在联机模式下不接。服务端拥有时钟，一次本机暂停的全部表现是 `lag` 涨上去然后猛追 —— 而那看起来像一个 bug
 - **`R` 不重开**，打印一行「这一局归服务端」。`L`（重放校验）留着：权威输入日志就在手里，拿它从头重跑一遍是免费的，而它问的恰恰是「这一局是它那串输入的函数吗」
-- **多一个输入合成缓冲**（`controls.rs`）。没有预测/回滚（§16.4 留到 M4.5），而瞄准发的是绝对值、基准取自落后 `Delay` 个 tick 的 `State`，所以按住 ↑ 的 6 帧会算出同一个目标角度 —— 一秒只转 1/6，还往服务端灌 6 条重复意图。缓冲记的不是「角度是多少」（sim 仍然是 `turn.aim` 的唯一权威），而是「这条请求我发过了吗」，自愈有收敛和超时两条路。**它是没有预测时的权宜，M4.5 落地之后应该被删掉**，不是变成一个长期的客户端状态层。热座模式下超时窗口是 0，于是它是一个恒等变换 —— 这正是它该放在共用的 `controls.rs` 而不是联机那一侧的理由
+- **多一个输入合成缓冲**（`controls.rs`）。没有预测（回滚机制见 §8.2 ③，编排还没做），而瞄准发的是绝对值、基准取自落后 `Delay` 个 tick 的 `State`，所以按住 ↑ 的 6 帧会算出同一个目标角度 —— 一秒只转 1/6，还往服务端灌 6 条重复意图。缓冲记的不是「角度是多少」（sim 仍然是 `turn.aim` 的唯一权威），而是「这条请求我发过了吗」，自愈有收敛和超时两条路。**它是没有预测时的权宜，客户端预测落地之后应该被删掉**（回滚机制本身已在 M4.5 第一刀落地，见 §8.2 ③；缺的是重放未确认输入的编排），不是变成一个长期的客户端状态层。热座模式下超时窗口是 0，于是它是一个恒等变换 —— 这正是它该放在共用的 `controls.rs` 而不是联机那一侧的理由
 
 ---
 
@@ -1930,8 +1981,14 @@ M4  Go 服务端 + wazero + 房间 + 网络对战（两人联机）
        于是协议有了**两份独立实现**（Go / Rust），客户端的 sim 有了
        两种构建方式（wasm / 原生），而「它们在一条真实连接上还相等吗」
        由 `mixed` 和逐字节的 `statebytes` 两道新闸管着。见 §5.4、§9.5
-    └─ 剩下的：预测 + 回滚（M4.5，§16.4），bot 填席位（M4.5），
+    └─ 剩下的：客户端预测（回滚机制见下，§8.2 ③），bot 填席位（M4.5），
        gate / match / 大厅（M5）
+
+M4.5 ├─ **第一刀 ✅ 2026-11-06**：sim 的投机 + 回滚（`crates/sim/src/undo.rs`，
+     │  §8.2 ③）。写时复制瓦片的撤销日志、6 个新导出、`tests/speculation.rs`
+     │  9 条闸、`wazero-ffi` 的 `undo` 两行（wasm 里经 FFI 指针再验一遍）。
+     │  `State` 没加一个字节，所以 `M0_HASH` 仍是 `0xe77e7b8f50af16a3`
+     └─ 剩下的：客户端预测（删掉 `controls.rs` 的输入合成缓冲），bot 搜索
 
 M5  gate + match + 账号 + 大厅 + L1b 经济与进度（§20）
     └─ 验收走 §20.10 的五道证伪闸，其中两道是"把机制拆掉必须变红"的配对验证
@@ -1952,7 +2009,7 @@ M0 的交付物**不是能跑的 demo，是一组被 CI 证明的性质**。六�
 
 | # | 判据 | 状态（更新至 2026-11-05） |
 |---|---|---|
-| ① | `cargo test` 通过 Fx 的 property test：结合律、饱和边界、除零、`isqrt` 精确性、**乘法走 i64 中间值且不溢出** | ✅ 136 个测试（M0 时 51 个，M1 时 78 个，M2 时 121 个），debug 和 release 同哈希 |
+| ① | `cargo test` 通过 Fx 的 property test：结合律、饱和边界、除零、`isqrt` 精确性、**乘法走 i64 中间值且不溢出** | ✅ 150 个测试（M0 时 51 个，M1 时 78 个，M2 时 121 个，M4 时 136 个），debug 和 release 同哈希 |
 | ② | **4 目标 × 3 种 scratch 预填 = 12 次运行**，同一份录像，12 个最终 State hash 全等 | ⚠️ **9 格 ✅ 原生**（windows-msvc + wasip1 + **linux-gnu**，× 3 预填），**第 3 列的 3 格拿到 ISA 那一半**（交叉编到 `aarch64-unknown-linux-gnu` + qemu-user，哈希和 x86_64 逐位相同）。缺的是 `aarch64-apple-darwin` 的 **darwin ABI 那一半** —— 要一台 Mac，不是要写代码。qemu 不记成第 5 列：同一个指令集，是替身不是新维度 |
 | ③ | wazero 加载 `sim.wasm`，步进 10,000 tick，hash 与原生一致 | ✅ **两半都成立**：`sim-check.wasm`（WASI）和 `sim_ffi.wasm`（指针驱动，导入表为空）各跑 10 000 tick，哈希和原生逐位相同。见 `hosts/wazero-check` 和 `hosts/wazero-ffi` |
 | ④ | `sim-dev` 里：一发炮弹飞出去、挖出一个洞、洞的边缘是抗锯齿的 | ✅ **2026-11-01（M1）**：密度场地形、爆炸挖洞、软边。洞的边缘在窗口里是单独一个颜色（`C_TERRAIN_SOFT`），所以"软"是肉眼可验证的，不是一句承诺 |
@@ -2537,7 +2594,7 @@ battle 的全部 I/O：
 |---|---|---|
 | wazero 线性内存（State） | ~1 MB | 录像 PUT 成功 **且** `XADD` 成功后，房间 goroutine 退出 |
 | 结果尾巴（`BattleOutcome`） | 几百字节 | 对局结束后 **~2 分钟** |
-| bot 投机的 undo-log | 几 KB | 每次投机结束立刻回滚清空 |
+| bot 投机的 undo-log | 531,272 字节（实测每次 rollout 只碰 ~8 KB） | 每个 rollout worker 一块，随 worker 释放 |
 | 发送队列、重连缓冲 | 几十 KB | 随房间释放 |
 | 本地 `.wal` 文件 | 几 KB | 录像 PUT 确认后删除；失败则保留重试 |
 | Redis 路由表条目 | — | 房间退出时 `DEL`（并设 TTL 兜底） |
