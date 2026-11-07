@@ -32,6 +32,8 @@ use sim::turn::TurnPhase;
 use sim::worm::{body_box, MAX_TEAMS};
 use sim::{Event, EventKind, Rect, RenderView, SimSpec, State};
 
+use crate::controls::Requested;
+
 pub const W: usize = WORLD_W as usize;
 pub const H: usize = WORLD_H as usize;
 
@@ -238,12 +240,21 @@ pub fn absorb_events(tick: u32, events: &[Event]) -> Rect {
 ///
 /// `spec` 是**这一局的**开局契约（联机下来自 `Welcome`）。血条的分母和
 /// 风条的量程都从它取，不写死 100 / 不取本机的 `golden::spec()`。
+///
+/// `aim` 是**本地玩家已经请求过的**角度和力度（[`Controls::requested`]），
+/// 不是 `State.turn` 里那两个。只有准星和力度条用它；别的一切仍然来自
+/// `RenderView`。为什么这样解决、而不是上一套曾经写在路线图里的客户端
+/// 预测：见 `controls.rs` 的头注释和 OVERVIEW §12。
+///
+/// 热座下它恒等于 `State.turn`（`grace = 0`），所以这个参数在热座下是
+/// 一次恒等变换 —— 两种模式走同一行代码。
 pub fn draw_frame(
     canvas: &mut Canvas,
     state: &State,
     view: &RenderView,
     spec: &SimSpec,
     slot: u8,
+    aim: Requested,
     flash: u32,
 ) {
     // 地形不在这里画 —— 它已经在 `bg` 里了，`clear` 只是一次 memcpy。
@@ -283,11 +294,15 @@ pub fn draw_frame(
         // 炮口位置和方向都**问 sim**（`Worm::muzzle` / `trig::dir`，
         // FFI 上是 `sim_muzzle`）—— 画出来的线和弹丸的出生点、初速度
         // 方向用的是同一份算法，所以线指哪炮弹就往哪飞。
-        let a = sim::trig::Angle::from_steps(state.turn.aim as i32);
+        //
+        // **角度的数值**来自 `aim`，不来自 `state.turn.aim`：那是玩家
+        // 唯一还看得见的那 100 ms（`controls.rs` 的头注释）。换掉的只有
+        // 这一个数，`muzzle` / `dir` 仍然是唯一的那份实现（§4.1）。
+        let a = sim::trig::Angle::from_steps(aim.angle as i32);
         if let Some(w) = state.worms.get(cur).filter(|w| w.alive != 0) {
             let (mx, my) = w.muzzle(a).to_px();
             let d = sim::trig::dir(a);
-            let len = 48 + (state.turn.power as i32 >> 9);
+            let len = 48 + (aim.power as i32 >> 9);
             let ax = mx + d.x.mul_int(len).floor_int();
             let ay = my + d.y.mul_int(len).floor_int();
             canvas.dashed(mx, my, ax, ay, C_AIM);
@@ -304,8 +319,11 @@ pub fn draw_frame(
     }
 
     // 力度条。没有字体，所以 HUD 全靠几何 + 标题栏。
+    // 和准星同一个数（`aim.power`），不是 `view.turn.power` —— 两个
+    // 一起动才看得出"我按了 X"。轮不到本地席位时缓冲是空的，于是它
+    // 恒等于 `State`，画的仍然是对手的力度。
     canvas.rect(16, 16, 160, 10, C_BAR_BG);
-    canvas.rect(16, 16, 160 * view.turn.power as i32 / 65_535, 10, C_BAR_FG);
+    canvas.rect(16, 16, 160 * aim.power as i32 / 65_535, 10, C_BAR_FG);
     // 风：从中点往左或往右长出来的一条。分母是开局契约里的上限，
     // 于是条的长度是"占上限的几成"，而不是一个像素数 ——
     // 调了 `wind_max` 之后这条不会跑出 HUD 外面。

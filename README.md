@@ -15,11 +15,12 @@
 
 ```bash
 cargo run -p sim-dev        # 开窗，看 sim 在跑
-cargo test                  # 150 个测试，0.5 秒
+cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 秒）
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
 ./scripts/roomd-gates.sh    # 联机闸表（16 条：8 绿 + 8 必须红）
+cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
 
 `sim-dev` 的操作：
@@ -170,6 +171,7 @@ allocator）。
 | `sim-dev` | 本机宿主：开窗、读键盘、画像素。两种模式（热座 / `--connect`），**零游戏逻辑** | 无 |
 | `sim-check` | 矩阵里的一格：跑 golden 场景打印哈希。零依赖，能编到 wasm | 无 |
 | `roomnet` | 协议 + 锁步客户端，**无窗口依赖**。零第三方网络库（只有 `sim` + `bytemuck`），零游戏逻辑 | `forbid` |
+| `bot` | rollout 搜索。**`std`，不禁浮点** —— 它在确定性边界之外（§8.5），输出只有 `InputFrame` | `forbid` |
 | `loc` | 用户可见文字的字符串表。`no_std`，零依赖，默认英文 | `forbid` |
 | `gen-tables` | 生成 `sim/src/trig_table.rs`。跑一次，输出签进仓库 | 无 |
 
@@ -221,9 +223,20 @@ cargo run --release -p sim-dev -- --connect 127.0.0.1:7801 --seat 1
 ```
 
 最后那一局里标题栏多三样：席位、`lag`（落后服务端几个 tick）、以及每个
-回合边界的比对结果。`lag` 就是**自己准星的那 100 ms 延迟** —— 没有预测/
-回滚（M4.5），瞄准发的是绝对值而基准取自 `State`，而 `State` 落后一个确认
-窗口。那个数是量出来的，不是写在注释里的。
+回合边界的比对结果。那个数是量出来的，不是写在注释里的 —— 合成缓冲的
+`grace` 就是从它算的。
+
+**那 100 ms 里玩家还看得见的部分已经没有了，而且不是靠预测。** 瞄准发的是
+绝对值、基准取自落后一个确认窗口的 `State`，这件事由 `controls.rs` 的输入
+合成缓冲解决（按住 ↑ 的每一帧在上一帧的**请求**上继续加，不是在旧 `State`
+上原地踏步）；剩下的那一样 —— 准星自己 —— 由表现层解决：`draw.rs` 画的是
+`Controls::requested()`，也就是"我已经请求过的那个角度"，不是
+`State.turn.aim`。标题栏仍然显示 `State` 里那两个确认过的数，所以**还有
+一个地方显示的是真相**。
+
+**客户端预测不在路线图上**（OVERVIEW §12）：锁步里能预测的只有自己的输入，
+而回合制里"自己的输入"正好就是上面那两处已经解决掉的东西。真上一套预测，
+本地 `State` 会成为第二份真相 —— 那正是 `rejoin` 那道闸和总纲 ① 在防的。
 
 **第一局联机打的就是 golden 那一局**，所以期望答案不需要发明：golden 的 14
 条输入按 `InputFrame.slot`（**席位＝队伍**，不是虫子槽位）天然分成两份，
@@ -281,8 +294,11 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 ## 投机与回滚
 
 `sim` 能往前推几步再**逐字节退回原样**（`crates/sim/src/undo.rs`，
-OVERVIEW §8.2 ③）。bot 的 rollout 搜索和客户端预测要的是同一个机制，
-这一刀只做机制，两个用户都还没做。
+OVERVIEW §8.2 ③）。它**只有一个用户，而那个用户已经在了**：`bot` 的
+rollout 搜索（`crates/bot`）。
+
+机制落地那一刀写的是"两个预期用户"，另一个是客户端预测。那一条已经删掉了
+（§12，见上一节）—— 投机是**搜索**的机制，不是网络的机制。
 
 ```rust
 let mut undo = bytemuck::zeroed_box::<UndoLog>();   // 宿主分配，sim 不持有
@@ -301,10 +317,15 @@ undo.rollback(&mut state);     // State 回到 begin 之前那 531,248 字节
 **2.0 块瓦片 = 8,192 字节**，墙上时间 **3.8–4.3 ms**，而用整份 `State`
 来回 memcpy 是 531,248 字节 / **7.0–8.2 ms**。
 
+那是一个合成测试。**真实搜索里的数**（`bot` 的 792 个候选，每个候选一发
+打到落地，release）：单次 rollout 最多存下 **4 / 128 块瓦片 = 16,384 字节**
+—— 一发炮弹挖的坑跨不过四块瓦片，而全量拷贝是 519 KB。整张网格 **18.9 ms**。
+
 ```bash
 cargo test -p sim --test speculation                       # 9 条闸
 go run ./hosts/wazero-ffi -v | grep undo                   # wasm 里经 FFI 再验一遍
 cargo test --release -p sim -- --ignored --nocapture measure_rollback_cost
+cargo test --release -p bot -- --ignored --nocapture measure_search_cost
 ```
 
 最后那条**不是闸**，它是上面那几个数的来源 —— 没量过的数不写进判据。
@@ -314,6 +335,65 @@ cargo test --release -p sim -- --ignored --nocapture measure_rollback_cost
 单独很容易假绿（一个什么都不做的 `begin` 照样通过），所以每一条逐字节
 断言旁边都有一个「投机段真的挖了地、真的扣了血」的计数器断言，外加一条
 把 `rollback` 换成 `end` 的配对验证 —— 那一跑的哈希**必须**变。
+
+## bot
+
+```bash
+cargo test -p bot                                           # 7 条闸，2.5 秒
+cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # 16 局，含逐局重放
+```
+
+`bot` 是一个**客户端**：它的输出只有 `InputFrame`，和键盘走的是同一个入口
+（ARCHITECTURE §8.5）。它的搜索是 rollout —— 带风 + 可破坏地形的弹道没有
+闭式解，所以"真的打一发看看"是唯一可行的方法，于是搜索就是 `sim` 本身。
+
+v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**anytime**：每评一个
+候选之前查一次预算，所以任何时刻停下来都已经有一个答案。`Budget::Nodes(0)`
+走的是"一个都没评"那条分支，它返回保底着法。
+
+三条原则各由一道闸保证，而不是由一句注释保证：
+
+| 原则 | 闸 |
+|---|---|
+| ① 输出只有 Intent，不碰 `State` | `decide_leaves_state_byte_identical`：`decide` 前后 531,248 字节逐字节相同，跑 3 种 `scratch` 预填 × 7 个 tick × 2 种**敌意** `UndoLog` 预填 = 42 格 |
+| ② 在确定性边界**之外** | `nondeterministic_bots_still_replay_exactly`：4 个在顺序 / 预算 / 噪声上不同的配置各打一局，每一局的 Intent 流都放得回原样，**并且至少两局的 Intent 流不同** |
+| ③ 单向依赖 `sim` | `crates/bot/Cargo.toml`；`crates/sim/Cargo.toml` 里永远不许出现 `bot` |
+
+原则一是**结构性**的，不是纪律：`Arena::rollout` 自己 `begin` 自己
+`rollback`，调用方拿不到一个"忘了回滚"的分支；而那个闭包的返回值不借
+`Rollout` 的生命周期，所以一个分数出得来、一个指向投机期 `State` 的引用
+出不来 —— 编译器拦。
+
+**这张表里没有一条断言"bot 该走哪一步"。** 断言了就等于偷偷把它搬回确定性
+边界里，而那条断言会在第一次换 CPU、改搜索顺序或者开线程的那天炸。唯一一条
+关于强弱的（`the_bot_beats_a_fixed_angle_baseline`）比的也是"比基线强"，
+不是"打出 137 点伤害"。
+
+实测（release，4 张地图 × 互换先手 = 8 局）：bot **8 胜 0 负**，打出 3,200
+伤害、挨 144（22 倍）。参照的下界是基线自己对自己那一局：12,000 tick、
+97 个回合**都没打完**。判据取 **6 胜** 和 **4 倍伤害** —— 留这么大的余量是
+因为这一条要抓的是"搜索坏了"，不是"这周少打了 3 点伤害"。
+
+三条变异验证：
+
+| 变异 | 预测 | 实测 |
+|---|---|---|
+| ① `Arena::rollout` 的 `rollback` 换成 `end`（提交投机） | 闸 1 红 | **7 条里 6 条红**（只有"不替别的席位说话"活着，它确实正交） |
+| ② `decide` 改成永远 `EndTurn` | 只有闸 7 红 | **3 条红**（闸 2 / 4 / 7）—— 比预测强，多出来的两条正好是那两条非空性断言 |
+| ③ 删掉 `EventSink::dropped` 检查 | `unknown` 恒为 0 | **一条都不红** —— 那是一条今天**到不了**的拒绝分支，见下 |
+
+③ 是一条诚实的坏消息：`Score::Unknown`（事件缓冲溢出 ⇒ 伤害数不完整）在
+今天的玩法路径上不可达 —— M2 的 3 件武器每发只有一颗弹，而
+`MAX_PROJECTILES == MAX_EVENTS == 256`，一个 tick 凑不出 256 个事件。
+一条不被执行的拒绝分支和一条写错了的在正常运行里长得一模一样，所以能做的
+不是假装它被测过，是让它**变得可达的那天有人看见**：闸 2 钉了
+`Report::unknown == 0`。等哪天来了一件子母弹武器，那一行会红。
+
+`bot-match` 是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」的第一块地基 ——
+它在 `native:linux` 那一列里跑，把胜场 / 伤害 / `nodes` / `tiles_peak` 打进
+日志，于是改了评估函数之后能和上一次比。**arm64 那一列不跑它**：bot 在
+确定性边界之外，换指令集本来就不要求同一个结果，而那一列整套测试跑在 qemu
+里，慢一个数量级。
 
 ## 不许做的事
 

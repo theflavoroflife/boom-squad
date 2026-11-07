@@ -168,6 +168,16 @@ native:linux:
     # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
     - cargo build --release -p sim-ffi
 
+    # bot 的那 8 局真的打完，并且每一局的意图日志都放得回去。
+    # `cargo test -p bot` 已经查了同一件事，这一行多出来的是**那几个数**
+    # （胜场、伤害、nodes、tiles_peak）—— 它们在日志里，于是改了评估函数
+    # 之后能和上一次比。这是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」
+    # 的第一块地基。
+    #
+    # **只在这一列跑，arm64 那一列不加**：bot 在确定性边界之外，换指令集
+    # 本来就不要求同一个结果；而那一列整套测试跑在 qemu 里，慢一个数量级。
+    - cargo run --release -p bot --bin bot-match -- --seeds 8 -v
+
 # ── 第 3 列的 ISA 那一半：aarch64（交叉编译 + qemu 执行）─────────────
 
 native:linux-arm64:

@@ -131,6 +131,7 @@ pub enum Msg {
     LangUnknown,
     CheckUsage,
     DevUsage,
+    MatchUsage,
 
     // ── sim-check 的诊断 ────────────────────────────────────────
     HintUnwrittenScratch,
@@ -138,6 +139,11 @@ pub enum Msg {
     HintPhysicsChanged,
     /// `{0}` = 实际 tick 数，`{1}` = golden 要求的 tick 数
     GoldenSkipped,
+
+    // ── bot-match 的诊断 ────────────────────────────────────────
+    /// `{0}` = bot 打出的总伤害，`{1}` = 基线打出的总伤害
+    MatchHintWeak,
+    MatchHintStalled,
 
     // ── sim-dev ─────────────────────────────────────────────────
     DevKeyHelp,
@@ -204,16 +210,38 @@ impl Msg {
                  \n\
                  With --connect it joins a roomd lockstep match. The server owns the\n\
                  clock and the opening contract; this window only draws what the sim\n\
-                 says and sends intents. There is no prediction yet, so your own\n\
-                 crosshair lags by the confirmation delay (about 100 ms at 60 Hz).",
+                 says and sends intents. Your own crosshair is drawn from the aim you\n\
+                 have already requested, not from the confirmed state, so it tracks\n\
+                 the keyboard; everything else is one confirmation window behind.",
                 "用法：sim-dev [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
                  都在同一个键盘上打。\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
-                 服务端；这个窗口只画 sim 说的东西、只发意图。目前还没有预测，\n\
-                 所以自己的准星会落后一个确认窗口（60 Hz 下约 100 毫秒）。",
+                 服务端；这个窗口只画 sim 说的东西、只发意图。自己的准星画的是\n\
+                 你已经请求过的那个瞄准，不是已确认的状态，所以它跟手；\n\
+                 其它一切都落后一个确认窗口。",
+            ],
+            Msg::MatchUsage => [
+                "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
+                 [-v|--verbose] [--lang en|zh]\n\
+                 \n\
+                 Plays complete headless matches and checks two things: that the\n\
+                 rollout search beats a fixed-angle baseline, and that the intent\n\
+                 log of each match replays to the same final hash.\n\
+                 \n\
+                 The search runs outside the determinism boundary, so what has to\n\
+                 reproduce is the intents it emits -- not the thinking behind them.\n\
+                 Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
+                "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
+                 [-v|--verbose] [--lang en|zh]\n\
+                 \n\
+                 把若干局无头对战打完，查两件事：rollout 搜索是否打得过固定\n\
+                 角度的基线，以及每一局的意图日志能不能放回同一个终局哈希。\n\
+                 \n\
+                 搜索在确定性边界之外，所以必须可复现的是它**吐出的意图**，\n\
+                 不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
             ],
 
             // ── sim-check 的诊断 ──
@@ -230,6 +258,20 @@ impl Msg {
             Msg::GoldenSkipped => [
                 "skipped (--ticks {0} != golden {1})",
                 "跳过（--ticks {0} ≠ golden 的 {1}）",
+            ],
+
+            // ── bot-match 的诊断 ──
+            Msg::MatchHintWeak => [
+                "^ the rollout search is not beating a fixed angle (dealt {0} vs {1}). \
+                 Either the search is broken or scoring reads the wrong team.",
+                "↑ rollout 搜索没有打过固定角度（打出 {0}，基线 {1}）。\
+                 要么搜索坏了，要么打分读错了队伍。",
+            ],
+            Msg::MatchHintStalled => [
+                "^ a match hit the tick ceiling without a winner. Two baselines do \
+                 that by design; two searching bots should not.",
+                "↑ 有一局打到 tick 上限还没分出胜负。两个基线对打本来就会这样，\
+                 两个会搜索的 bot 不该。",
             ],
 
             // ── sim-dev ──

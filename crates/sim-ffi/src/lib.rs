@@ -306,8 +306,9 @@ pub unsafe extern "C" fn sim_step_ffi(
 //   —— 或者 ——
 //   sim_end_speculation(undo)          // 留下结果
 //
-// bot 的 rollout 搜索（§8.2）和客户端预测（§16.4）要的是同一个机制。
-// 本体全在 `sim::undo` 里，这里只有指针转引用。
+// 今天唯一的消费者是 bot 的 rollout 搜索（§8.5）。本体全在 `sim::undo` 里，
+// 这里只有指针转引用。导出留在 FFI 上是因为 bot 将来要跑在 wasm 那条路上
+// （服务端填房 / 掉线托管），而**客户端预测不在路线图上**（§12）。
 
 /// 开始一次投机。`undo` 指向 `sim_undo_size()` 字节。
 ///

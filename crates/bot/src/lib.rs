@@ -1,0 +1,577 @@
+//! # bot —— 用 rollout 搜索下一步
+//!
+//! ```text
+//! 候选（武器 × 角度 × 力度）
+//!   └─ Arena::rollout ── begin ── 喂 select/aim/fire ── 步进到落地 ── rollback
+//!        └─ 从 EventSink 折出一个分数
+//! 留最好的那个 → 吐出三条 InputFrame
+//! ```
+//!
+//! ## 为什么是 rollout 搜索，而不是解弹道
+//!
+//! 带风 + 可破坏地形的弹道**没有闭式解**（ARCHITECTURE §8.5）。风每回合
+//! 重抽、地形每一发都在变、炮弹会撞到中间那座山 —— 这些都只有"真的打一发
+//! 看看"才知道。于是搜索就是 `sim` 本身，而 bot 的性能前提就是
+//! [`sim::undo`]：往前推几步再逐字节退回原样。
+//!
+//! 这个 crate 是那套机制的**第一个生产调用者**。在它之前，`undo.rs` 只有
+//! 测试在用，而一个只有测试在用的机制和一个写错了的机制在 CI 里长得一样。
+//!
+//! ## 三条原则，以及今天各由哪道闸保证
+//!
+//! | 原则（ARCHITECTURE §8.5） | 闸（`tests/bot.rs`） |
+//! |---|---|
+//! | ① bot 是一个客户端，它的输出只有 Intent | `decide_leaves_state_byte_identical` |
+//! | ② bot 在确定性边界**之外** | `nondeterministic_bots_still_replay_exactly` |
+//! | ③ `bot` 是独立的包，单向依赖 `sim` | `Cargo.toml` + §18 的依赖方向检查 |
+//!
+//! ### 原则一是怎么变成机械的
+//!
+//! 搜索**必须**往 `State` 上写 —— 它就是在推演。所以"bot 不碰 `State`"
+//! 不能靠纪律，只能靠把回滚**挪进函数体**：[`Arena::rollout`] 自己
+//! `begin` 自己 `rollback`，调用方拿不到一个"忘了回滚"的分支。
+//! 再配一条 531,248 字节的逐字节闸，原则一就不再是一句注释。
+//!
+//! 还有一层是编译器拦的：[`Arena::rollout`] 的返回值不借 [`Rollout`] 的
+//! 生命周期，所以一个分数出得来，而一个指向投机期 `State` 的引用出不来。
+//!
+//! ### 原则二是怎么变成可验的
+//!
+//! "bot 的思考不必确定"这句话听起来像一张免罪券。它可验的形式是：
+//! **四个在候选顺序 / 预算 / 噪声上各不相同的配置，各打一局，每一局把
+//! 自己吐出的 Intent 录成录像再放一遍，哈希必须逐位相同；并且其中至少
+//! 两个配置吐出的 Intent 流必须不同。** 后半句是非空性 —— 四个配置要是
+//! 吐出同一串 Intent，前半句就什么都没验。
+//!
+//! 所以这个 crate 的闸**一条都不断言"bot 该走哪一步"**。断言了，就等于
+//! 偷偷把 bot 搬回确定性边界里，而那会在第一次换 CPU、改搜索顺序、
+//! 或者开线程的那天炸。
+//!
+//! ## 和 `sim` 的两处刻意不同
+//!
+//! - **这里是 `std`。** 计时、`Vec`、洗牌都要它。
+//! - **这里不禁浮点。** v0 一个浮点都没用（整数打分更锐利），但这个自由
+//!   是 bot 存在于边界之外的前提，要写明白 —— 否则下一个人会以为这里
+//!   也是 `no_std` 禁区，然后把一个本该用浮点的评估函数写成定点。
+//!
+//! 换来的约束只有一条：**bot 不许写 `State`**（写了也必须退回去）。
+//! 边界不是"哪个 crate 禁浮点"，是"哪些字节进哈希"。
+//!
+//! ## 搜索内部也只走 `InputFrame`
+//!
+//! 候选不是"把 `turn.aim` 设成 X"，而是 `select` + `aim` + `fire` 三条
+//! 意图，和人类按键走的是同一个入口（`sim::step::apply_inputs`）。
+//! 直接写字段会在"sim 会钳制这个力度"、"这把武器不在表里"之类的地方
+//! 和真实执行分叉 —— 而分叉的症状是"bot 搜出来的那一发，真打出来是另一发"。
+
+use std::time::Instant;
+
+use sim::input::InputFrame;
+use sim::trig::ANGLE_STEPS;
+use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
+use sim::undo::UndoLog;
+use sim::weapon::MAX_WEAPONS;
+use sim::worm::{team_of, MAX_WORMS};
+use sim::{sim_step_speculative, EventKind, EventSink, Scratch, State};
+
+pub mod driver;
+
+/// 打死一只虫子额外加多少分。
+///
+/// 等于 `m0_default` 的满血（100），所以"打死一只"和"把一只从满血打到 0"
+/// 分数相同 —— 不额外奖励击杀，也不惩罚它。要调它得先有一张平衡表
+/// （§11），而这里刻意不先发明一个。
+const KILL_BONUS: i32 = 100;
+
+/// 自伤的倍数。2 = "伤到自己人，亏两倍"。
+///
+/// 不是 `i32::MAX`（"绝对不许自伤"）：有些局面唯一能打到的目标旁边就站着
+/// 自己的虫子，而一个宁可空放一炮的 bot 比一个会算账的 bot 更难看。
+const SELF_PENALTY: i32 = 2;
+
+// ── 分数 ────────────────────────────────────────────────────────
+
+/// 一次推演的结果。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Score {
+    /// 净收益。正数 = 对我有利。
+    Known(i32),
+    /// 推演期间 [`EventSink`] 溢出过（`dropped != 0`），伤害数**不完整**。
+    ///
+    /// 这不是洁癖。`sim::event::MAX_EVENTS` 是 256，而"伤害最大的那一发"
+    /// 恰恰最可能把 sink 打满。把溢出当成 0 分，等于让搜索**系统性地
+    /// 避开大招** —— 症状是"bot 打得很保守"，而没有人会怀疑是事件缓冲满了。
+    /// 所以它是一个单独的值，而且 [`Report::unknown`] 把它数出来。
+    ///
+    /// ## 它今天到不了，而这一点是量过的
+    ///
+    /// M2 的 3 件武器每发只有一颗弹，`MAX_PROJECTILES == MAX_EVENTS == 256`，
+    /// 一个 tick 凑不出 256 个事件。实测：把上面那个 `dropped` 检查整段删掉，
+    /// `cargo test -p bot` 的 7 条闸**一条都不红**（2026-11-07）。
+    ///
+    /// 也就是说这是一条**不被执行的拒绝分支**，而那种分支和写错了的在正常
+    /// 运行里长得一模一样。能做的不是假装它被测过，是让它**变得可达的那天
+    /// 有人看见**：`a_leaky_rollout_really_does_change_the_bytes` 钉了
+    /// `rep.unknown == 0`。等哪天来了一件子母弹武器，那一行会红。
+    Unknown,
+}
+
+impl Score {
+    #[inline]
+    pub fn known(self) -> Option<i32> {
+        match self {
+            Score::Known(v) => Some(v),
+            Score::Unknown => None,
+        }
+    }
+}
+
+// ── 竞技场：bot 看见的全世界 ────────────────────────────────────
+
+/// `decide` 拿到的东西。**不是 `&mut State`。**
+///
+/// 四块缓冲全由宿主给（§3.1b），和 `sim` 的其它入口一条路。
+pub struct Arena<'a> {
+    state: &'a mut State,
+    scratch: &'a mut Scratch,
+    events: &'a mut EventSink,
+    undo: &'a mut UndoLog,
+    seat: u8,
+    tiles_peak: u32,
+}
+
+impl<'a> Arena<'a> {
+    /// `seat` 是**席位＝队伍**（不是虫子槽位），和 `InputFrame::slot`
+    /// 同一个编号空间。
+    ///
+    /// 它住在 `Arena` 里而不是当 [`decide`] 的参数，是为了让"替谁想"和
+    /// "替谁打分"不可能是两个不同的数 —— 那种错不会报错，症状是
+    /// bot 专心致志地轰自己人。
+    pub fn new(
+        state: &'a mut State,
+        scratch: &'a mut Scratch,
+        events: &'a mut EventSink,
+        undo: &'a mut UndoLog,
+        seat: u8,
+    ) -> Arena<'a> {
+        // 日志是宿主的缓冲，可以带着上一局的残留 —— 甚至可以是堆里的垃圾
+        // （12 格矩阵里 `scratch` 那一维的敌意预填就是在模拟这件事）。
+        // 一个 `active != 0` 的垃圾日志会让下面第一次 `begin` 被拒，
+        // 而紧接着那次 `rollback` 会把垃圾字节写进 `State`。
+        //
+        // 所以先无条件清一次元数据。`end` 只动三个计数器／位图，
+        // `head` 和 `shadow` 在没有 `begin` 的时候本来就没有意义。
+        undo.end();
+        Arena {
+            state,
+            scratch,
+            events,
+            undo,
+            seat,
+            tiles_peak: 0,
+        }
+    }
+
+    /// 本局面，只读。
+    #[inline]
+    pub fn view(&self) -> &State {
+        self.state
+    }
+
+    #[inline]
+    pub fn seat(&self) -> u8 {
+        self.seat
+    }
+
+    /// 到目前为止单次推演存下过的最多瓦片数。
+    ///
+    /// 由 `rollout` 自己记，不由搜索代码记 —— "省了多少"要可量，
+    /// 而一个要调用方记得去读的计数器迟早读不到（照
+    /// `sim_undo_tiles_saved` 那条先例）。
+    #[inline]
+    pub fn tiles_peak(&self) -> u32 {
+        self.tiles_peak
+    }
+
+    /// 跑一段投机。**闭包返回时 `State` 一定已经回到调用前那 531,248 字节。**
+    ///
+    /// `rollback` 在这个函数体里，不在调用方的自觉里 —— 这就是原则一的
+    /// 机械形式（见模块头注释）。
+    ///
+    /// [`Rollout`] 上**没有** `rollout` 方法：`UndoLog` 不支持嵌套，而
+    /// "不支持"最好的表达方式是那个方法不存在，不是一个运行期错误码。
+    /// 树搜索的做法是从回滚后的根节点重新 `rollout`，不是套娃。
+    pub fn rollout<R>(&mut self, f: impl FnOnce(&mut Rollout<'_>) -> R) -> R {
+        // 这里不可能失败：`Arena::new` 清过一次，而每一条出口都 `rollback`。
+        // 真失败了说明上面那句不再成立，而那时静默地跑一段不记日志的投机
+        // 是最坏的结果 —— 所以留一条 `debug_assert`。
+        let began = self.undo.begin(self.state);
+        debug_assert!(began, "UndoLog::begin refused inside Arena::rollout");
+
+        let out = {
+            let mut r = Rollout {
+                state: self.state,
+                scratch: self.scratch,
+                events: self.events,
+                undo: self.undo,
+                seat: self.seat,
+                net: 0,
+                overflowed: false,
+            };
+            f(&mut r)
+        };
+
+        // 先读数再回滚 —— `rollback` 会把 `tiles_saved` 归零。
+        self.tiles_peak = self.tiles_peak.max(self.undo.tiles_saved());
+        self.undo.rollback(self.state);
+        out
+    }
+}
+
+/// 投机段里能做的全部事情。
+pub struct Rollout<'r> {
+    state: &'r mut State,
+    scratch: &'r mut Scratch,
+    events: &'r mut EventSink,
+    undo: &'r mut UndoLog,
+    seat: u8,
+    net: i32,
+    overflowed: bool,
+}
+
+impl Rollout<'_> {
+    #[inline]
+    pub fn view(&self) -> &State {
+        self.state
+    }
+
+    /// 喂一批意图走一个 tick，并把这一 tick 的事件折进分数。
+    ///
+    /// 折叠在这里而不在调用方，是为了那个 `dropped` 检查不可能被绕过
+    /// （见 [`Score::Unknown`]）。
+    pub fn step(&mut self, inputs: &[InputFrame]) {
+        self.events.clear();
+        sim_step_speculative(self.state, self.scratch, inputs, self.events, self.undo);
+        if self.events.dropped != 0 {
+            self.overflowed = true;
+        }
+        for e in self.events.as_slice() {
+            let gain = match EventKind::from_u8(e.kind) {
+                Some(EventKind::WormDamaged) => e.param,
+                Some(EventKind::WormDied) => KILL_BONUS,
+                _ => continue,
+            };
+            let slot = e.slot as usize;
+            if slot >= MAX_WORMS {
+                continue;
+            }
+            // 队伍归属**问 sim**（`worm::team_of`），不自己算 `slot % MAX_TEAMS`
+            // —— 派生数据只有一份实现（§4.1）。
+            let delta = if team_of(slot) == self.seat {
+                gain.saturating_mul(SELF_PENALTY).saturating_neg()
+            } else {
+                gain
+            };
+            self.net = self.net.saturating_add(delta);
+        }
+    }
+
+    #[inline]
+    pub fn score(&self) -> Score {
+        if self.overflowed {
+            Score::Unknown
+        } else {
+            Score::Known(self.net)
+        }
+    }
+
+    /// 这一段投机到目前为止存下了几块瓦片（`sim::undo::TILE_COUNT` 共 128）。
+    #[inline]
+    pub fn tiles_saved(&self) -> u32 {
+        self.undo.tiles_saved()
+    }
+}
+
+// ── 配置 ────────────────────────────────────────────────────────
+
+/// 什么时候停下来。
+///
+/// **闸里只准用 [`Budget::Nodes`]。** 墙上时间预算在 CI 上必飘，尤其是
+/// arm64 那一列整套 `cargo test` 都跑在 `qemu-aarch64-static` 里（慢一个
+/// 数量级）。一个会在慢机器上少搜几百个候选的闸，红起来指的不是 bug。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Budget {
+    /// 评完这么多个候选就停。`0` 走保底着法。
+    Nodes(u32),
+    /// 墙上时间，毫秒。出货用。
+    Millis(u32),
+}
+
+/// 候选的遍历顺序。
+///
+/// `Shuffled` 存在的理由不是让 bot 更强（分数一样的候选选哪个都一样），
+/// 是让"思考不确定"这件事**可以被打开** —— 原则二那道闸需要几个真的会
+/// 吐出不同 Intent 的配置，否则它什么都没验。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Order {
+    Fixed,
+    Shuffled(u64),
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct BotConfig {
+    pub budget: Budget,
+    /// 瞄准噪声的幅度（角度步）。`0` = 关。
+    ///
+    /// 种子取自 `State::rng` 的**副本**，不推进它 —— 推进了就改哈希。
+    /// §8.4：手抖要可复现，所以它是局面的函数，不是时钟的函数。
+    pub noise: u16,
+    pub order: Order,
+    /// 一个候选最多推演多少 tick。
+    pub max_rollout_ticks: u32,
+    /// 角度网格的步长（1024 步整圈）。
+    pub angle_step: u16,
+    /// 力度分几档。
+    pub power_levels: u16,
+}
+
+impl Default for BotConfig {
+    fn default() -> BotConfig {
+        BotConfig {
+            // 默认网格是 3 × 33 × 8 = 792 个候选，而这个预算盖得住整张网格
+            // （而不是三分之二）—— 一个被截断的搜索只搜到左半边的角度，
+            // 那是一种**看不出来**的弱：它不报错，只是打得偏。
+            //
+            // 实测（release，本机，2026-11-07）：整张 792 的网格 18.9 ms，
+            // 单次推演最多存下 4 / 128 块瓦片（16 KB，而不是 519 KB）。
+            // 于是出货侧按 50 ms 计预算是富余的，而 `Budget::Nodes(792)`
+            // 在任何机器上都是同一个搜索 —— 这才是默认值该有的性质。
+            budget: Budget::Nodes(792),
+            noise: 0,
+            order: Order::Fixed,
+            max_rollout_ticks: 300,
+            angle_step: 16,
+            power_levels: 8,
+        }
+    }
+}
+
+/// 一个候选着法。走位不在里面，见 [`candidates`]。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Candidate {
+    pub weapon: u16,
+    pub angle: u16,
+    pub power: u16,
+}
+
+/// 搜了多少、花了多少、挑到了什么。
+///
+/// 它不是日志，是**判据和"要量的数"的来源** —— 照 `sim_undo_tiles_saved`
+/// 那条先例：搜了多少、省了多少要可量，不靠估计。
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct Report {
+    /// 真的推演过的候选数。
+    pub nodes: u32,
+    /// 因为事件溢出而弃掉的候选数（见 [`Score::Unknown`]）。
+    pub unknown: u32,
+    /// 网格一共有多少个候选（`nodes < candidates` ⇒ 预算截断了搜索）。
+    pub candidates: u32,
+    /// 单次推演存下过的最多瓦片数。
+    pub tiles_peak: u32,
+    pub best: Option<i32>,
+    pub chosen: Option<Candidate>,
+    pub budget_exhausted: bool,
+    pub millis: u32,
+}
+
+// ── 入口 ────────────────────────────────────────────────────────
+
+/// 替 `arena.seat()` 想下一步，把意图追加到 `out`。
+///
+/// 返回时 `arena.view()` 的 531,248 字节和进来时**逐字节相同**
+/// （`tests/bot.rs::decide_leaves_state_byte_identical`）。
+///
+/// 帧的 `tick` 一律是 0，和 `sim-dev/src/controls.rs` 同一个约定：
+/// 本机驱动填成此刻，联机下 0 就是协议里的"尽快"（服务端定序，§5.2）。
+/// **这里不猜 tick** —— 多一个猜 tick 的地方就多一处会和权威日志漂移。
+///
+/// 轮不到 `seat` 时**一帧也不发**（`out` 不变）。托管路径会在任何一个
+/// tick 调它，包括 `Resolving` / `Settling` / `GameOver`。
+pub fn decide(arena: &mut Arena<'_>, cfg: &BotConfig, out: &mut Vec<InputFrame>) -> Report {
+    let t0 = Instant::now();
+    let seat = arena.seat();
+    let mut rep = Report::default();
+
+    if !arena.view().turn.accepts_from(seat) {
+        return rep;
+    }
+
+    let mut grid = candidates(arena.view(), cfg);
+    rep.candidates = grid.len() as u32;
+    if let Order::Shuffled(seed) = cfg.order {
+        shuffle(&mut grid, seed);
+    }
+
+    let mut best: Option<(i32, Candidate)> = None;
+    for c in grid {
+        // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
+        // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
+        if exhausted(cfg.budget, rep.nodes, t0) {
+            rep.budget_exhausted = true;
+            break;
+        }
+        rep.nodes += 1;
+        match evaluate(arena, c, cfg) {
+            Score::Unknown => rep.unknown += 1,
+            Score::Known(v) => {
+                if best.is_none_or(|(b, _)| v > b) {
+                    best = Some((v, c));
+                }
+            }
+        }
+    }
+
+    rep.tiles_peak = arena.tiles_peak();
+    rep.millis = t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+
+    match best {
+        Some((v, c)) => {
+            rep.best = Some(v);
+            let c = apply_noise(c, arena.view(), cfg.noise);
+            rep.chosen = Some(c);
+            out.push(InputFrame::select(0, seat, c.weapon));
+            out.push(InputFrame::aim(0, seat, c.angle, c.power));
+            out.push(InputFrame::fire(0, seat));
+        }
+        // 一个候选都没评（预算 0），或者全都 `Unknown`。保底着法和
+        // 基线对手**共用一份实现** —— 两份的话"bot 打不过基线"这条闸
+        // 会在比较两个不同的东西。
+        None => baseline_intents(arena.view(), seat, out),
+    }
+    rep
+}
+
+/// 固定角度 + 默认力度，朝着自己的朝向抬炮。
+///
+/// 两个用处：[`decide`] 的保底着法，和 `tests/bot.rs` 里那个
+/// "bot 必须打得过它"的基线对手。
+pub fn baseline_intents(state: &State, seat: u8, out: &mut Vec<InputFrame>) {
+    if !state.turn.accepts_from(seat) {
+        return;
+    }
+    let facing = state
+        .worms
+        .get(state.turn.worm as usize)
+        .map_or(1, |w| w.facing);
+    let aim = if facing >= 0 {
+        AIM_UP_RIGHT
+    } else {
+        AIM_UP_LEFT
+    };
+    out.push(InputFrame::aim(0, seat, aim, DEFAULT_POWER));
+    out.push(InputFrame::fire(0, seat));
+}
+
+// ── 候选网格 ────────────────────────────────────────────────────
+
+/// 上半周的下界：512 = 正左（角度是 0=右、256=下、512=左、768=上）。
+const ANGLE_LO: u32 = ANGLE_STEPS / 2;
+
+/// 武器 × 角度 × 力度 的粗网格。
+///
+/// 角度只扫**上半周**（左 → 上 → 右）。下半周不是不合法，是一定打到脚下
+/// ——把预算花在那儿等于少搜一半有用的角度。
+///
+/// **v0 不搜走位。** 走位的推演形状完全不同（每 tick 一条 `Move`、
+/// 地平线长一个数量级），混进来会让"瞄准搜索到底好不好"这件事变得
+/// 测不出来：两个旋钮一起动，闸红了也不知道是哪个的。
+pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
+    let astep = cfg.angle_step.max(1) as u32;
+    let levels = cfg.power_levels.max(1) as u32;
+    let mut out = Vec::new();
+    for w in 0..MAX_WEAPONS as u16 {
+        if !state.weapons.get(w).is_valid() {
+            continue;
+        }
+        let mut a = ANGLE_LO;
+        while a <= ANGLE_STEPS {
+            for i in 1..=levels {
+                out.push(Candidate {
+                    weapon: w,
+                    // 1024 ≡ 0（正右）。取模而不是把上界写成 1023，
+                    // 是为了端点"正右"真的在网格里。
+                    angle: (a % ANGLE_STEPS) as u16,
+                    power: ((i * 65_536 / levels) - 1) as u16,
+                });
+            }
+            a += astep;
+        }
+    }
+    out
+}
+
+/// 推演一个候选：喂 `select` / `aim` / `fire`，步进到落地，读分数。
+fn evaluate(arena: &mut Arena<'_>, c: Candidate, cfg: &BotConfig) -> Score {
+    let seat = arena.seat();
+    let cap = cfg.max_rollout_ticks.max(1);
+    arena.rollout(|r| {
+        let open = [
+            InputFrame::select(0, seat, c.weapon),
+            InputFrame::aim(0, seat, c.angle, c.power),
+            InputFrame::fire(0, seat),
+        ];
+        r.step(&open);
+        for _ in 1..cap {
+            // 回到 `Aiming` = 换手了，这一发的账已经算完（含 `Settling`
+            // 里的坠落伤害）。`GameOver` 同理。继续步进只会把下一个回合
+            // 的事件折进这一发的分数。
+            match r.view().turn.phase() {
+                Some(TurnPhase::Aiming) | Some(TurnPhase::GameOver) => break,
+                _ => {}
+            }
+            r.step(&[]);
+        }
+        r.score()
+    })
+}
+
+/// 给挑出来的那一步加一点手抖。
+///
+/// 种子取自 `state.rng` 的副本：噪声是**局面的函数**，不是时钟的函数，
+/// 于是同一个局面 + 同一个配置永远抖出同一个角度（§8.4）。
+/// 推进 `State` 里那个 `rng` 会改哈希，所以这里只能用副本。
+fn apply_noise(c: Candidate, state: &State, noise: u16) -> Candidate {
+    if noise == 0 {
+        return c;
+    }
+    let mut r = state.rng;
+    let n = i32::from(noise);
+    let da = r.range(-n, n);
+    // 力度的噪声按同一个旋钮放大 —— 一个旋钮管"手有多抖"，
+    // 两个旋钮就要先有一张说得清它们关系的表。
+    let dp = r.range(-n, n) * 64;
+    Candidate {
+        weapon: c.weapon,
+        angle: (i32::from(c.angle) + da).rem_euclid(ANGLE_STEPS as i32) as u16,
+        power: (i32::from(c.power) + dp).clamp(0, 65_535) as u16,
+    }
+}
+
+fn exhausted(b: Budget, nodes: u32, t0: Instant) -> bool {
+    match b {
+        Budget::Nodes(n) => nodes >= n,
+        Budget::Millis(ms) => t0.elapsed().as_millis() >= u128::from(ms),
+    }
+}
+
+/// Fisher-Yates，用 `sim::rng::Rng`。
+///
+/// 用 sim 的 PRNG 而不是一个 `rand` 依赖：`Shuffled(seed)` 要可复现
+/// （不然原则二那道闸里"换一个顺序"就不是一个能重跑的实验），而可复现
+/// 要的是**那一个**算法，不是某个 crate 这一版的默认实现。
+fn shuffle(v: &mut [Candidate], seed: u64) {
+    let mut r = sim::rng::Rng::new(seed);
+    for i in (1..v.len()).rev() {
+        v.swap(i, r.below(i as u32 + 1) as usize);
+    }
+}

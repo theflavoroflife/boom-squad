@@ -1,0 +1,25 @@
+# bot —— rollout 搜索。**不在确定性边界里**（ARCHITECTURE §8.5 原则二）。
+#
+# 和 `sim` 的两处刻意不同，都在 `src/lib.rs` 的头注释里讲了理由：
+# 这里是 `std`，而且不禁浮点。
+#
+# **这是这个 crate 的全部依赖。** `bytemuck` 只为了
+# `zeroed_box::<UndoLog>()` —— 531 KB，不能先在栈上造（同 `roomnet`、
+# `sim-check` 那两段注释）。没有第三方搜索库、没有 rand：噪声用的是
+# `sim::rng::Rng`，因为 §8.4 要求"手抖可复现"，而可复现要的是
+# **那一个**算法，不是某个 crate 这一版的默认实现。
+[package]
+name = "bot"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim = { path = "../sim" }
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+loc = { path = "../loc" }
+
+[[bin]]
+name = "bot-match"
+path = "src/bin/bot-match.rs"

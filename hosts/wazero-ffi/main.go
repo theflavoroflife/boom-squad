@@ -1190,7 +1190,7 @@ func (h *host) checkRejoin(total uint32) {
 		at, until-at)
 }
 
-// ── 投机与回滚：bot rollout 和客户端预测的那个前提（§8.2 ③ / §16.4）──
+// ── 投机与回滚：bot rollout 的那个前提（§8.2 ③ / §8.5）──
 
 // feedTickSpec 和 feedTick 做同一件事，只是走**带撤销日志**的那条入口。
 //
@@ -1218,8 +1218,9 @@ func (h *host) feedTickSpec(state, scratch, undo, tick uint32, buf []byte) {
 
 // detour 投机地往前跑 span 个 tick，返回这次投机存下了几块瓦片。
 //
-// 喂的是**剧本自己的后续输入** —— 那正是客户端预测在做的事（本地先跑
-// 已知的输入，权威帧到了再回滚重放），也是 bot rollout 的形状。
+// 喂的是**剧本自己的后续输入**，形状和 bot rollout 一样：往前跑一段、
+// 看结果、退回来。`crates/bot` 就是这个机制今天唯一的消费者（§8.5）——
+// 这里原来还写着「客户端预测也在做这件事」，那条路线已经删掉了（§12）。
 func (h *host) detour(from, span uint32, buf []byte) uint32 {
 	for t := from; t < from+span; t++ {
 		h.feedTickSpec(h.l.state, h.l.scratch, h.l.undo, t, buf)

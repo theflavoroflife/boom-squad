@@ -194,6 +194,10 @@ fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetErro
             &view,
             cl.spec(),
             cl.seat(),
+            // 准星从"我已经请求过的那个瞄准"画，不从落后一个确认窗口的
+            // `State` 画。玩家唯一还看得见的那 100 ms 就在这一行
+            // （`controls.rs` 的头注释、OVERVIEW §12）。
+            controls.requested(cl.state()),
             controls.flash(),
         );
         controls.fade();
@@ -203,6 +207,11 @@ fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetErro
 
         // 标题栏 = 没有字体时唯一的文字 HUD。联机模式比热座多三样：
         // 席位、`lag`（那 100 ms 看得见）、回合边界的比对结果。
+        //
+        // `aim` / `pow` 取的是 **sim 已确认的那两个**，而画面上的准星取
+        // `controls.requested`。按住 ↑ 的时候这两个数会差一个确认窗口 ——
+        // 看得见那个差，正是这一行和旁边那个 `lag` 的用处（`main.rs`
+        // 同一处注释）。
         window.set_title(&format!(
             "sim-dev — seat {}  tick {}  lag {}  turn {} {} worm {}  aim {}/{}  pow {}  wpn {}  proj {}  {}  hash {:#018x}",
             cl.seat(),

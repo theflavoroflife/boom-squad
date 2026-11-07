@@ -419,6 +419,9 @@ fn hot_seat(lang: Lang) -> ExitCode {
             &h.view,
             &spec,
             slot,
+            // 热座下 `grace = 0`，所以这里恒等于 `h.state.turn` ——
+            // 同一行代码，联机下才是那个"我请求过的值"。
+            controls.requested(&h.state),
             controls.flash(),
         );
         controls.fade();
@@ -429,6 +432,12 @@ fn hot_seat(lang: Lang) -> ExitCode {
         // 标题栏 = 没有字体时唯一的文字 HUD。顺序是"这一局在哪儿"
         // （tick / 回合 / 相位 / 谁）、"我在干什么"（角度 / 力度 / 武器）、
         // "它还确定吗"（哈希）。
+        //
+        // 这里的 `aim` / `pow` 刻意取 **`State` 里那两个**，而画面上的准星
+        // 取 `controls.requested`。联机下这两个数会差一个确认窗口 ——
+        // 那不是 bug，而是标题栏这一行的全部用处：它和旁边的哈希一起
+        // 回答"sim 现在认为是什么"。把它也改成请求值，就没有任何地方
+        // 还看得到真相了。热座下两者恒等。
         window.set_title(&format!(
             "sim-dev — tick {}  turn {} {} worm {}/T{}  aim {}/{}  pow {}  wpn {}  proj {}  hash {:#018x}{}",
             h.state.tick,
