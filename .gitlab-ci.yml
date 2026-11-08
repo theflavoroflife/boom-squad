@@ -242,7 +242,10 @@ wasm:build:
     # M4 第二刀的那个无头客户端：原生 sim + Rust 手抄的协议，闸表后四条
     # 用的就是它。`roomd:gates` 的镜像是 `golang:1.25-bookworm`，里面没有
     # cargo，所以这个二进制必须从这一段当 artifact 递过去。
-    - cargo build --release -p roomnet
+    #
+    # M4.5 第三刀的 `bot-seat` 同理，而且它是第三种客户端：**输入不来自
+    # golden 那份剧本，来自它自己的搜索**。闸 17/18/19 用的是它。
+    - cargo build --release -p roomnet -p bot-seat
 
     # 换了 tick 数之后 golden 哈希不可比（它只对 golden 的那个 tick 数
     # 有意义），所以从原生这一列取一个期望值，写成文件递给下一段。
@@ -260,8 +263,9 @@ wasm:build:
       - target/wasm32-wasip1/release/sim-check.wasm
       - target/wasm32-unknown-unknown/release/sim_ffi.wasm
       - target/release/sim-check
-      # 闸表的 `ROOM_CHECK` 默认路径，同理。
+      # 闸表的 `ROOM_CHECK` / `BOT_SEAT` 默认路径，同理。
       - target/release/room-check
+      - target/release/bot-seat
       - ticks10k.hash
 
 # ── 第 4 列的后半：在 wazero 里放一遍，并和原生逐格比 ────────────────
@@ -302,6 +306,13 @@ wasm:verify:
 #
 # 判据不是宿主自己算出来的：三方的终局哈希都必须等于 `sim_golden_hash()`
 # —— sim 里写死的那个常量。一份自己算出期望答案再和自己比的东西永远通过。
+#
+# 最后三条（M4.5 第三刀）是例外，而那个例外是有意的：两个 bot 打出来的
+# 局面没有一个写死的期望值可比，连同一份二进制跑两遍都不保证同一局
+# （一个 bot 在哪个 tick 上注意到新回合取决于调度）。于是那三条换了一组
+# 判据：服务端那一行的 `diverged=0 rejects=0 winner=`，加上"那份录像在
+# 另一个进程里放回同一个哈希"。**一局没有剧本的对战仍然是它那份输入
+# 日志的函数** —— 那正是 ARCHITECTURE §8.5 原则二要的东西。
 roomd:gates:
   stage: verify
   image: golang:1.25-bookworm
@@ -314,9 +325,10 @@ roomd:gates:
     # 只是跳过的测试**等于没有测试**。这个变量就是那条机制的开关。
     WORMS_REQUIRE_WASM: "1"
   script:
-    # artifact 里的可执行位在打包时会丢，补回来 —— 这个二进制是闸表后四条
-    # 的那个原生客户端，而这个镜像里没有 cargo，自己编不出来。
-    - chmod +x target/release/room-check
+    # artifact 里的可执行位在打包时会丢，补回来 —— 这两个二进制是闸表
+    # 后七条的那两个客户端（原生的和 bot 的），而这个镜像里没有 cargo，
+    # 自己编不出来。
+    - chmod +x target/release/room-check target/release/bot-seat
 
     - go test ./core/... ./worms/...
 

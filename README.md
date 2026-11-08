@@ -19,7 +19,7 @@ cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 �
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（16 条：8 绿 + 8 必须红）
+./scripts/roomd-gates.sh    # 联机闸表（19 条：10 绿 + 9 必须红），2 分 38 秒
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
 
@@ -172,6 +172,7 @@ allocator）。
 | `sim-check` | 矩阵里的一格：跑 golden 场景打印哈希。零依赖，能编到 wasm | 无 |
 | `roomnet` | 协议 + 锁步客户端，**无窗口依赖**。零第三方网络库（只有 `sim` + `bytemuck`），零游戏逻辑 | `forbid` |
 | `bot` | rollout 搜索。**`std`，不禁浮点** —— 它在确定性边界之外（§8.5），输出只有 `InputFrame` | `forbid` |
+| `bot-seat` | 坐在一个席位上的 bot：`roomnet` 的客户端 ＋ `bot` 的搜索，一个真正的进程 | `forbid` |
 | `loc` | 用户可见文字的字符串表。`no_std`，零依赖，默认英文 | `forbid` |
 | `gen-tables` | 生成 `sim/src/trig_table.rs`。跑一次，输出签进仓库 | 无 |
 
@@ -201,9 +202,9 @@ Go 侧有四个程序，前两个问的是**两个不同的问题**：
 
 ```bash
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown
-cargo build --release -p roomnet
+cargo build --release -p roomnet -p bot-seat
 
-# 一条命令把 16 道闸跑完（8 条必须绿 + 8 条必须红）
+# 一条命令把 19 道闸跑完（10 条必须绿 + 9 条必须红）
 bash scripts/roomd-gates.sh
 
 # 或者手动：一个服务端 + 两个客户端，打 golden 那一局
@@ -258,11 +259,11 @@ client   hash  0xe77e7b8f50af16a3  OK
 逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
 任何分段的字节也算。
 
-闸表里有八条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+闸表里有九条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
 `-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
-`--drop-frame` / `--skip-intent`）。它们红不了，前八条绿就不说明
-任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过（另一条发送路径绕开了
-那个开关），而那一刻五条"绿"一文不值。
+`--drop-frame` / `--skip-intent`，再加上 `takeover-off`）。它们红不了，
+前十条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
+（另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
 
 另外两条值得知道的：
 
@@ -395,6 +396,73 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 确定性边界之外，换指令集本来就不要求同一个结果，而那一列整套测试跑在 qemu
 里，慢一个数量级。
 
+### bot-seat：bot 现在是一个进程
+
+```bash
+./target/release/bot-seat -room 1 -seat 0 -v        # 拨 TCP，坐下，开打
+```
+
+上面那张表到此为止讲的都是**一个进程里的 bot**：`bot-match` 开一个
+`State`、两个 `Arena`，一局打完，从来没有一条 socket。于是「bot 是一个
+客户端，它的输出只有 Intent」（ARCHITECTURE §8.5 原则一）在那时仍然
+**只是一句注释** —— 没有任何机制拦住下一个人给 `decide` 递一个
+`&mut State` 再顺手改一下 `turn.aim`。
+
+`bot-seat` 把它变成一个结构事实：它和 `room-check` 走完全同一条路
+（拨 TCP、握手、收权威帧、`send_intent`），而 `roomnet` 的 `Client`
+**没有 `state_mut()`** —— bot 进程手里只有 `&State`。写权限不是被纪律
+禁止的，是在类型上不存在。搜索跑在一份拷贝上（`*arena_state = *c.state()`，
+一个**回合**一次，不是一个 tick 一次）。
+
+三局闸在 `scripts/roomd-gates.sh` 的第 17–19 条。它们和前 16 条不同的地方是
+**没有一个写死的期望哈希**：bot 在确定性边界之外，两次跑出来的局面本来就
+不必相同（实测 6,931–6,949 tick 之间飘）。所以判据是四条，一条都不是
+「bot 该走 X」：
+
+| 判据 | 谁给出 | 为什么别的替不了 |
+|---|---|---|
+| 三个进程算出同一局 | 服务端收场那行的 `diverged=0` | 不需要常量。这是 `-expect golden` 以外的第二种判法 |
+| Intent 一条都没被拒 | 同一行的 `rejects=0` | 一次 `Reject(BadStamp)` 不会让哈希错 —— 它让 bot 这回合**什么都没打**，而那一局的哈希照样稳定 |
+| 这一局是它那份输入日志的函数 | `roomd -record` 写 `.wrpl`，再 `roomcli -replay -expect <服务端那一行的哈希>` | 原则二的本体：录像录的是 Intent，不是思考。**一局中途换过手的对战仍然是纯输入的函数** |
+| 这一局真的在打 | `winner=` ∈ {0,1}，每个 bot 自报 `turns>=2 nodes>0` | 上面三条，一个「永远 EndTurn」的 bot 全能过 |
+
+实测（release，120 Hz 服务端 / `BOT_HZ=480`）：一局 **6,931–6,949 tick、
+41 个回合、14 秒**；那次 531 KB 的拷贝 **59–120 µs**，一局只发生
+**20–21 次**；一次 `decide` **≤12 ms**；客户端落后服务端 `confirmedUpto`
+的峰值 **≤4 tick**。`turn_ticks` 是 300，`LEAD_TICKS` 是 60 —— 盖出去的
+那个 tick 落进下一个回合的话 bot 这一回合就是白搜的，所以连上之后立刻
+断言 `2 * LEAD_TICKS < turn_ticks`。闸表因此从 16 条 1 分 51 秒长到
+19 条 **2 分 38 秒**（两个数都是在这台机器上量的）。
+
+**闸 17 和闸 18 经常落在同一个终局哈希上**（这台机器上连跑两遍都是
+`0x1c68b444df58a271` / 6,931 tick）。那不是脚本串了文件 —— 两道闸各读
+各的服务端日志。原因很平淡：闸 18 里席位 1 在 tick 162 之前是一个
+`roomcli`，而**那段时间轮不到它出手**，所以两局的权威输入流本来就一样。
+值得写下来是因为它容易被当成「闸 18 没在验东西」：真正证明它在验东西的
+不是这个哈希，是下面变异表里的 ②③ —— 那两刀各自只让闸 18 红，闸 17
+一动不动。
+
+**掉线托管这一刀只交付能力 + 闸。** 服务端的 `-allow-takeover`
+**默认关**，只在闸 18 里打开；闸 19 验的就是不开它时那次接手被
+`Reject(NotReady)` 挡住。谁决定交出席位、谁去把 bot 拉起来，是 M5
+撮合器的活。**而且要说清楚：`Handshake` 今天没有身份**，谁都能声称
+自己是任何一个空席位 —— 放开这条策略是把一个**已经存在的**洞开大，
+不是加一道防线，它必须和 M5 的账号一起收紧（OVERVIEW §5.4 / §20）。
+
+四条变异验证（每条都跑整张 19 条的表）：
+
+| 变异 | 预测 | 实测 |
+|---|---|---|
+| ① 删掉 `-allow-takeover` 的守卫（永远允许接手） | 闸 19 红 | **闸 19 的 4 条断言全红**，其余 18 条绿 —— 那条默认关的策略真的在挡事 |
+| ② `Snapshot` 分支改回「只留 `cmp_at` 的」（收下快照但不装） | 闸 18 红 | **闸 18 红**：接手的 bot 退 2，终局哈希对不上服务端，`turns=` / `nodes=` 都是空的 —— 它从头到尾没在打 |
+| ③ 装完快照不写 `start_tick` | 闸 18 红 | **闸 18 红**：`verify_replay` 拿一份从半路开始的日志当成从 0 开始的重跑，退 1；而且那行「从 0 开始的重放检查不适用」没被打印 —— 少掉的检查没有被说出来 |
+| ④ bot 把 `f.tick` 盖成 `c.tick() + 1` | 闸 17 的 `rejects=0` 红 | **闸 17 和 18 都红**，`rejects=6`、服务端日志里六条 `Reject BadStamp` |
+
+②③④ 是这一刀的核心。没有它们，一个「快照收下了但没装进 `State`」的
+客户端和一个装对了的客户端在闸表里**长得一模一样** —— 两边都连上了、
+都没报错、服务端那一行照样印得出一个哈希。
+①②④ 比预测红得更多，③ 正好。
+
 ## 不许做的事
 
 - `sim` 里出现浮点 —— 由 `no_std` + `deny(clippy::float_arithmetic)` + `Fx`
@@ -457,7 +525,9 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 16 条 —— 每条都是一局 900 tick 的锁步对战。
+  检查、以及闸表那 19 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  后 3 条是 bot 的（闸表在这台开发机上从 1 分 51 秒长到 2 分 38 秒；
+  **CI runner 上那个数还没重新量过**，上面 672/746 是加这三条之前的）。
   它继续长的话，先并行，不要减闸。
 
   **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。

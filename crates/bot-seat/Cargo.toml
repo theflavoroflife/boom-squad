@@ -1,0 +1,31 @@
+# bot-seat —— 坐在一个席位上的 bot。**一个真正的客户端进程。**
+#
+# ## 为什么这是第三个 crate，而不是塞进 `bot` 或者 `roomnet`
+#
+# 那两个 crate 的 manifest 里**各自都写着**「这是这个 crate 的全部依赖」。
+# 让 `bot` 依赖 `roomnet`（或者反过来）会当场把那句话变成假的，而一句
+# 假的注释比没有注释更糟。所以组合发生在第三个地方：
+#
+#	bot-seat → roomnet → sim
+#	         → bot     → sim
+#
+# 顺带它还保住了 ARCHITECTURE §8.5 原则二：`roomnet` 仍然不知道有 bot
+# 这回事，于是"确定性那条路上没有 bot"是一条**依赖方向**，不是一句叮嘱。
+#
+# 名字不叫 `botnet`（那个词在任何仓库里都是个坏笑话）。`seat` 是协议里
+# 的那个词（`Hello.seat`、`InputFrame::slot`），所以这个名字同时说出了
+# 它是什么和它坐在哪儿。
+[package]
+name = "bot-seat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+roomnet = { path = "../roomnet" }
+bot = { path = "../bot" }
+sim = { path = "../sim" }
+# `extern_crate_alloc` 只给 `zeroed_box` —— 搜索场地是 `State` 531 KB
+# ＋ `UndoLog` 531 KB，不能先在栈上造（同 `roomnet` / `bot` 那两段注释）。
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }

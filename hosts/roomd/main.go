@@ -51,6 +51,10 @@ func main() {
 		`require this final hash: a hex value, or "golden" for sim_golden_hash()`)
 	sizesOnly := flag.Bool("sizes", false,
 		"check the host's protocol mirror against sim_*_size() and exit")
+	allowTakeover := flag.Bool("allow-takeover", false,
+		"let a fresh client take over a seat that is currently empty, mid-match "+
+			"(Hello carries no identity yet, so this widens an existing hole: "+
+			"anyone can claim any empty seat — see core.RoomSpec.AllowTakeover)")
 	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
 	flag.Parse()
 
@@ -111,10 +115,11 @@ func main() {
 	}
 
 	host, err := core.NewRoomHost(core.RoomSpec{
-		RoomID:  cfg.RoomID,
-		Seats:   cfg.Seats,
-		Ticks:   cfg.Ticks,
-		Verbose: *verbose,
+		RoomID:        cfg.RoomID,
+		Seats:         cfg.Seats,
+		Ticks:         cfg.Ticks,
+		Verbose:       *verbose,
+		AllowTakeover: *allowTakeover,
 	}, logic, core.NewLockstepDriver(*hz), rec, logf)
 	if err != nil {
 		die("%v", err)
@@ -124,8 +129,8 @@ func main() {
 	if err != nil {
 		die("%v", err)
 	}
-	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d",
-		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz)
+	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d takeover=%v",
+		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz, *allowTakeover)
 	if *verbose {
 		base, total := in.Layout()
 		logf("arena    base=%#x total=%d bytes  state=%d scratch=%d events=%d(cap %d)",

@@ -116,6 +116,8 @@ type client struct {
 	fails     []string
 	done      bool
 	byeWinner int32
+	// over 是"我自己的事件流里出现过 GameOver"。见 `advance`。
+	over bool
 
 	// 开关
 	dropFrame  int
@@ -123,6 +125,7 @@ type client struct {
 	spoofSeat  int
 	stampBad   bool
 	rejoinAt   uint32
+	leaveAt    uint32
 	cmpAt      uint32
 	verbose    bool
 	logf       func(string, ...any)
@@ -145,6 +148,8 @@ func main() {
 	dropFrame := flag.Int("drop-frame", 0, "drop the Nth authoritative frame received (0 = off)")
 	skipIntent := flag.Int("skip-intent", 0, "do not send the Nth of my own intents (0 = off)")
 	rejoinAt := flag.Uint("rejoin-at", 0, "disconnect and rejoin at this local tick (0 = off)")
+	leaveAt := flag.Uint("leave-at", 0,
+		"disconnect at this local tick and exit 0, without coming back (0 = off)")
 	cmpAt := flag.Uint("cmp-at", 0,
 		"compare the whole State against the server's Snapshot at this tick (0 = off)")
 	verbose := flag.Bool("v", false, "print every turn hash")
@@ -181,6 +186,7 @@ func main() {
 
 		dropFrame: *dropFrame, skipIntent: *skipIntent, spoofSeat: *spoofSeat,
 		stampBad: *stampTickFlag, rejoinAt: uint32(*rejoinAt), cmpAt: uint32(*cmpAt),
+		leaveAt: uint32(*leaveAt),
 		verbose: *verbose,
 		logf: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, "%s  seat %d  %s\n",
@@ -194,6 +200,13 @@ func main() {
 		// rejoin 那道闸。
 		die("-rejoin-at %d is not before -cmp-at %d, so the comparison would be vacuous",
 			*rejoinAt, *cmpAt)
+	}
+
+	// `-leave-at` 是"走了不回来"，另外两个是"回来"和"待会儿比一下"。
+	// 组合起来的那条路没有任何断言会被执行，而一条没有断言的闸是绿的。
+	if *leaveAt > 0 && (*rejoinAt > 0 || *cmpAt > 0) {
+		die("-leave-at cannot be combined with -rejoin-at or -cmp-at: " +
+			"this client never comes back, so neither of those would ever run")
 	}
 
 	version := uint32(worms.SimVersion)
@@ -363,7 +376,25 @@ func (cl *client) run(version uint32, behavior uint64) {
 		if cl.rejoinAt > 0 && cl.tick >= cl.rejoinAt {
 			cl.rejoin(version, behavior)
 		}
+		if cl.leaveAt > 0 && cl.tick >= cl.leaveAt {
+			cl.leave()
+		}
 	}
+}
+
+// leave 在 `-leave-at` 那个 tick 上掉线，**而且不回来**。
+//
+// 它存在是为了托管那道闸：一个席位空出来，然后别人接管它。已有的
+// `-rejoin-at` 是"断了再回来"，而用 shell 在合适的时候 kill 掉一个进程
+// 是按墙上时间掐的 —— 那种闸会飘，而且飘的时候长得像托管坏了。
+//
+// 直接 `os.Exit(0)`，**不落回收场那一套判据**：这个客户端没有收场。
+// 终局哈希、剧本有没有发完、回合边界比过几个 —— 每一条对一次正确的
+// "走了不回来"都是红的，所以把它们跑一遍只会教人去忽略它们。
+func (cl *client) leave() {
+	fmt.Printf("cli      leave tick=%d  OK\n", cl.tick)
+	_ = cl.c.Close()
+	os.Exit(0)
 }
 
 func (cl *client) handle(f wire.Frame) {
@@ -453,9 +484,22 @@ func (cl *client) absorb(frames []byte) {
 	}
 }
 
-// advance 在许可范围内 step 到底。
+// advance 在许可范围内 step 到底 —— 或者到这一局结束为止。
+//
+// ## 为什么循环条件里有 `!cl.over`
+//
+// 许可（`upto`）可以指到这一局结束之后：`worms.LockstepRoom.windowUpto`
+// 只在 `RoomConfig.Ticks > 0` 时把许可夹到终点，而一局**在 tick 上限
+// 之前**就被 `GameOver` 结束掉的时候，服务端早就许诺到了更远的地方。
+// 那段注释写的正是这件事：客户端靠**它自己的**事件流认 `GameOver`
+// 并停下。
+//
+// 在 bot 上线之前没有一局会走到这里 —— golden 跑满 900 tick 收场，
+// 从来不 `GameOver`。症状是客户端比服务端多跑几个 tick，而那几个 tick
+// 里服务端一帧权威输入都不会再发，于是客户端算的是一个没有任何人认可
+// 的局面，表现为一个"差一点"的终局哈希。
 func (cl *client) advance() {
-	for int64(cl.tick) <= cl.upto {
+	for int64(cl.tick) <= cl.upto && !cl.over {
 		t := cl.tick
 		evs, err := cl.in.Step(cl.log[t])
 		if err != nil {
@@ -473,6 +517,15 @@ func (cl *client) advance() {
 			}
 		}
 		cl.checkSnapshot(cl.tick)
+		// 刹车在回合边界**之后**：`GameOver` 和 `TurnEnded` 可以落在同一个
+		// tick 上，而少自报一个边界的后果是收场时那条"服务端报了 N 个，
+		// 只比了 N-1 个" —— 一次指向"客户端没跑到那里"的红，而原因是
+		// 这几行的顺序。
+		for _, e := range evs {
+			if e.Kind == worms.EvGameOver {
+				cl.over = true
+			}
+		}
 	}
 }
 

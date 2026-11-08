@@ -2,19 +2,21 @@
 #
 # roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那八条必须红的** —— 它们红不了，上面那
-# 八条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那九条必须红的** —— 它们红不了，上面那
+# 十条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
 #   cargo build --release -p sim-ffi --target wasm32-unknown-unknown
-#   cargo build --release -p roomnet
+#   cargo build --release -p roomnet -p bot-seat
 #   ./scripts/roomd-gates.sh
 #
 # 环境变量：
 #   WASM        sim_ffi.wasm 的路径（默认 target/wasm32-.../release/sim_ffi.wasm）
 #   ROOM_CHECK  room-check 的路径（默认 target/release/room-check）
+#   BOT_SEAT    bot-seat 的路径（默认 target/release/bot-seat）
 #   HZ          模拟频率（默认 120 —— 见下面那段"为什么不是 60"）
+#   BOT_HZ      bot 那三局的频率（默认 480 —— 见下面那段"为什么它更快"）
 #
 # ## 两种客户端，不是一种
 #
@@ -22,6 +24,9 @@
 # sim，协议是 Rust 手抄的。后四条闸用的是第二种 —— 12 格确定性矩阵比的
 # 是离线哈希，而 `mixed` / `statebytes` 比的是一条真实 TCP 连接上的
 # 原生 vs wasm。
+#
+# 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
+# 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
@@ -32,6 +37,13 @@
 #
 # 一局**不**跑成"尽可能快"（`-hz 0`）：那样服务端会在客户端连上来之前
 # 就把 900 tick 跑完，于是这张表测的是录像回放而不是联机。
+#
+# ## 为什么 bot 那几局更快（BOT_HZ=480）
+#
+# 它们不跑 golden 那 900 tick，它们**打到有人赢**：实测一局 bot 对战是
+# 6,900–6,950 tick、41 个回合。120 Hz 下那是一分钟一局。480 Hz 下是 14 秒，
+# 而被量过的两个数说明这个频率没有把锁步拖垮：bot 一次搜索最多 12 ms，
+# 客户端落后服务端最多 4 tick（见 `bot      lag` 那一行，它每局都打印）。
 
 set -u
 
@@ -40,8 +52,19 @@ ROOT=$(pwd)
 
 WASM=${WASM:-$ROOT/target/wasm32-unknown-unknown/release/sim_ffi.wasm}
 ROOM_CHECK=${ROOM_CHECK:-$ROOT/target/release/room-check}
+BOT_SEAT=${BOT_SEAT:-$ROOT/target/release/bot-seat}
 HZ=${HZ:-120}
+BOT_HZ=${BOT_HZ:-480}
 GOLDEN=0xe77e7b8f50af16a3
+
+# bot 那两局打到有人赢，所以 tick 上限只是一道保险（实测 6,900–6,950）。
+# 它**不能**正好卡在实测值附近：那样一局跑得稍微久一点就不是"打完了"，
+# 而是"跑满了上限"，于是 `winner=` 那条断言红在一个和 bot 无关的理由上。
+BOT_TICKS=20000
+# 第 19 条反过来：它要的恰恰是"按 tick 上限收场"。1,200 tick @ 120 Hz = 10 秒
+# —— 够接手的那个进程起来被拒（席位 1 在 tick 162 ≈ 1.4 秒时掉线），
+# 又不至于等一局打完。
+OFF_TICKS=1200
 
 # TURNS 是 golden 那一局里的回合边界数。
 #
@@ -73,6 +96,14 @@ if [ ! -x "$ROOM_CHECK" ]; then
 	echo "  build it with: cargo build --release -p roomnet" >&2
 	exit 2
 fi
+if [ ! -x "$BOT_SEAT" ] && [ -x "$BOT_SEAT.exe" ]; then
+	BOT_SEAT=$BOT_SEAT.exe
+fi
+if [ ! -x "$BOT_SEAT" ]; then
+	echo "roomd-gates: $BOT_SEAT is missing" >&2
+	echo "  build it with: cargo build --release -p bot-seat" >&2
+	exit 2
+fi
 
 WORK=$(mktemp -d) || exit 2
 trap 'rm -rf "$WORK"' EXIT
@@ -93,6 +124,10 @@ port() {
 # 一局最多跑多久。900 tick @ 120 Hz = 7.5 秒，所以 60 秒是"卡住了"而
 # 不是"慢"。没有这一下的那天，一次死锁表现为 CI 跑满它自己的超时。
 LIMIT=60
+# bot 那几局长得多（实测 6,900–6,950 tick @ 480 Hz ≈ 15 秒），而且
+# `bot-seat` 自己还有一道 90 秒的"什么都没发生"看门狗 —— 这个数要比
+# 那道大，不然一次死锁的全部症状又回到了"CI 跑满超时"。
+BOT_LIMIT=180
 
 pass=0
 fail=0
@@ -121,8 +156,20 @@ nonzero() { # nonzero <gate> <code> <说明>
 	return 1
 }
 
+# field 从一段输出里取最后一次出现的 `key=value` 的 value。
+#
+# 它存在是因为 bot 那几局**没有一个写死的期望哈希可比** —— 两个 bot 打
+# 出来的局面不是 golden，而且连"同一份二进制跑两遍"都不保证同一局：
+# 一个 bot 在哪个 tick 上注意到新回合取决于调度（实测两次 6943 / 6931）。
+# 于是判据变成"三个进程算出的是**同一个**数"，而那个数要从服务端那一行
+# 里抠出来，不是从一个常量里取。
+field() { # field <file> <key>
+	grep -oE "(^|[[:space:]])$2=[^[:space:]]+" "$1" | tail -1 | cut -d= -f2
+}
+
 echo "roomd-gates: $WASM at ${HZ} Hz"
 echo "roomd-gates: $ROOM_CHECK (native client)"
+echo "roomd-gates: $BOT_SEAT (bot client, ${BOT_HZ} Hz)"
 
 # ── 1/2. imports + sizes ────────────────────────────────────────
 #
@@ -561,6 +608,201 @@ want rust-skip-intent "$WORK/rskip.srv" "diverged=0" \
 	"a missing intent must change the match, not desynchronise it" || rs=0
 [ $rs -eq 1 ] && ok rust-skip-intent "a missing native intent changed the hash, lockstep held"
 
+# ── 17. bot-fill ────────────────────────────────────────────────
+#
+# 两个 `bot-seat` 把一局打完。**这是这张表里第一局没有剧本的对战** ——
+# 输入不来自 `sim_golden_*()`，来自两个进程各自的搜索。
+#
+# 于是判据不能是一个常量，而换来的四条比常量强（见 OVERVIEW §8.5）：
+# 服务端那一行的 `diverged=0`（三个进程算出同一局）、`rejects=0`
+# （bot 盖的 tick 够远）、`winner=` ∈ {0,1}（这一局真的在打，不是跑满
+# 上限）、以及最后那份录像能在另一个进程里放回同一个哈希
+# （**一局 bot 对战仍然是它那份输入日志的函数** —— 原则二的本体）。
+
+bot_endgame() { # bot_endgame <gate> <srv-file> <client-file>...
+	local gate=$1 srvf=$2
+	shift 2
+	local good=1 h t w f turns nodes
+	h=$(field "$srvf" hash)
+	t=$(field "$srvf" tick)
+	w=$(field "$srvf" winner)
+	want "$gate" "$srvf" "diverged=0 rejects=0" \
+		"the room saw a divergence or a rejection" || good=0
+	case $w in
+	0 | 1) ;;
+	*)
+		no "$gate" "the match ended on winner=$w — nobody won, it just ran out of ticks"
+		good=0
+		;;
+	esac
+	for f in "$@"; do
+		# 客户端那一行和服务端那一行**逐字符**对上 tick + hash。
+		# 只比哈希的话，一个提前几百 tick 停下的客户端照样能撞上同一个数
+		# 吗 —— 不能，但那条推理要我自己来保证，而这里不需要它。
+		want "$gate" "$f" "tick=$t hash=$h" \
+			"a bot client did not end where the server did (tick=$t hash=$h)" || good=0
+		turns=$(field "$f" turns)
+		nodes=$(field "$f" nodes)
+		if [ "${turns:-0}" -lt 2 ] || [ "${nodes:-0}" -le 0 ]; then
+			no "$gate" "a bot client reported turns=$turns nodes=$nodes — it was not playing"
+			good=0
+		fi
+	done
+	[ $good -eq 1 ]
+}
+
+P=$(port)
+BOT_REPLAY=$WORK/bot.wrpl
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-record "$BOT_REPLAY" >"$WORK/bot.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 >"$WORK/bot.c0" 2>&1 &
+c0=$!
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 >"$WORK/bot.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+bf=1
+zero bot-fill "$srvcode" "roomd" || bf=0
+zero bot-fill "$c0code" "seat 0 (bot)" || bf=0
+zero bot-fill "$c1code" "seat 1 (bot)" || bf=0
+bot_endgame bot-fill "$WORK/bot.srv" "$WORK/bot.c0" "$WORK/bot.c1" || bf=0
+# 另一个进程、另一个 wazero 实例 —— 和闸 5 同一段理由。期望值是**服务端
+# 自己报的那个哈希**，不是一个写死的常量：这一局没有常量。
+BOT_HASH=$(field "$WORK/bot.srv" hash)
+if [ -f "$BOT_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$BOT_REPLAY" \
+		-expect "$BOT_HASH" >"$WORK/bot.replay" 2>&1
+	code=$?
+	zero bot-fill "$code" "roomcli -replay" || bf=0
+	want bot-fill "$WORK/bot.replay" "hash  $BOT_HASH  OK" \
+		"the recording of a bot match did not replay to the same hash" || bf=0
+else
+	no bot-fill "roomd never wrote $BOT_REPLAY"
+	bf=0
+fi
+[ $bf -eq 1 ] && ok bot-fill "$(field "$WORK/bot.srv" tick) ticks, winner=$(field "$WORK/bot.srv" winner), replayed to $BOT_HASH"
+
+# ── 18. takeover ────────────────────────────────────────────────
+#
+# 席位 1 在 tick REJOIN_AT 掉线**而且不回来**，一个 bot 进程接上去，
+# 这一局打完。这是掉线托管的能力闸 —— 编排（谁决定交出席位、谁把 bot
+# 拉起来）是 M5 的活，这里由这张表的两行 shell 扮演。
+#
+# `-leave-at` 而不是 shell 里 kill 一个进程：后者按墙上时间掐，而那种闸
+# 会飘。掉线发生在一个**确定的 tick** 上。
+#
+# 最后那条重放仍然是这道闸最强的部分：**一局中途换过手的对战，仍然是
+# 它那份输入日志的函数。**接手的进程没有给日志里添任何新东西 ——
+# 它只是从某个 tick 起开始往里写 Intent。
+
+P=$(port)
+TK_REPLAY=$WORK/tk.wrpl
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-allow-takeover -record "$TK_REPLAY" >"$WORK/tk.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 >"$WORK/tk.c0" 2>&1 &
+c0=$!
+# 席位 1 的前半段：一个普通的 wasm 客户端，打到 tick REJOIN_AT 就走。
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-leave-at "$REJOIN_AT" >"$WORK/tk.c1a" 2>&1
+c1acode=$?
+# 后半段：一个 bot 接手这个席位。`--resume` = "我是中途进来的，等快照"。
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --resume \
+	>"$WORK/tk.c1b" 2>&1
+c1bcode=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+tk=1
+zero takeover "$srvcode" "roomd" || tk=0
+zero takeover "$c0code" "seat 0 (bot)" || tk=0
+zero takeover "$c1acode" "seat 1 (roomcli, the one that leaves)" || tk=0
+zero takeover "$c1bcode" "seat 1 (bot, the one that takes over)" || tk=0
+want takeover "$WORK/tk.c1a" "leave tick=$REJOIN_AT  OK" \
+	"seat 1 did not leave at tick $REJOIN_AT" || tk=0
+# `(it had 0)` 是"这个进程真的一帧都没有"：一个撒谎说自己有历史的客户端
+# 会走另一条路，而那条路这一刀没有验过。
+want takeover "$WORK/tk.srv" "seat 1 resumed at tick" \
+	"the server never resumed seat 1" || tk=0
+want takeover "$WORK/tk.srv" "(it had 0)" \
+	"the taking-over client claimed to already have frames" || tk=0
+want takeover "$WORK/tk.c1b" "resumed  tick=" \
+	"the bot never loaded a snapshot (it would have diverged at the next boundary)" || tk=0
+# 这一条是"少掉的那次检查必须被说出来"（§3.5）：从 0 开始的那份日志
+# 这个进程没有，于是 `verify_replay` 不适用 —— 而把"不适用"打印成
+# "通过"的收场报告，和一个没有那条检查的收场报告是一回事。
+want takeover "$WORK/tk.c1b" "the from-zero replay check does not apply" \
+	"the resumed client did not say which check no longer applies" || tk=0
+bot_endgame takeover "$WORK/tk.srv" "$WORK/tk.c0" "$WORK/tk.c1b" || tk=0
+TK_HASH=$(field "$WORK/tk.srv" hash)
+if [ -f "$TK_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$TK_REPLAY" \
+		-expect "$TK_HASH" >"$WORK/tk.replay" 2>&1
+	code=$?
+	zero takeover "$code" "roomcli -replay" || tk=0
+	want takeover "$WORK/tk.replay" "hash  $TK_HASH  OK" \
+		"a match with a mid-game takeover did not replay to the same hash" || tk=0
+else
+	no takeover "roomd never wrote $TK_REPLAY"
+	tk=0
+fi
+[ $tk -eq 1 ] && ok takeover "seat 1 left at $REJOIN_AT, a bot finished it, replayed to $TK_HASH"
+
+# ── 19. takeover-off（必须红）──────────────────────────────────
+#
+# 同一个场景，**不带** `-allow-takeover`。形状和闸 7/8 一样是"坏客户端
+# 死了，**而服务端活着**"。
+#
+# 它为什么必须在这里：`-allow-takeover` 默认关，而一条永远不被执行的
+# 拒绝分支和一条写对了的拒绝分支在正常运行里一模一样。没有这道闸的
+# 那天，把 `core/host.go` 里那个 `if !h.spec.AllowTakeover` 删掉
+# （= 任何人随时可以认领任何一个空席位）不会让任何东西变红。
+#
+# 这一局按 tick 上限收场，不等人赢：`AllGoneGrace` 关掉的那种收场会把
+# `out.Timeout` 置上，于是 `roomd` 退 1 —— 那条红就红错了原因。
+
+P=$(port)
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -ticks "$OFF_TICKS" \
+	>"$WORK/off.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 >"$WORK/off.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-leave-at "$REJOIN_AT" >"$WORK/off.c1a" 2>&1
+c1acode=$?
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --resume \
+	>"$WORK/off.c1b" 2>&1
+c1bcode=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+off=1
+nonzero takeover-off "$c1bcode" "the bot that tried to take over" || off=0
+if [ "$c1bcode" -ne 2 ]; then
+	no takeover-off "the taking-over bot exited $c1bcode, want 2 (a handshake refusal)"
+	off=0
+fi
+want takeover-off "$WORK/off.c1b" "Reject NotReady" \
+	"the server did not answer with Reject(NotReady)" || off=0
+# 服务端活着，而且它**自己**也记下了这次拒绝。
+zero takeover-off "$srvcode" "roomd (it must survive a refused takeover)" || off=0
+zero takeover-off "$c1acode" "seat 1 (roomcli, the one that leaves)" || off=0
+zero takeover-off "$c0code" "seat 0 (an untouched seat must stay green)" || off=0
+want takeover-off "$WORK/off.srv" "diverged=0 rejects=1" \
+	"the room did not record exactly one rejection" || off=0
+[ $off -eq 1 ] && ok takeover-off "without -allow-takeover: Reject(NotReady), exit 2, the room ran on"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -568,4 +810,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (8 green + 8 that had to be red)"
+echo "roomd-gates: $pass gates passed (10 green + 9 that had to be red)"

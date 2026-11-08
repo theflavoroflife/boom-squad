@@ -83,6 +83,10 @@ fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetErro
         // 一个画面）。这里不提供：一个有头的"故意出错"开关没有闸。
         cmp_at: 0,
         drop_frame: 0,
+        // 窗口这一侧**还不接管重连**。`roomnet` 现在有那条路了
+        // （`bot-seat` 在用），但有头那边接上它要的是一套 UI 决策
+        // （什么时候重连、重连期间画什么），而不是这一行 `true`。
+        resume: false,
     })?;
 
     println!(
@@ -284,6 +288,15 @@ fn absorb(lang: Lang, n: &Notice, turns_ok: &mut usize, trouble: &mut Option<Str
         // 为了 `match` 穷尽 —— 以后加了开关这里会编译失败而不是静默忽略。
         Notice::Dropped { nth, tick } => println!("-- dropped frame {nth} (tick {tick})"),
         Notice::Cmp { tick, bytes } => println!("-- cmp tick={tick} {bytes} bytes identical"),
+        // 窗口没开 `resume`（见上面那段注释），所以这一条到不了。
+        Notice::Resumed { tick, .. } => {
+            let msg = format!(
+                "-- FAIL  a snapshot arrived at tick {tick}, but this window \
+                               never asked to resume"
+            );
+            println!("{msg}");
+            trouble.get_or_insert(msg);
+        }
         Notice::Rejected(r) => {
             // 一个行为正确的客户端**从来不会**收到 Reject。所以这不是
             // 一条日志，是一次失败。

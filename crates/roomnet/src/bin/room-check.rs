@@ -232,9 +232,12 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         seat: a.seat,
         cmp_at: a.cmp_at,
         drop_frame: a.drop_frame,
+        // `room-check` 跑的是 golden 那个剧本，而剧本的第一条输入在 tick 1
+        // 上 —— 一个从半路接进来的客户端发不出它。托管那条路在 `bot-seat`。
+        resume: false,
     })?;
     note(&format!(
-        "welcome  seat={} tick={} hash={:#016x}",
+        "welcome  seat={} tick={} hash={:#018x}",
         cl.seat(),
         cl.tick(),
         cl.hash()
@@ -289,7 +292,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
     // ── 收场 ────────────────────────────────────────────────────
     let hash = cl.hash();
     println!(
-        "check    seat={} tick={} hash={:#016x} winner={} turns={} rejects={}",
+        "check    seat={} tick={} hash={:#018x} winner={} turns={} rejects={}",
         cl.seat(),
         cl.tick(),
         hash,
@@ -308,9 +311,9 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
     }
     if !a.expect.is_empty() {
         if hash == want {
-            println!("check    hash  {hash:#016x}  OK");
+            println!("check    hash  {hash:#018x}  OK");
         } else {
-            fails.push(format!("the final hash is {hash:#016x}, want {want:#016x}"));
+            fails.push(format!("the final hash is {hash:#018x}, want {want:#018x}"));
         }
     }
     // `L` 键在窗口里做的那件事，这里顺手也做一遍：这一局必须是它那份
@@ -320,7 +323,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             println!("check    replay  {ticks} ticks from the authoritative log  OK");
         } else {
             fails.push(format!(
-                "replaying the authoritative log gives {again:#016x}, the live match gave {live:#016x}"
+                "replaying the authoritative log gives {again:#018x}, the live match gave {live:#018x}"
             ));
         }
     }
@@ -349,7 +352,7 @@ fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {
         }
         Notice::Turn { tick, hash } => {
             if a.verbose {
-                note(&format!("turn     tick={tick:<5} hash={hash:#016x}"));
+                note(&format!("turn     tick={tick:<5} hash={hash:#018x}"));
             }
         }
         Notice::TurnOk { .. } => {}
@@ -358,6 +361,15 @@ fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {
         }
         Notice::Cmp { tick, bytes } => {
             println!("check    cmp   tick={tick}  {bytes} bytes identical  OK");
+        }
+        // 这个程序不开 `--resume`（见 `Config` 那里的注释），所以这一条
+        // 到不了。它在这里是因为**安静忽略一条到不了的通知**和忽略一条
+        // 到得了的长得一模一样。
+        Notice::Resumed { tick, .. } => {
+            fails.push(format!(
+                "the server handed this client a snapshot at tick {tick}, \
+                 but it never asked to resume"
+            ));
         }
         Notice::Rejected(r) => {
             // 计数住在 `Client` 里（`finish_checks` 会为每一条推一条失败）

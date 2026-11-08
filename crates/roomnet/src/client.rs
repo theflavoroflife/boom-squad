@@ -10,6 +10,17 @@
 //!
 //! 重力、碰撞、爆炸、"这个席位现在能不能操作"全在 `sim` 里。
 //!
+//! ## 第五件事：半路接进来（[`Config::resume`]）
+//!
+//! 一个打到一半的房间不会把前面每一帧权威输入再发一遍，所以中途加入
+//! 只有一条路：服务端的一份 `Snapshot` + 它之后的全部权威帧
+//! （`worms.LockstepRoom.Resume`）。掉线托管要的就是它。
+//!
+//! 装快照**要付一笔账，而这笔账必须说出口**：手里的日志不再是从 tick 0
+//! 开始的那一份，于是 [`Client::verify_replay`] 不再适用。它返回 `None`,
+//! 而 `None` 的意思是"不适用"，不是"通过" —— [`Client::resumed_at`] 和
+//! [`Client::finish_checks`] 合起来保证收场报告说的是前者。
+//!
 //! ## 为什么比对要两边各存一份
 //!
 //! 客户端被允许跑在服务端**前面** `Delay-1` 个 tick —— `Confirm{upto}`
@@ -61,6 +72,18 @@ pub struct Config {
     pub cmp_at: u32,
     /// 丢掉收到的第 N 个权威帧。`0` = 不丢。**证伪开关**，闸表里必须红。
     pub drop_frame: u32,
+    /// "我是中途接进来的，等一份快照。"
+    ///
+    /// 一个打到一半的房间不可能把前面每一帧权威输入再发一遍（它们早就不在
+    /// `pending` 里了），所以半路接进来的客户端靠的是
+    /// `worms.LockstepRoom.Resume` 发来的那一份 `Snapshot` + 它之后的全部
+    /// 权威帧。服务端那一侧还要 `roomd -allow-takeover`，否则换来的是一次
+    /// `Reject(NotReady)`——而那是闸表里 `takeover-off` 那条必须红的内容。
+    ///
+    /// 代价要说在明处：装了快照之后 [`Client::verify_replay`] **不再适用**
+    /// （手里的日志不是从 tick 0 开始的那一份），而 [`Client::finish_checks`]
+    /// 会把这件事说出来，不是默默少一条检查。
+    pub resume: bool,
 }
 
 impl Config {
@@ -72,6 +95,7 @@ impl Config {
             seat: 0,
             cmp_at: 0,
             drop_frame: 0,
+            resume: false,
         }
     }
 }
@@ -89,6 +113,8 @@ pub enum Notice {
     Dropped { nth: u32, tick: u32 },
     /// `cmp_at` 那个 tick 上的 `State` 和服务端的快照逐字节相同。
     Cmp { tick: u32, bytes: usize },
+    /// 装上了服务端的快照，本地从这个 tick 接着跑（`Config::resume`）。
+    Resumed { tick: u32, bytes: usize },
     /// 服务端拒了一条消息。
     Rejected(RejectReason),
     /// 这一局结束了。`winner == -1` 是平局。
@@ -146,8 +172,8 @@ pub struct Client {
     ///
     /// 用集合而不是计数器：一次重连会把本地 tick 拨回到一个已经跑过的
     /// tick，于是同一个边界被判第二次，而计数器会数出 6 个边界而服务端
-    /// 只报了 5 个。这一刀的 Rust 客户端不重连，但这个结论不该在
-    /// 第二份实现里重新学一遍。
+    /// 只报了 5 个。写下这条的时候 Rust 客户端还不会重连；现在它会了
+    /// （[`Config::resume`]），而这个集合一个字都不用改。
     compared: BTreeSet<u32>,
 
     cmp_at: u32,
@@ -160,8 +186,18 @@ pub struct Client {
     my_snapshot: Option<Vec<u8>>,
     cmp_done: bool,
 
+    /// 这是一个半路接进来的客户端（`Config::resume`）。
+    resume: bool,
+    /// 快照装上了吗，装在哪个 tick 上。`None` = 还没来。
+    resumed_at: Option<u32>,
+
     drop_frame: u32,
     frames_seen: u32,
+
+    /// 自己的事件流里出现过 `GameOver` 的那个 tick。`None` = 还没结束。
+    ///
+    /// 它是一条**刹车**，不是一个计数器：见 [`Client::step`] 里那一段。
+    over_at: Option<u32>,
 
     rejects: Vec<RejectReason>,
     done: bool,
@@ -177,6 +213,16 @@ impl Client {
     /// 输入在 tick 1 上。`Ready` 之前发 Intent 是合法的
     /// （`core/host.go:429`：`RejectNotReady` 只对开局**之后**的 `Ready` 开枪）。
     pub fn connect(cfg: &Config) -> NetResult<Client> {
+        // 一个被塞了快照的客户端再去和那份快照逐字节比，是一条永远绿的闸
+        // ——它比的是服务端刚刚发给它的那堆字节和它自己的拷贝。两个开关
+        // 必须互斥，而且要在这里响亮地拒，不是在闸表里安静地绿。
+        if cfg.resume && cfg.cmp_at != 0 {
+            return Err(NetError::Protocol(
+                "resume and cmp_at are mutually exclusive: a client that was handed a \
+                 snapshot cannot also prove its State matches that same snapshot"
+                    .into(),
+            ));
+        }
         let (version, behavior) = golden::signature();
         let mut link = Link::connect(&cfg.addr, DIAL_TIMEOUT, DIAL_ATTEMPTS)?;
 
@@ -187,7 +233,11 @@ impl Client {
                 behavior_hash: behavior,
                 room: cfg.room,
                 seat: cfg.seat,
-                // 这一刀不重连：重连的编排已经由 `roomcli` 那道闸覆盖。
+                // **即使 `resume` 也发 0**：一个新进程真的一帧都没有，
+                // 而 `Resume` 压根不看这个数（`worms/room.go:535` 无条件发
+                // 当前快照）。它在服务端那一侧的唯一作用是让
+                // `core/host.go` 的 `hello` 认出"这不是重连，是一个空手
+                // 进来的客户端"——而那正是 `-allow-takeover` 管的那条策略。
                 have_tick: 0,
             }
             .encode(),
@@ -246,7 +296,17 @@ impl Client {
                 "the Welcome's SimSpec places zero worms — this match would have no players".into(),
             ));
         }
-        if state.tick != w.start_tick {
+        // 一个**从开局就在**的客户端必须和服务端对上开局的那个 tick：
+        // 对不上意味着两边摆的不是同一局。
+        //
+        // 半路接进来的那个对不上是**正常的** —— `Welcome.start_tick` 是
+        // 服务端此刻的 tick，而这边刚 `open` 出来的 `State` 在 0 上。
+        // 这一刻两份字节确实不同，而让它们一致的是接下来那份快照
+        // （`load_snapshot`），不是这条检查。于是这里跳过它，并由
+        // `step` 那条"没装上快照就不许 step"的闸接手：一个声称要重连、
+        // 却从 0 开始空跑的客户端，会在第一个回合边界上分叉，而诊断指向
+        // 物理（§5.6 要避免的那种沉默）。
+        if !cfg.resume && state.tick != w.start_tick {
             return Err(NetError::Protocol(format!(
                 "the Welcome says tick {} but a fresh State is at {}",
                 w.start_tick, state.tick
@@ -275,8 +335,11 @@ impl Client {
             srv_snapshot: None,
             my_snapshot: None,
             cmp_done: false,
+            resume: cfg.resume,
+            resumed_at: None,
             drop_frame: cfg.drop_frame,
             frames_seen: 0,
+            over_at: None,
             rejects: Vec::new(),
             done: false,
             bye_winner: 0,
@@ -284,7 +347,22 @@ impl Client {
     }
 
     /// 告诉服务端"我装完了"。在这之后服务端才会开始 step。
+    ///
+    /// **接手一个打到一半的房间时不许调它。**`core/host.go:431`：开局
+    /// **之后**的 `Ready` 换来一条 `Reject(NotReady)`，而那条 Reject 会被
+    /// [`Client::finish_checks`] 记成一次失败 —— 于是一个本该绿的托管
+    /// 场景红在一句和托管毫无关系的话上（实测过一次）。
+    ///
+    /// 这里当场拒，而不是在 `resume` 时安静地不发：安静的那种写法下，
+    /// 「`ready()` 在重连路径上是空操作」是一条只写在注释里的知识。
     pub fn ready(&mut self) -> NetResult<()> {
+        if self.resume {
+            return Err(NetError::Protocol(
+                "a resuming client must not send Ready: the match has already started \
+                 and the server answers that with Reject(NotReady)"
+                    .into(),
+            ));
+        }
         self.link.send(MsgType::Ready, &[])
     }
 
@@ -352,9 +430,16 @@ impl Client {
 
             MsgType::Snapshot => {
                 let (tick, bytes) = decode_snapshot(&f.payload)?;
-                // 只留 `cmp_at` 那一个 tick 的。别的 tick 上这 531 KB
-                // 没有任何人会去读。
-                if self.cmp_at != 0 && tick == self.cmp_at && !self.cmp_done {
+                if self.resume {
+                    // 半路接进来的那条路。**第一份快照就是开局**——
+                    // 后面要是再来一份（服务端配了 `-snapshot-at`），装它
+                    // 等于把本地 `State` 拨回去一次，而那是一次静默的回滚。
+                    if self.resumed_at.is_none() {
+                        self.load_snapshot(tick, bytes, out)?;
+                    }
+                } else if self.cmp_at != 0 && tick == self.cmp_at && !self.cmp_done {
+                    // 只留 `cmp_at` 那一个 tick 的。别的 tick 上这 531 KB
+                    // 没有任何人会去读。
                     self.srv_snapshot = Some(bytes.to_vec());
                     self.compare_state(tick, out);
                 }
@@ -427,11 +512,37 @@ impl Client {
     ///
     /// `max` 的存在是为了窗口：一次 poll 里不许 step 到把一帧画面卡掉。
     /// 无头那边传一个大数，行为就和 `roomcli` 的 `advance` 一样。
+    ///
+    /// ## 它在 `GameOver` 上刹车
+    ///
+    /// 许可（`upto`）可以指到这一局结束之后：`windowUpto` 只在
+    /// `RoomConfig.Ticks > 0` 时夹到终点，而一局**在 tick 上限之前**就被
+    /// `GameOver` 结束掉的时候，服务端早就许诺到了更远的地方。
+    /// `worms/room.go` 的 `windowUpto` 注释写的正是这件事：
+    ///
+    /// > 客户端靠**它自己的**事件流认 `GameOver` 并停下。
+    ///
+    /// 在这一刀之前没有一局会走到这里 —— golden 跑满 900 tick 收场，
+    /// 从来不 `GameOver`。bot 对战是第一种真的打到结束的对战，而那一局
+    /// 的症状是：客户端比服务端多跑 5 个 tick，于是它的终局哈希和服务端
+    /// 的不一样 —— 而那 5 个 tick 里服务端**一帧权威输入都不会再发**，
+    /// 所以客户端算的是一个没有任何人认可的局面。实测（2026-11-08）：
+    /// 服务端 tick 6943，客户端 6948。
     pub fn step(&mut self, max: u32) -> NetResult<Vec<Notice>> {
         let mut out = Vec::new();
         let mut n = 0;
         self.last_events.clear();
-        while i64::from(self.tick) <= self.upto && n < max {
+        while i64::from(self.tick) <= self.upto && n < max && self.over_at.is_none() {
+            // 要重连、快照还没来 —— 这几个 tick 一步都不许走。
+            //
+            // 消息顺序本来就保证了这件事（`Resume` 先发 `Snapshot` 再发
+            // `Confirm`，而 TCP 不乱序，而 `poll` 按顺序处理）。这一行
+            // 是**机制**：靠顺序的那天，谁在 `Resume` 里调换两行的后果
+            // 是客户端从 tick 0 空跑到许可的尽头，然后在第一个回合边界上
+            // 分叉 —— 一条指向物理的诊断。
+            if self.resume && self.resumed_at.is_none() {
+                break;
+            }
             let t = self.tick;
             let frames = self.log.remove(&t).unwrap_or_default();
             self.events.clear();
@@ -464,6 +575,20 @@ impl Client {
                 self.turn_boundary(self.tick, &mut out)?;
             }
             self.check_snapshot(self.tick, &mut out);
+            if self
+                .events
+                .as_slice()
+                .iter()
+                .any(|e| EventKind::from_u8(e.kind) == Some(EventKind::GameOver))
+            {
+                // 刹车在回合边界**之后**：`GameOver` 和 `TurnEnded` 可以
+                // 落在同一个 tick 上，而少自报一个边界的后果是
+                // `finish_checks` 里那条"服务端报了 N 个，只比了 N-1 个"
+                // —— 一次红在诊断上指向"客户端没跑到那里"，而原因是这一行
+                // 的顺序。
+                self.over_at = Some(self.tick);
+                break;
+            }
         }
         Ok(out)
     }
@@ -509,7 +634,7 @@ impl Client {
             return;
         }
         out.push(Notice::Fail(format!(
-            "tick {tick}: my hash {:#016x} != the server's {:#016x}",
+            "tick {tick}: my hash {:#018x} != the server's {:#018x}",
             mine.hash, theirs.hash
         )));
         if mine.segs.len() != theirs.segs.len() {
@@ -528,7 +653,7 @@ impl Client {
             .filter(|(_, (a, b))| a != b)
             .map(|(i, (a, b))| {
                 let name = hash::SEGMENT_NAMES.get(i).copied().unwrap_or("?");
-                format!("{name} {a:#016x} vs {b:#016x}")
+                format!("{name} {a:#018x} vs {b:#018x}")
             })
             .collect();
         if bad.is_empty() {
@@ -542,6 +667,47 @@ impl Client {
             "tick {tick} diverged segments: {}",
             bad.join("  ")
         )));
+    }
+
+    /// 装上服务端发来的快照，从那个 tick 接着跑。
+    ///
+    /// 这是 `Config::resume` 那条路的全部内容，而它只在这一个地方发生 ——
+    /// 于是"本地 `State` 被整块换掉"是一件可以被 grep 到的事。
+    ///
+    /// 三件事连带发生，每一件都不是可选的：
+    ///
+    /// - `tick` 跟着走。不跟的那天，下一次 `step` 会从 0 开始重跑一个
+    ///   已经在快照里的局面，而症状是立刻分叉。
+    /// - **`start_tick` 跟着走。** 它是 [`Client::verify_replay`] 的开关
+    ///   （`start_tick != 0` → `None`）：手里的日志不再是从 tick 0 开始的
+    ///   那一份，再拿它重放只会得到一个毫无意义的哈希。
+    /// - 日志清空。快照之前的帧已经被烘进这 531 KB 里了，留着它们等于
+    ///   准备把同一条输入喂第二遍。
+    fn load_snapshot(&mut self, tick: u32, bytes: &[u8], out: &mut Vec<Notice>) -> NetResult<()> {
+        let want = core::mem::size_of::<State>();
+        if bytes.len() != want {
+            return Err(NetError::Protocol(format!(
+                "the snapshot is {} bytes, State is {want}",
+                bytes.len()
+            )));
+        }
+        bytemuck::bytes_of_mut(&mut *self.state).copy_from_slice(bytes);
+        // 快照的帧头说它是 tick T 的，而 `State` 自己也记着一个 tick。
+        // 两者不等 = 服务端的快照编码和它的 `State` 对不上，而那是一个
+        // 比"哈希不符"早得多、也具体得多的诊断。
+        if self.state.tick != tick {
+            return Err(NetError::Protocol(format!(
+                "the snapshot is stamped tick {tick} but the State inside it is at {}",
+                self.state.tick
+            )));
+        }
+        self.tick = tick;
+        self.start_tick = tick;
+        self.log.clear();
+        self.history.clear();
+        self.resumed_at = Some(tick);
+        out.push(Notice::Resumed { tick, bytes: want });
+        Ok(())
     }
 
     /// 记下 `cmp_at` 那个 tick 上本地的 `State`，并在服务端那一份已经到了
@@ -565,8 +731,9 @@ impl Client {
     /// 字节，而这道闸要问的恰恰是"原生结构体和 wasm 线性内存的布局完全
     /// 一致吗" —— 包括不属于任何分段的字节。
     ///
-    /// 这一刀**只比，不装**：装一份快照接着跑（重连）的编排已经由
-    /// `roomcli` 那道闸覆盖，而一条没有闸的装载路径和没有它是一回事。
+    /// 这条路**只比，不装**。装是 [`Client::load_snapshot`] 的事，而两者
+    /// 互斥（见 [`Config::resume`]）：一个被塞了快照的客户端再去和那份
+    /// 快照比，比的是服务端刚发给它的字节和它自己的拷贝。
     fn compare_state(&mut self, tick: u32, out: &mut Vec<Notice>) {
         if self.srv_snapshot.is_none() || self.my_snapshot.is_none() {
             return;
@@ -611,7 +778,9 @@ impl Client {
     /// 一条不多一条不少。
     ///
     /// 返回 `(实时的哈希, 重放的哈希, 跑了多少 tick)`。
-    /// `None` = 这一局不是从 tick 0 开始的（重连之后日志不完整）。
+    /// `None` = 这一局不是从 tick 0 开始的（半路接进来，日志不完整）。
+    /// **那不是"这条检查通过了"**，是"这条检查不适用" —— 调用方要把两者
+    /// 分开说出来，[`Client::resumed_at`] 就是为了这一句话存在的。
     pub fn verify_replay(&self) -> Option<(u64, u64, u32)> {
         if self.start_tick != 0 {
             return None;
@@ -666,6 +835,16 @@ impl Client {
                 self.cmp_at, self.cmp_at
             ));
         }
+        // 同一条推理的第二次应用：一个要求重连却从来没收到快照的客户端
+        // 不是"没事发生"，它是一个从 tick 0 开始空跑的客户端 —— 而那种
+        // 客户端会在第一个回合边界上分叉，诊断却指向物理。
+        if self.resume && self.resumed_at.is_none() {
+            fails.push(
+                "this client asked to resume but the server never sent a Snapshot \
+                 (run roomd -allow-takeover)"
+                    .into(),
+            );
+        }
         // 一个行为正确的客户端**从来不会**收到 Reject。收到过就是红的 ——
         // 哪怕它是某个证伪开关故意换来的（那正是那条闸的内容）。
         for r in &self.rejects {
@@ -718,6 +897,15 @@ impl Client {
 
     pub fn turns_compared(&self) -> usize {
         self.compared.len()
+    }
+
+    /// 这个客户端是从哪个 tick 接进来的。`None` = 它从开局就在。
+    ///
+    /// 存在的理由是一句话必须说得出口：**从 0 开始的那条重放检查不适用**
+    /// （[`Client::verify_replay`] 返回 `None`）。一个把"不适用"打印成
+    /// "通过"的收场报告，和一个没有那条检查的收场报告是一回事。
+    pub fn resumed_at(&self) -> Option<u32> {
+        self.resumed_at
     }
 
     pub fn rejects(&self) -> usize {

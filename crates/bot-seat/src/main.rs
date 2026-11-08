@@ -1,0 +1,519 @@
+//! `bot-seat` —— 一个坐在席位上的 bot，**一个真正的客户端进程**。
+//!
+//! ```text
+//! bot      welcome  seat=0 tick=0 turn_ticks=300 lead=60 grid=81 budget=81
+//! bot      seat=0 tick=1746 hash=0x3c1f… winner=0 turns=11 rejects=0 nodes=891 decisions=11 truncated=0
+//! bot      copy     531248 bytes x 11  max 38 us
+//! bot      lag      max 11 ticks
+//! bot      replay   1746 ticks from the authoritative log  OK
+//! bot      seat 0  11 turns  OK
+//! ```
+//!
+//! ## 它把 ARCHITECTURE §8.5 原则一从注释变成结构
+//!
+//! > bot 是一个客户端，它的输出只有 Intent
+//!
+//! 在上一刀（`crates/bot`）里这句话由**纪律**保证：`bot-match` 和
+//! `decide` 跑在同一个进程里，手里拿着同一个 `&mut State`，没有任何东西
+//! 阻止下一个人顺手改一下 `turn.aim`。
+//!
+//! 这里它由**类型**保证。局面从一条 TCP 连接上来，而 `roomnet::Client`
+//! 只给得出 [`Client::state`] `-> &State` —— `state_mut()` 这个方法
+//! 不存在。bot 想影响这一局，唯一的出口是 [`Client::send_intent`]。
+//! 「要机制，不要纪律」在这一刀里就是这一行少掉的 `mut`。
+//!
+//! ## 搜索跑在一份拷贝上
+//!
+//! [`bot::decide`] 要一个 `&mut State`（它要 `rollout` / `rollback`）。
+//! 所以这里每个回合把 `c.state()` 拷进自己的 531 KB 场地再搜。
+//! **一个回合一次**，不是一个 tick 一次、更不是一个候选一次 ——
+//! 那个代价被量出来打在 `copy` 那一行上，而不是写在注释里。
+//!
+//! ## 为什么它的输出不走 `loc`
+//!
+//! 和 `room-check` 同一条：列名和判定词（`bot` / `hash` / `OK` / `FAIL`）
+//! 是**闸的接口**，`roomd-gates.sh` 在 grep 它们。翻译它们等于让闸的判定
+//! 依赖 locale。这个程序的全部输出都是那种东西，所以它整个不接 `loc`。
+//!
+//! ## 退出码
+//!
+//! ```text
+//! 0  这一局打完了，而且这个客户端自己查的每一条都成立
+//! 1  自己查出的某条断言不成立（哈希分叉 / 收到过 Reject / 一个回合都没比过）
+//! 2  这个程序没跑起来，或者握手级拒绝（它答不了那个问题）
+//! ```
+//!
+//! 和 `room-check` / `roomcli` 同一套，于是闸表里三种客户端的断言是同一条。
+
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use bytemuck::zeroed_box;
+
+use bot::{decide, Arena, BotConfig, Budget, Order};
+use roomnet::client::{Client, Config, Notice};
+use roomnet::wire::NetError;
+use sim::undo::UndoLog;
+use sim::{EventSink, InputFrame, Scratch, State};
+
+/// 一条意图提前多少 tick 发出去。
+///
+/// 服务端的调度窗口要求 `tick > confirmedUpto`，而**不够早的后果不是一个
+/// 错的哈希，是一次响亮的 `Reject(BadStamp)`**。和
+/// `crates/roomnet/src/bin/room-check.rs:65`、`hosts/roomcli/main.go:56`
+/// 同一个数、同一段推理 —— 这里不重新推一遍。
+///
+/// 由此而来的一句诚实话：bot 搜的是 tick `T` 的局面，开火发生在
+/// `T + LEAD_TICKS`。`Aiming` 相位里虫子静止、风这一回合不变，所以那次
+/// 搜索仍然成立。而**判据从来不是"bot 预测的分数兑现了"** —— 判据是
+/// 服务端那一行里的 `diverged=0 rejects=0`，加上那份录像能放回来。
+const LEAD_TICKS: u32 = 60;
+
+/// 一次 `poll` 之后最多 step 多少 tick。
+///
+/// 无头，没有画面要画，所以这里就是"step 到许可的尽头"。
+/// 一轮最多走一个确认窗口（~11 tick），而回合是 300 tick —— 于是
+/// "在回合边界上晚了几 tick 才想起来决策"最多吃掉 11 个 tick 的提前量，
+/// 而上面那个 `LEAD_TICKS` 还剩 230 多个 tick 的余量。
+const STEP_BUDGET: u32 = u32::MAX;
+
+/// 整局的墙上时间上限。
+///
+/// 闸表外面已经套了 `timeout`，但这个程序自己也该说得出话来：一次死锁
+/// 表现成"CI 跑满它自己的超时"的那天，日志里什么都没有。
+const MATCH_PATIENCE: Duration = Duration::from_secs(90);
+
+/// 搜索网格。和 `bot-match` 那张**同一个**（3 件武器 × 9 个角度 × 3 档
+/// 力度 = 81），于是 `bot-match` 打出来的平衡性数字能解释这里的 bot
+/// 为什么这么打。两边各取一套网格的话，两边的数字就只是碰巧都挺好看。
+const ANGLE_STEP: u16 = 64;
+const POWER_LEVELS: u16 = 3;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut a = Args::default();
+    if let Err(e) = a.parse(&args) {
+        eprintln!("bot-seat: {e}");
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+
+    match run(&a) {
+        Ok(code) => code,
+        // 握手级拒绝。这是 §5.6 要的那一次响亮失败 —— 退出码 2，因为这个
+        // 客户端没有"答不上来"之外的结论可给。
+        //
+        // `takeover-off` 那道**必须红**的闸断言的正是这一条：没有
+        // `roomd -allow-takeover` 时，一个中途接进来的 bot 必须死在这里
+        // （`Reject NotReady`），而服务端活着。
+        Err(NetError::Refused(r)) => {
+            println!("bot      Reject {r}  (handshake refused)");
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("bot-seat: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+const USAGE: &str = "\
+usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
+                [--nodes N] [--resume] [-v]
+
+  --nodes N   how many candidates to evaluate per turn (default: the whole
+              grid). Wall-clock budgets are deliberately not exposed here:
+              a gate that spends N milliseconds thinking searches a
+              different number of moves on every machine.
+  --resume    join a match that is already running and wait for a snapshot.
+              The server must have been started with -allow-takeover.";
+
+struct Args {
+    addr: String,
+    room: u64,
+    seat: u8,
+    nodes: u32,
+    resume: bool,
+    verbose: bool,
+}
+
+impl Default for Args {
+    fn default() -> Args {
+        Args {
+            addr: "127.0.0.1:7801".into(),
+            room: 1,
+            seat: 0,
+            // 0 = 整张网格。默认值不能是一个数：`BotConfig` 那段注释讲了
+            // 为什么 —— 一个被截断的搜索只搜到半边的角度，而那是一种
+            // **看不出来**的弱，它不报错，只是打得偏。
+            nodes: 0,
+            resume: false,
+            verbose: false,
+        }
+    }
+}
+
+impl Args {
+    /// `-x` 和 `--x` 都收：闸表是 shell，而 shell 里两种写法都会出现。
+    fn parse(&mut self, args: &[String]) -> Result<(), String> {
+        let mut i = 0;
+        while i < args.len() {
+            let name = args[i].trim_start_matches('-').to_string();
+            // 要带值的那几个先把值取出来，于是下面那张表只做赋值 ——
+            // "忘了 `i += 1`" 这类错在一张表里出现过一次就会出现七次。
+            let takes_value = matches!(name.as_str(), "addr" | "room" | "seat" | "nodes");
+            let mut value = String::new();
+            if takes_value {
+                i += 1;
+                value = args
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| format!("--{name} needs a value"))?;
+            }
+            match name.as_str() {
+                "addr" => self.addr = value,
+                "room" => self.room = num(&value, &name)?,
+                "seat" => self.seat = num(&value, &name)?,
+                "nodes" => self.nodes = num(&value, &name)?,
+                "resume" => self.resume = true,
+                "v" | "verbose" => self.verbose = true,
+                "h" | "help" => {
+                    println!("{USAGE}");
+                    std::process::exit(0);
+                }
+                _ => return Err(format!("unknown argument {}", args[i])),
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+fn num<T: std::str::FromStr>(s: &str, what: &str) -> Result<T, String> {
+    s.parse()
+        .map_err(|_| format!("--{what} wants a number, got {s:?}"))
+}
+
+/// 这一局自己量到的几个数。
+///
+/// 它们不是判据（判据在服务端那一行和那份录像里），它们是"要量的数" ——
+/// 一个只在注释里写着"大约 30 µs"的拷贝代价，在它变成 3 ms 的那天没有
+/// 任何人会发现。
+#[derive(Default)]
+struct Meter {
+    decisions: u32,
+    nodes: u32,
+    unknown: u32,
+    truncated: u32,
+    copy_us_max: u128,
+    copy_us_total: u128,
+    tiles_peak: u32,
+    think_ms_max: u32,
+    lag_max: i64,
+}
+
+fn run(a: &Args) -> Result<ExitCode, NetError> {
+    // ── 握手 ────────────────────────────────────────────────────
+    let mut c = Client::connect(&Config {
+        addr: a.addr.clone(),
+        room: a.room,
+        seat: a.seat,
+        // 两个证伪开关是 `room-check` 的事。这里不提供：这个进程存在的
+        // 理由是"bot 能不能在一条真连接上好好打完一局"，而一个会故意
+        // 发错的 bot 回答不了那个问题。
+        cmp_at: 0,
+        drop_frame: 0,
+        resume: a.resume,
+    })?;
+
+    // 盖出去的那个 tick 要是落到了**下一个回合**里，这一回合就是白搜的
+    // —— 而症状是"bot 很被动"，不是一次报错。所以它在这里当场响亮地死，
+    // 而不是在闸表里变成一局打得很奇怪的对战。
+    //
+    // 为什么是 `2 *`：决策发生在回合开始之后最多一个确认窗口，开火在
+    // 那之后 `LEAD_TICKS`，而开火之后还要有时间让炮弹落地。
+    let turn_ticks = c.spec().turn_ticks;
+    if 2 * LEAD_TICKS >= turn_ticks {
+        return Err(NetError::Protocol(format!(
+            "this room's turns are {turn_ticks} ticks long, but an intent has to be \
+             stamped {LEAD_TICKS} ticks ahead — the shot would land in the next turn"
+        )));
+    }
+
+    let cfg = BotConfig {
+        // 墙上时间预算**刻意不暴露**（和 `bot-match` 同一条）：arm64 那一列
+        // 整套跑在 qemu 里，慢一个数量级，而按时间计预算的两次跑搜的候选数
+        // 不同 —— 于是一道用它的闸红起来指的不是 bug。
+        budget: Budget::Nodes(if a.nodes == 0 { u32::MAX } else { a.nodes }),
+        noise: 0,
+        order: Order::Fixed,
+        max_rollout_ticks: 300,
+        angle_step: ANGLE_STEP,
+        power_levels: POWER_LEVELS,
+    };
+    let grid = bot::candidates(c.state(), &cfg).len();
+
+    println!(
+        "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
+         grid={grid} budget={}",
+        c.seat(),
+        c.tick(),
+        if a.nodes == 0 {
+            "all".to_string()
+        } else {
+            a.nodes.to_string()
+        }
+    );
+
+    // ── 搜索场地 ────────────────────────────────────────────────
+    //
+    // 全部 `zeroed_box`：`State` 和 `UndoLog` 各 531 KB，`Box::new(T::zeroed())`
+    // 会先在栈上造一份（同 `bot::driver::play` 那段注释）。
+    //
+    // 这块 `State` **不是**这一局。这一局在 `c.state()` 里，而那边只给
+    // `&State`。两份字节在每个回合开始时对齐一次，中间 bot 在自己这份上
+    // 随便推演 —— 原则一的机械形式。
+    let mut arena_state = zeroed_box::<State>();
+    let mut scratch = zeroed_box::<Scratch>();
+    let mut events = zeroed_box::<EventSink>();
+    let mut undo = zeroed_box::<UndoLog>();
+    let mut frames: Vec<InputFrame> = Vec::new();
+
+    // 开场的"没准备好"是合法的，但这里没有剧本要提前发：bot 的第一条
+    // 意图要等它看见第一个局面。
+    //
+    // 接手一个打到一半的房间时**一条 `Ready` 都不许发** —— 那一局早就开
+    // 始了，服务端会回 `Reject(NotReady)`（`core/host.go:431`）。这个
+    // 判断在 [`Client::ready`] 里也有一份，而且那份会当场报错：这里
+    // 写反的那天，想让它变成一次安静的 Reject 都做不到。
+    if !a.resume {
+        c.ready()?;
+    }
+
+    // ── 主循环 ──────────────────────────────────────────────────
+    let mut fails: Vec<String> = Vec::new();
+    let mut m = Meter::default();
+    // 一个回合只想一次。想一次就够：第一次 `decide` 要么开了火，要么这个
+    // 局面它打不出去 —— 后者再想一遍也是同一个答案，而每遍是几百次推演。
+    // （和 `bot::driver::play` 同一条，同一句理由。）
+    let mut decided: Option<u32> = None;
+    let mut last_progress = Instant::now();
+
+    while !c.done() {
+        let mut idle = true;
+        for n in c.poll()? {
+            idle = false;
+            report(a, &n, &mut fails);
+        }
+        for n in c.step(STEP_BUDGET)? {
+            idle = false;
+            report(a, &n, &mut fails);
+        }
+        m.lag_max = m.lag_max.max(c.lag());
+
+        // ── 想 ──────────────────────────────────────────────────
+        let turn_index = c.state().turn.index;
+        if c.state().turn.accepts_from(a.seat) && decided != Some(turn_index) {
+            // **搜索跑在拷贝上，不是跑在 `c.state()` 上。** 一次 531 KB 的
+            // memcpy，一个回合一次。换来的是 `roomnet` 不需要一个
+            // `state_mut()`：那个方法不存在，于是"bot 不许改权威副本"
+            // 是编译器管的，不是纪律管的。
+            let t0 = Instant::now();
+            *arena_state = *c.state();
+            let us = t0.elapsed().as_micros();
+            m.copy_us_max = m.copy_us_max.max(us);
+            m.copy_us_total += us;
+
+            frames.clear();
+            let rep = {
+                let mut arena = Arena::new(
+                    &mut arena_state,
+                    &mut scratch,
+                    &mut events,
+                    &mut undo,
+                    a.seat,
+                );
+                decide(&mut arena, &cfg, &mut frames)
+            };
+            m.decisions += 1;
+            m.nodes += rep.nodes;
+            m.unknown += rep.unknown;
+            m.tiles_peak = m.tiles_peak.max(rep.tiles_peak);
+            m.think_ms_max = m.think_ms_max.max(rep.millis);
+            if rep.budget_exhausted {
+                m.truncated += 1;
+            }
+
+            // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
+            // 的帧 `tick` 一律是 0 —— 它不猜 tick，而这里知道此刻是哪个。
+            let stamp = c.tick() + LEAD_TICKS;
+            for f in frames.iter_mut() {
+                f.tick = stamp;
+                c.send_intent(*f)?;
+            }
+            if a.verbose {
+                note(&format!(
+                    "think    turn={turn_index} tick={} stamp={stamp} nodes={} best={:?} {} ms",
+                    c.tick(),
+                    rep.nodes,
+                    rep.best,
+                    rep.millis
+                ));
+            }
+            decided = Some(turn_index);
+            idle = false;
+        }
+
+        if !idle {
+            last_progress = Instant::now();
+            continue;
+        }
+        // 卡住了要说得出话来。只套外面那层 `timeout` 的那天，一次死锁的
+        // 全部症状是"CI 跑满它自己的超时"，而日志里什么都没有。
+        if last_progress.elapsed() > MATCH_PATIENCE {
+            return Err(NetError::Protocol(format!(
+                "nothing happened for {MATCH_PATIENCE:?} — stuck at tick {} (lag {})",
+                c.tick(),
+                c.lag()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // ── 收场 ────────────────────────────────────────────────────
+    //
+    // `{:#018x}`，不是 `{:#016x}`：Go 的 `%#016x` 把 16 算在**数字**上
+    // （`0x` 不计），Rust 的 `{:#016x}` 把 `0x` 算进宽度里。于是一个
+    // 高位是 0 的哈希在两边打出来差一个字符，而闸 17/18 比的正是
+    // 「客户端这一行的哈希 == 服务端那一行的哈希」—— 那种闸会在
+    // 十六分之一的局面上红，而症状和一次真的分叉长得一模一样。
+    // 实测撞到过一次：服务端 `0x09f294909591233f`，这里 `0x9f294909591233f`。
+    println!(
+        "bot      seat={} tick={} hash={:#018x} winner={} turns={} rejects={} \
+         nodes={} decisions={} truncated={}",
+        c.seat(),
+        c.tick(),
+        c.hash(),
+        c.winner(),
+        c.turns_compared(),
+        c.rejects(),
+        m.nodes,
+        m.decisions,
+        m.truncated
+    );
+    println!(
+        "bot      copy     {} bytes x {}  max {} us  total {} us",
+        std::mem::size_of::<State>(),
+        m.decisions,
+        m.copy_us_max,
+        m.copy_us_total
+    );
+    println!(
+        "bot      think    max {} ms  unknown {}  tiles_peak {}/{}",
+        m.think_ms_max,
+        m.unknown,
+        m.tiles_peak,
+        sim::undo::TILE_COUNT
+    );
+    // 落后服务端多少。搜索在这个进程里一想就是十几毫秒，而这个数回答的
+    // 正是"那十几毫秒有没有把锁步拖垮"。
+    println!("bot      lag      max {} ticks", m.lag_max);
+
+    fails.extend(c.finish_checks());
+    // 一个搜索被预算截断过的 bot 不是红的 —— 但它必须**说出来**：
+    // 截断的症状是"打得偏"，而那和"这张地图确实没什么好打的"长得一样。
+    if m.truncated != 0 {
+        println!(
+            "bot      note     {} of {} searches hit --nodes {} (the grid has {grid})",
+            m.truncated, m.decisions, a.nodes
+        );
+    }
+
+    // 从 0 开始的那条重放检查：有就跑，没有就**说明白它不适用**。
+    // 把"不适用"打印成"通过"的收场报告，和一个没有那条检查的收场报告
+    // 是一回事。
+    match c.verify_replay() {
+        Some((live, again, ticks)) if live == again => {
+            println!("bot      replay   {ticks} ticks from the authoritative log  OK");
+        }
+        Some((live, again, _)) => fails.push(format!(
+            "replaying the authoritative log gives {again:#018x}, the live match gave {live:#018x}"
+        )),
+        None => {
+            let at = c.resumed_at().map(|t| t.to_string()).unwrap_or_default();
+            println!(
+                "bot      note     resumed at tick {at}, \
+                 the from-zero replay check does not apply"
+            );
+        }
+    }
+
+    if !fails.is_empty() {
+        for f in &fails {
+            println!("bot      FAIL  {f}");
+        }
+        return Ok(ExitCode::from(1));
+    }
+    println!(
+        "bot      seat {}  {} turns  OK",
+        c.seat(),
+        c.turns_compared()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 把一条通知变成输出 —— 或者变成一条失败。
+fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {
+    match n {
+        Notice::Confirmed { upto, frames } => {
+            if a.verbose && *frames > 0 {
+                note(&format!("confirm  upto={upto} frames={frames}"));
+            }
+        }
+        Notice::Turn { tick, hash } => {
+            if a.verbose {
+                note(&format!("turn     tick={tick:<5} hash={hash:#018x}"));
+            }
+        }
+        Notice::TurnOk { .. } => {}
+        // 这两个开关这个程序不提供（见 `Config` 那里的注释），所以这两条
+        // 到不了。留着分支是因为**安静忽略一条到不了的通知**和忽略一条
+        // 到得了的长得一模一样 —— 以后加了开关，这里是一行输出，不是
+        // 一次静默。
+        Notice::Dropped { nth, tick } => {
+            fails.push(format!(
+                "a frame was dropped on purpose ({nth}, tick {tick}) — \
+                                but this program has no such switch"
+            ));
+        }
+        Notice::Cmp { tick, bytes } => {
+            fails.push(format!(
+                "a byte-for-byte snapshot comparison happened at tick {tick} ({bytes} bytes) — \
+                 but this program never asked for one"
+            ));
+        }
+        Notice::Resumed { tick, bytes } => {
+            // 这一条**不是**失败：它正是 `--resume` 要的那件事。
+            // 但它必须看得见 —— 一个"收下了快照但没装"的客户端和一个
+            // 装对了的，在闸表里长得一模一样（变异验证 ② ③）。
+            println!("bot      resumed  tick={tick}  {bytes} bytes");
+        }
+        Notice::Rejected(r) => {
+            // 计数住在 `Client` 里（`finish_checks` 会为每一条推一条失败）
+            // —— 这里只负责让它在日志里看得见。一个行为正确的客户端
+            // **从来不会**收到 Reject，而 bot 最可能撞上的那一条是
+            // `BadStamp`：提前量不够（见 `LEAD_TICKS`）。
+            println!("bot      Reject {r}");
+        }
+        Notice::Bye { winner, timeout } => {
+            note(&format!("bye      winner={winner} timeout={timeout}"));
+        }
+        Notice::Fail(s) => fails.push(s.clone()),
+    }
+}
+
+/// 进度信息走 stderr，判定走 stdout —— 和 `room-check` / `roomcli`
+/// 同一个分工。
+fn note(line: &str) {
+    eprintln!("seat     {line}");
+}

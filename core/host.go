@@ -464,7 +464,15 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 		case h.started && haveTick == 0:
 			// 开局之后拿着空手进来的，不是重连，是一个迟到的新客户端。
 			// 它少了前面每一帧权威输入，接上去只会立刻分叉。
-			reason = wire.RejectNotReady
+			//
+			// **除非**这个房间放开了托管（`RoomSpec.AllowTakeover`）：
+			// 那时它走和重连同一条自愈路径 —— 一份快照 + 快照之后的全部
+			// 权威帧，于是"少了前面每一帧"不再成立。注意分叉风险没有被
+			// 论证掉，是被**换掉了**：代价在上面那个字段的注释里（没有
+			// 身份，谁都能认领一个空席位）。
+			if !h.spec.AllowTakeover {
+				reason = wire.RejectNotReady
+			}
 		}
 	}
 	if reason != wire.RejectNone {
