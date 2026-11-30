@@ -1,6 +1,6 @@
 # 交接文档（给接手的人 / 模型）
 
-> 写于 2026-11-30。**先读这一份，再读 `README.md`（怎么跑）、`OVERVIEW.md`（当前设计的
+> 写于 2026-11-30，同日更新到 `53e2274` 之后。**先读这一份，再读 `README.md`（怎么跑）、`OVERVIEW.md`（当前设计的
 > 权威说明）、`ARCHITECTURE.md`（推理过程与落选方案）。** 这份文档只讲：现在做到哪、
 > 怎么安全地往下做、哪些坑已经踩过。
 
@@ -21,7 +21,7 @@
 
 | 目录 | 是什么 | 语言 |
 |---|---|---|
-| `crates/sim` | **全部游戏规则**。`no_std`、Q16.16 定点、零浮点。`State` 是一块 `Pod` 内存（531,504 B） | Rust |
+| `crates/sim` | **全部游戏规则**。`no_std`、Q16.16 定点、零浮点。`State` 是一块 `Pod` 内存（531,504 B）。内容（武器表 + 规则表）在 `content.rs` / `rules.rs` | Rust |
 | `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用） | Rust |
 | `crates/sim-dev` | 开发窗口（minifb）：热座 / `--connect` / `--match` / `--islands` | Rust |
 | `crates/sim-check` | 确定性矩阵的一格 | Rust |
@@ -32,13 +32,13 @@
 | `worms/` | 本游戏的房间逻辑（锁步、录像） | Go |
 | `hosts/roomd` | 一局一个房间进程（wazero 跑 wasm sim）+ botworker + 结算上报 | Go |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | Go |
-| `hosts/gated` | 身份：签 Ed25519 票据；`-dev` 或 `-db`（账号模式） | Go |
+| `hosts/gated` | 身份：签 Ed25519 票据；`-dev` 或 `-db`（账号模式）；平台 `dev` / `steam` | Go |
 | `hosts/matchd` | 撮合：排队、凑局、填 bot、开房间、记 battle_record | Go |
 | `hosts/apid` | 经济服务：钱包、购买、装饰物、结算、等级分 | Go |
 | `svc/pgschema` | **全部** PG 表的唯一迁移序列（`schema/00N_*.sql`，嵌进二进制） | Go + SQL |
 | `svc/econ` | 经济库（只有 PG 实现） | Go |
-| `content/` | 内容文件（装饰物 id 表，**只许追加**） | 文本 |
-| `scripts/` | `roomd-gates.sh`（37 条联机闸）、`dev-match.sh`、`append-only.sh`、`matrix.sh` | bash |
+| `content/` | 内容文件（装饰物 id 表，**只许追加**；规则文件示例 `rules-example.txt`） | 文本 |
+| `scripts/` | `roomd-gates.sh`（38 条联机闸）、`dev-match.sh`、`append-only.sh`、`matrix.sh` | bash |
 
 依赖方向：`core/ ← worms/ ← hosts/`，`core` 不许 import 游戏逻辑（CI 检查）。
 数据流：`match → battle → api`，battle 从不回头问 match（OVERVIEW §2）。
@@ -63,7 +63,7 @@ go run ./hosts/wazero-ffi -v      # 经 FFI；看 "golden m0" 那一行
 go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务的任何东西：闸表（本机约 4.5 分钟）
-bash scripts/roomd-gates.sh       # 最后一行必须是 "37 gates passed"
+bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
 ```
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -84,13 +84,19 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "37 gates passed"
 5. 跑 §3 的确定性三件套 + 闸表
 
 当前值：`M0_HASH = 0x447c27b92e1bef74`，内容指纹 `0x08b8b57dd0458311`，
-`State` = 531,504 B。
+`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 60 个。
+
+**改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
+`crates/sim/src/lib.rs`、`worms/msg.go` 的 `SimVersion`、`hosts/wazero-ffi/main.go` 的
+`hostSimVersion` —— 一起改；Go 侧的载荷镜像（`worms/msg.go`）和 Rust 侧
+（`crates/roomnet/src/wire.rs`）一起改；`roomd -sizes` 和 `wazero-ffi` 会抓漏改的那一边。
 
 ## 5. 当前状态（2026-11-30）
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
 等级分 + 战绩、装饰物 bitset）；M6 第一刀的玩法（击退、手雷弹跳、集束炸弹、岛屿地图 + 水、
-规则内容块）。12 格确定性矩阵在 GitHub Actions 上全绿（含 darwin）。
+规则内容块）；内容经 `Welcome` 下发（`roomd -rules`）；`sim-dev` 显示账号；Steam 平台的
+服务端。12 格确定性矩阵在 GitHub Actions 上全绿（含 darwin）。
 
 **进行中 / 用户排好的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
@@ -141,3 +147,16 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "37 gates passed"
   ```
 - 远端：`origin` = GitHub（公开仓库 theflavoroflife/boom-squad），`gitlab` = 老的公司
   GitLab（保留，不再主推）
+
+## 8. 接下来可以做的（用户还没选）
+
+- **调手感**（用户说放最后）：`content/rules-example.txt` 的格式就是调手感的入口 ——
+  `roomd -rules` 换一份规则文件就能对比，不用重编。占位值：`KNOCK_PER_HP`、`BOUNCE_KEEP`、
+  `CLUSTER_FAN`（最后这个还在代码里，没进规则表）
+- **武器表的文本格式**：今天只能换规则表；武器表能整块换（`sim_content_set`），但没有人
+  写得出那 256 个字节
+- **录像自带内容**：用了非默认内容的录像，用默认内容放会被 `ContentHash` 拒
+- **matchd 选内容 / 地图**：`matchd -map-seed` 有了，`-rules` 还没有
+- **窗口里买东西、换装饰物**（M6 的 UI）
+- **Steam 客户端拿票**（Steamworks SDK）
+- **欠下的验证**：见 §5
