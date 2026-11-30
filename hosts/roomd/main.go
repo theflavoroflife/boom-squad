@@ -52,9 +52,13 @@ func main() {
 	sizesOnly := flag.Bool("sizes", false,
 		"check the host's protocol mirror against sim_*_size() and exit")
 	allowTakeover := flag.Bool("allow-takeover", false,
-		"let a fresh client take over a seat that is currently empty, mid-match "+
-			"(Hello carries no identity yet, so this widens an existing hole: "+
-			"anyone can claim any empty seat — see core.RoomSpec.AllowTakeover)")
+		"let a fresh client take over a seat that is currently empty, mid-match. "+
+			"Without -ticket-key this widens an existing hole (anyone can claim any "+
+			"empty seat); with it, the taker's ticket must also carry the takeover "+
+			"capability — see core.RoomSpec.AllowTakeover")
+	ticketKey := flag.String("ticket-key", "",
+		"the gate's public key file (hex, from `gated -genkey`); every client must "+
+			"then send a ticket signed by it, for this room and its own seat")
 	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
 	flag.Parse()
 
@@ -114,12 +118,25 @@ func main() {
 		rec = r
 	}
 
+	var pub []byte
+	if *ticketKey != "" {
+		if pub, err = wire.LoadTicketPublicKey(*ticketKey); err != nil {
+			die("-ticket-key: %v", err)
+		}
+	} else if *allowTakeover {
+		// 不是 die：闸 18 就跑这个组合，它要验的是"能力在"。但这个组合
+		// 一定要在日志里留下一句话 —— 一个安静的洞比一个吵的洞更糟。
+		logf("WARNING  -allow-takeover without -ticket-key: anyone who can reach "+
+			"%s can claim any empty seat mid-match", *listen)
+	}
+
 	host, err := core.NewRoomHost(core.RoomSpec{
 		RoomID:        cfg.RoomID,
 		Seats:         cfg.Seats,
 		Ticks:         cfg.Ticks,
 		Verbose:       *verbose,
 		AllowTakeover: *allowTakeover,
+		TicketKey:     pub,
 	}, logic, core.NewLockstepDriver(*hz), rec, logf)
 	if err != nil {
 		die("%v", err)
@@ -129,8 +146,8 @@ func main() {
 	if err != nil {
 		die("%v", err)
 	}
-	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d takeover=%v",
-		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz, *allowTakeover)
+	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d takeover=%v tickets=%v",
+		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz, *allowTakeover, pub != nil)
 	if *verbose {
 		base, total := in.Layout()
 		logf("arena    base=%#x total=%d bytes  state=%d scratch=%d events=%d(cap %d)",

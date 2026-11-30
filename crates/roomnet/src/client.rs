@@ -84,6 +84,27 @@ pub struct Config {
     /// （手里的日志不是从 tick 0 开始的那一份），而 [`Client::finish_checks`]
     /// 会把这件事说出来，不是默默少一条检查。
     pub resume: bool,
+    /// gate 签的票（`hosts/gated`），在 `Hello` 之前作为 `Auth` 发出去。
+    /// `None` = 不发，对应一个没配 `-ticket-key` 的 `roomd`。
+    ///
+    /// 这个 crate 只转发它，**不解它也不验它**：验签是房间的事，而在这里
+    /// 验要多一个密码学 crate —— 这个 crate 的 `Cargo.toml` 写着"这是全部
+    /// 依赖"，那句话要继续是真的。
+    pub ticket: Option<Vec<u8>>,
+}
+
+/// 读一张票的文件（`curl ... -o FILE` 从 `gated` 拿下来的那 104 个字节）。
+/// 空路径 = 没有票。
+///
+/// 这里**不看长度、不看内容**：那是房间的事，而一个在客户端这一侧被
+/// "修好"的坏票会让 `bad-sig` 那道闸测不到房间。
+pub fn read_ticket(path: &str) -> NetResult<Option<Vec<u8>>> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    std::fs::read(path)
+        .map(Some)
+        .map_err(|e| NetError::Io(std::io::Error::new(e.kind(), format!("{path}: {e}"))))
 }
 
 impl Config {
@@ -96,6 +117,7 @@ impl Config {
             cmp_at: 0,
             drop_frame: 0,
             resume: false,
+            ticket: None,
         }
     }
 }
@@ -226,6 +248,12 @@ impl Client {
         let (version, behavior) = golden::signature();
         let mut link = Link::connect(&cfg.addr, DIAL_TIMEOUT, DIAL_ATTEMPTS)?;
 
+        // 票在 `Hello` 之前，**不等回执**：一张坏票换来的 `Reject` 会作为
+        // 对 `Hello` 的回答在下面被读到（服务端吃过一次握手级拒绝之后
+        // 会丢掉这条连接后面的帧，所以不会再多一条 `NoTicket`）。
+        if let Some(t) = &cfg.ticket {
+            link.send(MsgType::Auth, t)?;
+        }
         link.send(
             MsgType::Hello,
             &Hello {
@@ -466,7 +494,11 @@ impl Client {
 
             // 服务端发来一个只该由客户端发的类型。安静忽略的那天，一个把
             // 方向搞反了的服务端会以为自己在工作。
-            MsgType::Hello | MsgType::Intent | MsgType::HashReport | MsgType::Ready => {
+            MsgType::Hello
+            | MsgType::Intent
+            | MsgType::HashReport
+            | MsgType::Ready
+            | MsgType::Auth => {
                 return Err(NetError::Protocol(format!(
                     "the server sent {typ}, which only a client sends"
                 )))

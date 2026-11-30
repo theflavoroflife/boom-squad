@@ -87,6 +87,10 @@ fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetErro
         // （`bot-seat` 在用），但有头那边接上它要的是一套 UI 决策
         // （什么时候重连、重连期间画什么），而不是这一行 `true`。
         resume: false,
+        // 窗口这一侧**还不拿票**。拿票要一个登录界面（向 gate 要票、票过期
+        // 了怎么办），而那是 M6 的 UI。今天它只能连一个没配
+        // `-ticket-key` 的 `roomd`，连一个配了的会换来响亮的 `NoTicket`。
+        ticket: None,
     })?;
 
     println!(

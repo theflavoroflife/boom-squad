@@ -33,7 +33,7 @@
 pub mod client;
 pub mod wire;
 
-pub use client::{Client, Config, Notice};
+pub use client::{read_ticket, Client, Config, Notice};
 pub use wire::{
     Bye, Confirm, Frame, HashReport, Hello, Link, MsgType, NetError, NetResult, RejectReason,
     Welcome,

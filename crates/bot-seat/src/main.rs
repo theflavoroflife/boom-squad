@@ -119,14 +119,17 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
-                [--nodes N] [--resume] [-v]
+                [--nodes N] [--resume] [--ticket FILE] [-v]
 
   --nodes N   how many candidates to evaluate per turn (default: the whole
               grid). Wall-clock budgets are deliberately not exposed here:
               a gate that spends N milliseconds thinking searches a
               different number of moves on every machine.
   --resume    join a match that is already running and wait for a snapshot.
-              The server must have been started with -allow-takeover.";
+              The server must have been started with -allow-takeover.
+  --ticket F  send this ticket (from gated) before Hello. If the server was
+              started with -ticket-key, a --resume needs a ticket that was
+              issued with takeover=1.";
 
 struct Args {
     addr: String,
@@ -135,6 +138,8 @@ struct Args {
     nodes: u32,
     resume: bool,
     verbose: bool,
+    /// gate 签的票的文件路径。空 = 不发 `Auth`。
+    ticket: String,
 }
 
 impl Default for Args {
@@ -149,6 +154,7 @@ impl Default for Args {
             nodes: 0,
             resume: false,
             verbose: false,
+            ticket: String::new(),
         }
     }
 }
@@ -161,7 +167,8 @@ impl Args {
             let name = args[i].trim_start_matches('-').to_string();
             // 要带值的那几个先把值取出来，于是下面那张表只做赋值 ——
             // "忘了 `i += 1`" 这类错在一张表里出现过一次就会出现七次。
-            let takes_value = matches!(name.as_str(), "addr" | "room" | "seat" | "nodes");
+            let takes_value =
+                matches!(name.as_str(), "addr" | "room" | "seat" | "nodes" | "ticket");
             let mut value = String::new();
             if takes_value {
                 i += 1;
@@ -175,6 +182,7 @@ impl Args {
                 "room" => self.room = num(&value, &name)?,
                 "seat" => self.seat = num(&value, &name)?,
                 "nodes" => self.nodes = num(&value, &name)?,
+                "ticket" => self.ticket = value,
                 "resume" => self.resume = true,
                 "v" | "verbose" => self.verbose = true,
                 "h" | "help" => {
@@ -224,6 +232,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         cmp_at: 0,
         drop_frame: 0,
         resume: a.resume,
+        ticket: roomnet::read_ticket(&a.ticket)?,
     })?;
 
     // 盖出去的那个 tick 要是落到了**下一个回合**里，这一回合就是白搜的

@@ -13,6 +13,7 @@
 //	-spoof-seat N   帧里填别人的席位 → Reject(NotYourSeat)，而这一局照常收场
 //	-drop-frame N   丢掉收到的第 N 个权威帧 → 下一个回合边界哈希不符
 //	-skip-intent N  少发自己的第 N 条意图 → 终局哈希不符
+//	-ticket-flip N  把票的第 N 个字节翻一位再发 → Reject(BadTicket)，退出码 2
 //
 // ## 退出码
 //
@@ -119,6 +120,10 @@ type client struct {
 	// over 是"我自己的事件流里出现过 GameOver"。见 `advance`。
 	over bool
 
+	// ticket 是 `-ticket` 那个文件的 104 个字节。nil = 不发 `Auth`。
+	// 每一次握手（包括重连）都发同一张：票绑的是席位，不是连接。
+	ticket []byte
+
 	// 开关
 	dropFrame  int
 	skipIntent int
@@ -152,6 +157,10 @@ func main() {
 		"disconnect at this local tick and exit 0, without coming back (0 = off)")
 	cmpAt := flag.Uint("cmp-at", 0,
 		"compare the whole State against the server's Snapshot at this tick (0 = off)")
+	ticketPath := flag.String("ticket", "",
+		"send this ticket (from gated) in an Auth before every Hello")
+	ticketFlip := flag.Int("ticket-flip", -1,
+		"flip one bit of byte N of the ticket before sending it (-1 = off)")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
 
@@ -209,6 +218,23 @@ func main() {
 			"this client never comes back, so neither of those would ever run")
 	}
 
+	if *ticketPath != "" {
+		t, err := os.ReadFile(*ticketPath)
+		if err != nil {
+			die("-ticket: %v", err)
+		}
+		cl.ticket = t
+	}
+	if *ticketFlip >= 0 {
+		// 证伪开关要有东西可翻。没有票的 `-ticket-flip` 什么都不做，
+		// 而一条什么都不做的必须红的闸是绿的。
+		if *ticketFlip >= len(cl.ticket) {
+			die("-ticket-flip %d needs a -ticket of more than %d bytes (got %d)",
+				*ticketFlip, *ticketFlip, len(cl.ticket))
+		}
+		cl.ticket[*ticketFlip] ^= 1
+	}
+
 	version := uint32(worms.SimVersion)
 	if *badVersion {
 		version++
@@ -246,6 +272,11 @@ func (cl *client) connect(version uint32, behavior uint64, haveTick uint32) {
 		c.SetDeadlines(120*time.Second, 15*time.Second)
 		cl.c = c
 
+		// 票在 `Hello` 之前，而且**不等回执**：一张坏票换来的那条
+		// `Reject` 会作为对 `Hello` 的回答被下面读到。
+		if cl.ticket != nil {
+			cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgAuth, Payload: cl.ticket})
+		}
 		cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHello,
 			Payload: worms.Hello{
 				SimVersion:   version,

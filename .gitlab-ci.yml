@@ -326,8 +326,9 @@ roomd:gates:
     WORMS_REQUIRE_WASM: "1"
   script:
     # artifact 里的可执行位在打包时会丢，补回来 —— 这两个二进制是闸表
-    # 后七条的那两个客户端（原生的和 bot 的），而这个镜像里没有 cargo，
-    # 自己编不出来。
+    # 里那两个 Rust 客户端（原生的和 bot 的），而这个镜像里没有 cargo，
+    # 自己编不出来。`gated` 和 `roomd` / `roomcli` 一样是 Go，闸表自己编；
+    # 票据那七条要的 `curl` 这个镜像自带（buildpack-deps 那一层）。
     - chmod +x target/release/room-check target/release/bot-seat
 
     - go test ./core/... ./worms/...

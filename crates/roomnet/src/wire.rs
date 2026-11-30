@@ -84,6 +84,10 @@ pub enum MsgType {
     Reject = 0x09,
     /// C→S 我装完了，可以开局
     Ready = 0x0A,
+    /// C→S 一张票（gate 签的 104 个字节），在 `Hello` 之前发一次。
+    /// 这个 crate **不验它**，只转发 —— 验签是房间的事
+    /// （`core/wire/ticket.go`），而验签要一个密码学 crate。
+    Auth = 0x0B,
 }
 
 impl MsgType {
@@ -100,6 +104,7 @@ impl MsgType {
             0x08 => Some(MsgType::Bye),
             0x09 => Some(MsgType::Reject),
             0x0A => Some(MsgType::Ready),
+            0x0B => Some(MsgType::Auth),
             _ => None,
         }
     }
@@ -117,6 +122,7 @@ impl MsgType {
             MsgType::Bye => "Bye",
             MsgType::Reject => "Reject",
             MsgType::Ready => "Ready",
+            MsgType::Auth => "Auth",
         }
     }
 }
@@ -136,7 +142,7 @@ impl fmt::Display for MsgType {
 pub struct RejectReason(pub u8);
 
 impl RejectReason {
-    /// 宿主认识的那十五个。不认识的返回 `None`。
+    /// 宿主认识的那十九个。不认识的返回 `None`。
     pub const fn name(self) -> Option<&'static str> {
         match self.0 {
             0 => Some("None"),
@@ -154,6 +160,10 @@ impl RejectReason {
             12 => Some("NoSuchRoom"),
             13 => Some("NotReady"),
             14 => Some("Flooded"),
+            15 => Some("NoTicket"),
+            16 => Some("BadTicket"),
+            17 => Some("TicketExpired"),
+            18 => Some("TicketScope"),
             _ => None,
         }
     }
@@ -164,7 +174,7 @@ impl RejectReason {
     /// 说明这条连接从一开始就不该存在；消息级的说明连接是好的、这一条
     /// 消息不是，而**这一局必须照样打完**。
     pub const fn fatal(self) -> bool {
-        matches!(self.0, 1 | 2 | 11 | 12 | 3 | 4 | 14)
+        matches!(self.0, 1 | 2 | 11 | 12 | 3 | 4 | 14 | 15..=18)
     }
 }
 
@@ -980,12 +990,19 @@ mod tests {
     /// 未知的类型码和未知的拒绝原因都要能被原样印出来。
     #[test]
     fn unknown_codes_stay_readable() {
-        assert!(MsgType::from_u8(0x0B).is_none());
+        assert!(MsgType::from_u8(0x0C).is_none());
         assert_eq!(MsgType::Confirm.to_string(), "Confirm");
+        assert_eq!(MsgType::from_u8(0x0B), Some(MsgType::Auth));
         assert_eq!(RejectReason(7).to_string(), "BadStamp");
         assert_eq!(RejectReason(99).to_string(), "reject[99]");
-        // `Fatal` 的那七个（`reject.go:113`）。
-        for r in [1u8, 2, 3, 4, 11, 12, 14] {
+        // 0..=18 每一个都有名字：Go 那边加了原因而这边没抄，症状是闸表里
+        // 一行 `reject[17]` —— 恰好在最需要可读性的那一刻。
+        for r in 0u8..=18 {
+            assert!(RejectReason(r).name().is_some(), "reject {r} has no name");
+        }
+        assert!(RejectReason(19).name().is_none());
+        // `Fatal` 的那十一个（`reject.go` 的 `Fatal`）：七个老的 + 四个票据的。
+        for r in [1u8, 2, 3, 4, 11, 12, 14, 15, 16, 17, 18] {
             assert!(RejectReason(r).fatal(), "{r} must be fatal");
         }
         for r in [0u8, 5, 6, 7, 8, 9, 10, 13] {

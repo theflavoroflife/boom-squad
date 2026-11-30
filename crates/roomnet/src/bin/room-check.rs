@@ -49,7 +49,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use roomnet::client::{Client, Config, Notice};
+use roomnet::client::{read_ticket, Client, Config, Notice};
 use roomnet::wire::NetError;
 use sim::{golden, InputFrame};
 
@@ -104,7 +104,7 @@ fn main() -> ExitCode {
 const USAGE: &str = "\
 usage: room-check [--addr HOST:PORT] [--room N] [--seat N] [-v]
                   [--expect golden|HEX] [--cmp-at TICK]
-                  [--drop-frame N] [--skip-intent N]";
+                  [--drop-frame N] [--skip-intent N] [--ticket FILE]";
 
 struct Args {
     addr: String,
@@ -116,6 +116,8 @@ struct Args {
     cmp_at: u32,
     drop_frame: u32,
     skip_intent: usize,
+    /// gate 签的票的文件路径（`hosts/gated`）。空 = 不发 `Auth`。
+    ticket: String,
 }
 
 impl Default for Args {
@@ -129,6 +131,7 @@ impl Default for Args {
             cmp_at: 0,
             drop_frame: 0,
             skip_intent: 0,
+            ticket: String::new(),
         }
     }
 }
@@ -143,7 +146,14 @@ impl Args {
             // "忘了 `i += 1`" 这类错在一张表里出现过一次就会出现七次。
             let takes_value = matches!(
                 name.as_str(),
-                "addr" | "room" | "seat" | "expect" | "cmp-at" | "drop-frame" | "skip-intent"
+                "addr"
+                    | "room"
+                    | "seat"
+                    | "expect"
+                    | "cmp-at"
+                    | "drop-frame"
+                    | "skip-intent"
+                    | "ticket"
             );
             let mut value = String::new();
             if takes_value {
@@ -161,6 +171,7 @@ impl Args {
                 "cmp-at" => self.cmp_at = num(&value, &name)?,
                 "drop-frame" => self.drop_frame = num(&value, &name)?,
                 "skip-intent" => self.skip_intent = num(&value, &name)?,
+                "ticket" => self.ticket = value,
                 "v" | "verbose" => self.verbose = true,
                 _ => return Err(format!("unknown argument {}", args[i])),
             }
@@ -235,6 +246,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // `room-check` 跑的是 golden 那个剧本，而剧本的第一条输入在 tick 1
         // 上 —— 一个从半路接进来的客户端发不出它。托管那条路在 `bot-seat`。
         resume: false,
+        ticket: read_ticket(&a.ticket)?,
     })?;
     note(&format!(
         "welcome  seat={} tick={} hash={:#018x}",

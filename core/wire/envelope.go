@@ -86,7 +86,14 @@ const (
 	MsgBye        MsgType = 0x08 // S→C 这一局结束了
 	MsgReject     MsgType = 0x09 // S→C 这条消息被拒绝了，原因是
 	MsgReady      MsgType = 0x0A // C→S 我装完了，可以开局
-	msgMax        MsgType = MsgReady
+	// MsgAuth 是 C→S 的一张票（`ticket.go`），在 `Hello` **之前**发一次。
+	//
+	// 为什么是一条新消息，而不是往 `Hello` 里加一个字段：`Hello` 的长度
+	// 检查是精确的，它一涨，一个还没升级的客户端拿到的是 `BadLength` ——
+	// 一句指向协议格式的诊断，而真正的原因是"这个房间要票"。单独一条
+	// 消息的话，没升级的客户端只是没发它，换来的是 `NoTicket`，那句话是对的。
+	MsgAuth MsgType = 0x0B
+	msgMax  MsgType = MsgAuth
 )
 
 // msgNames 是那张手抄的表。**每一个 MsgType 都必须在这里**，由
@@ -103,6 +110,7 @@ var msgNames = map[MsgType]string{
 	MsgBye:        "Bye",
 	MsgReject:     "Reject",
 	MsgReady:      "Ready",
+	MsgAuth:       "Auth",
 }
 
 func (t MsgType) String() string {

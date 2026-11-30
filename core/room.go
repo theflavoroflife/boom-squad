@@ -20,7 +20,11 @@
 // `panic("not implemented")` 的一行，而不是一段似是而非的代码。
 package core
 
-import "gitlab.papegames.com/xingyin/boom-squad/core/wire"
+import (
+	"crypto/ed25519"
+
+	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+)
 
 // RoomSpec 是开一个房间要的全部东西。
 //
@@ -49,11 +53,22 @@ type RoomSpec struct {
 	// 它是掉线托管的能力，不是掉线托管本身：谁决定把席位交出去、谁去把
 	// 一个 bot 拉起来，是撮合器的事（M5），这里只负责"接得进来"。
 	//
-	// **一句必须说在明处的实话**：`Hello` 今天没有身份，谁都能声称自己是
-	// 任何一个空席位。打开这个开关是把一个已经存在的洞开大，不是加一道
-	// 防线。所以它默认关、今天只在闸表里打开，并且必须和 M5 的账号
-	// 一起收紧。
+	// **一句必须说在明处的实话**：没有 `TicketKey` 的房间里 `Hello` 没有
+	// 身份，谁都能声称自己是任何一个空席位。那时打开这个开关是把一个已经
+	// 存在的洞开大，不是加一道防线 —— `roomd` 会为这个组合打一行警告。
+	// 配了 `TicketKey` 之后，接手还要票上有 `wire.CapTakeover`：房间开了
+	// 这扇门，**并且**这张票被允许走这扇门。
 	AllowTakeover bool
+	// TicketKey 是 gate 的 Ed25519 **公钥**。nil = 这个房间不认身份
+	// （M4 的行为：`Hello` 说坐哪就坐哪）。
+	//
+	// 非 nil 时每条连接都必须先发一条 `Auth`，票上的房间号和席位号必须
+	// 和 `Hello` 对上（`wire.VerifyTicket`、`RoomHost.hello`）。
+	//
+	// 一个字段而不是"开关 + 钥匙"两个：两个字段会多出一个"要票但没有
+	// 钥匙"的状态，而那个状态唯一可能的行为不是拒绝所有人就是放行所有人
+	// —— 后者正是这把钥匙要堵的洞。
+	TicketKey ed25519.PublicKey
 }
 
 // DropPolicy 说队列满的时候这一帧能不能丢（§6.7）。

@@ -19,7 +19,7 @@ cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 �
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（19 条：10 绿 + 9 必须红），2 分 38 秒
+./scripts/roomd-gates.sh    # 联机闸表（26 条：12 绿 + 14 必须红），3 分 22 秒
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
 
@@ -182,7 +182,7 @@ X11/Wayland，所以 `sim-dev` 在两份 CI 里都被排除在外，联机那一
 写进它就等于写进一个没有闸的地方。写在 `roomnet` 里，闸打在 `room-check`
 上，于是**CI 验得到的那一半几乎等于全部逻辑**。
 
-Go 侧有四个程序，前两个问的是**两个不同的问题**：
+Go 侧有五个程序，前两个问的是**两个不同的问题**：
 
 | 程序 | 问的问题 | 怎么拿到答案 |
 |---|---|---|
@@ -190,6 +190,7 @@ Go 侧有四个程序，前两个问的是**两个不同的问题**：
 | `hosts/wazero-ffi` | 经 FFI 驱动它的那条管线对吗 | 跑 `sim_ffi.wasm`（没有 main、没有 stdout），自己在线性内存里开 arena，用**指针**调 `sim_step` / `sim_terrain_blit` |
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
+| `hosts/gated` | 这个账号可以坐这个席位吗（M5） | 签一张 Ed25519 票；房间只拿公钥验。今天只有 `-dev`：谁问就给谁签 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
@@ -204,7 +205,7 @@ Go 侧有四个程序，前两个问的是**两个不同的问题**：
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown
 cargo build --release -p roomnet -p bot-seat
 
-# 一条命令把 19 道闸跑完（10 条必须绿 + 9 条必须红）
+# 一条命令把 26 道闸跑完（12 条必须绿 + 14 条必须红）
 bash scripts/roomd-gates.sh
 
 # 或者手动：一个服务端 + 两个客户端，打 golden 那一局
@@ -259,10 +260,11 @@ client   hash  0xe77e7b8f50af16a3  OK
 逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
 任何分段的字节也算。
 
-闸表里有九条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+闸表里有十四条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
 `-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
-`--drop-frame` / `--skip-intent`，再加上 `takeover-off`）。它们红不了，
-前十条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
+`--drop-frame` / `--skip-intent`，再加上 `takeover-off`，以及票据的五条
+`no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`）。
+它们红不了，前十二条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
 （另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
 
 另外两条值得知道的：
@@ -445,9 +447,10 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 **掉线托管这一刀只交付能力 + 闸。** 服务端的 `-allow-takeover`
 **默认关**，只在闸 18 里打开；闸 19 验的就是不开它时那次接手被
 `Reject(NotReady)` 挡住。谁决定交出席位、谁去把 bot 拉起来，是 M5
-撮合器的活。**而且要说清楚：`Handshake` 今天没有身份**，谁都能声称
-自己是任何一个空席位 —— 放开这条策略是把一个**已经存在的**洞开大，
-不是加一道防线，它必须和 M5 的账号一起收紧（OVERVIEW §5.4 / §20）。
+撮合器的活。**而且要说清楚：没配 `-ticket-key` 的房间里 `Hello` 没有
+身份**，谁都能声称自己是任何一个空席位 —— 那时放开这条策略是把一个
+**已经存在的**洞开大，`roomd` 会为这个组合打一行 `WARNING`（闸 18 断言
+它必须打）。配了票据之后接手要**两个**条件，见下面「票据」一节。
 
 四条变异验证（每条都跑整张 19 条的表）：
 
@@ -462,6 +465,62 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 客户端和一个装对了的客户端在闸表里**长得一模一样** —— 两边都连上了、
 都没报错、服务端那一行照样印得出一个哈希。
 ①②④ 比预测红得更多，③ 正好。
+
+## 票据（M5 第一刀）
+
+```bash
+go run ./hosts/gated -genkey gate.key                   # gate.key（私钥种子，0600）+ gate.key.pub
+go run ./hosts/gated -dev -key gate.key &               # 签票：POST /v1/ticket
+go run ./hosts/roomd -ticket-key gate.key.pub -v &      # 房间只拿公钥
+curl -sf -X POST 'http://127.0.0.1:7900/v1/ticket?account=1&room=1&seat=0' -o t0
+curl -sf -X POST 'http://127.0.0.1:7900/v1/ticket?account=2&room=1&seat=1' -o t1
+go run ./hosts/roomcli -seat 0 -ticket t0 &
+./target/release/room-check --seat 1 --ticket t1
+```
+
+房间日志里会多出 `as account 1` / `as account 2` —— 那是这一刀之前
+不存在的一句话。
+
+**这一刀回答的问题**是"gate 允许账号 A 坐房间 R 的席位 N 吗"：一张 104 字节
+的票，账号 / 房间 / 席位 / 能力位 / 时效 + Ed25519 签名
+（`core/wire/ticket.go`）。客户端在 `Hello` 之前发一条 `Auth`，房间验签、
+验时效、再拿票上的房间号和席位号去对 `Hello`。`-allow-takeover` 从此要
+**两个**条件：房间开了这扇门，**并且**票上有 `takeover=1`。
+
+**这一刀不回答的问题**是"这个人真的是账号 A 吗"。`gated` 今天只有 `-dev`
+—— 谁问就给谁签，不带 `-dev` 拒绝启动。账号存储和 PostgreSQL 一起属于
+经济那一刀。管道是真的，账号来源还是假的。
+
+`sim-dev --connect` 今天**不拿票**：拿票要一个登录界面，那是 M6 的 UI。
+它只能连一个没配 `-ticket-key` 的房间，连一个配了的会换来响亮的
+`NoTicket`。
+
+闸表第 20–26 条：两条绿（`ticketed`：Go + Rust 两个客户端带票打完 golden，
+席位 0 断线重连**用同一张票**；`ticket-takeover`：账号 303 拿 `takeover=1`
+的票接手席位 1，一局打完）+ 五条必须红。
+
+五条变异验证（每条都跑 `go test ./core/...` + 整张 26 条的表）：
+
+| 变异 | 预测 | 实测 |
+|---|---|---|
+| ① 跳过验签 | `bad-sig` 红 | **只有 `bad-sig` 红**（25 绿）。翻过一位的票被放进来、坐上了席位 0，一直等到超时。Go 单测红 2 条（含逐位翻 832 次那条） |
+| ② 跳过过期检查 | `expired` 红 | **只有 `expired` 红**（25 绿）。Go 单测红 1 条 |
+| ③ 跳过房间号 / 席位号的比对 | `wrong-seat` 红 | **只有 `wrong-seat` 红**（25 绿）。一张席位 1 的票坐上了席位 0 |
+| ④ 跳过 `CapTakeover` 检查 | `takeover-no-cap` 红 | **只有 `takeover-no-cap` 红**（25 绿）。没有接手位的 bot 照样接手了，退 0 |
+| ⑤ 去掉 `seatConn.refused`（握手级拒绝之后不再丢帧） | 某条"恰好一次"红 | **只有 `no-ticket` 红**：服务端记了 **3 次** `NoTicket` —— 1 次是真的，另外 2 次是 `bad-sig` 和 `expired` 流水线发出的那条 `Hello` 换来的假话 |
+
+每一条都**只红了自己那一条**。四张坏票撞的是同一个房间，但每条闸只断言
+**自己那一种**拒绝在服务端日志里出现恰好一次 —— 拆掉一条检查不会把
+别的闸拖下水。
+
+一句诚实话：③④⑤ 的 `go test` 是**绿**的。房间那一侧的策略（`core/host.go`
+里的 `hello`）今天只有闸表在验，没有单测 —— `core` 的测试只覆盖到
+`wire` 那一层。它们不是没人管，是只有一个人管。
+
+顺带修掉的一个旧 bug：闸表的 `port()` 一直是用 `P=$(port)` 调的，命令替换
+跑在子 shell 里，自增留不下来 —— **从 M4 起全部 19 局都在 7831 上跑**，
+而脚本注释说的是"每一局换一个端口"。没人发现，是因为每个 `roomd` 都在
+下一个起来之前退出了。第一个跨局活着的进程（`gated`）一来就撞上了。
 
 ## 不许做的事
 
@@ -525,9 +584,10 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 19 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
-  后 3 条是 bot 的（闸表在这台开发机上从 1 分 51 秒长到 2 分 38 秒；
-  **CI runner 上那个数还没重新量过**，上面 672/746 是加这三条之前的）。
+  检查、以及闸表那 26 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  17–19 是 bot 的，20–26 是票据的（闸表在这台开发机上 1 分 51 秒 →
+  2 分 38 秒 → 3 分 22 秒；**CI runner 上那个数还没重新量过**，上面
+  672/746 是加 bot 那三条之前的）。
   它继续长的话，先并行，不要减闸。
 
   **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。

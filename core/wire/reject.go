@@ -67,7 +67,25 @@ const (
 	// （§6.7：`Aim` 可丢，`Fire` 绝不可丢）。它的意思是对端真挂了。
 	RejectFlooded RejectReason = 14
 
-	rejectMax = RejectFlooded
+	// 下面四个是票据（M5 第一刀，`ticket.go`）。全部是握手级的。
+
+	// RejectNoTicket 是这个房间要票，而这条连接没有先发 `Auth` 就发了
+	// `Hello`。一个还没升级的客户端撞到的就是这一条 —— 它是一句准确的
+	// 诊断，不是"长度不对"（见 `MsgAuth` 的注释）。
+	RejectNoTicket RejectReason = 15
+	// RejectBadTicket 是"这不是我信任的那把钥匙签的"：签名不对、长度不对、
+	// magic 不对、保留位非零、或者这个房间根本不收票。
+	RejectBadTicket RejectReason = 16
+	// RejectTicketExpired 是签名对，但过了 `expires_at`。
+	//
+	// 和上一条分开（理由在 `VerifyTicket`）：过期是最常见、最良性的失败，
+	// 伪造是攻击。混成一个的话，日志分不清"该让玩家重新登录"和"有人在试探"。
+	RejectTicketExpired RejectReason = 17
+	// RejectTicketScope 是票是真的、也没过期，但它不许你做你要做的事：
+	// 房间号不对、席位号不对，或者开局之后空手接手而票上没有 `CapTakeover`。
+	RejectTicketScope RejectReason = 18
+
+	rejectMax = RejectTicketScope
 )
 
 // rejectNames 是那张表。每一个原因都必须在这里 —— 由
@@ -92,6 +110,11 @@ var rejectNames = map[RejectReason]string{
 	RejectNoSuchRoom:   "NoSuchRoom",
 	RejectNotReady:     "NotReady",
 	RejectFlooded:      "Flooded",
+
+	RejectNoTicket:      "NoTicket",
+	RejectBadTicket:     "BadTicket",
+	RejectTicketExpired: "TicketExpired",
+	RejectTicketScope:   "TicketScope",
 }
 
 func (r RejectReason) String() string {
@@ -113,7 +136,8 @@ func (r RejectReason) String() string {
 func (r RejectReason) Fatal() bool {
 	switch r {
 	case RejectVersionSkew, RejectBehaviorSkew, RejectSeatTaken,
-		RejectNoSuchRoom, RejectBadChannel, RejectBadFlags, RejectFlooded:
+		RejectNoSuchRoom, RejectBadChannel, RejectBadFlags, RejectFlooded,
+		RejectNoTicket, RejectBadTicket, RejectTicketExpired, RejectTicketScope:
 		return true
 	}
 	return false

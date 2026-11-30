@@ -70,6 +70,19 @@ type seatConn struct {
 	// 的后果是客户端看到一次裸 EOF —— 一个和"服务端崩了"长得一模一样的
 	// 收场，而那正是 §5.6 要避免的那种沉默。
 	inflight atomic.Int64
+
+	// 下面两个只由 Run 那个 goroutine 碰（层 1）。
+
+	// ticket 是这条连接的 `Auth` 验过之后的那张票。nil = 没发过。
+	ticket *wire.Ticket
+	// refused 是"这条连接已经吃过一次握手级拒绝，200 ms 后会被关掉"。
+	//
+	// 它存在是因为 `Auth` 和 `Hello` 是**流水线**发的：客户端不等 `Auth`
+	// 的回执就发 `Hello`。没有这一位的话，一张坏票换来两次拒绝 ——
+	// `BadTicket`，然后紧跟着的那条 `Hello` 再换一次 `NoTicket` —— 而第二
+	// 次是一句假话（它其实发了票）。对端已经被响亮地告知过一次，之后的
+	// 帧丢掉是对的。
+	refused bool
 }
 
 func (sc *seatConn) push(f wire.Frame) bool {
@@ -404,6 +417,9 @@ func (h *RoomHost) handle(ev inbound) {
 		return
 	}
 
+	if ev.src.refused {
+		return
+	}
 	f := ev.f
 	// 层 4：信封。这三条和游戏无关，所以它们在这里而不在 RoomLogic 里。
 	if f.Channel != wire.ChanData {
@@ -416,12 +432,15 @@ func (h *RoomHost) handle(ev inbound) {
 	}
 
 	if ev.src.seat < 0 {
-		// 还没握手，那就只许是 Hello。
-		if f.Type != wire.MsgHello {
+		// 还没握手，那就只许是 Auth（可选，在前）或 Hello。
+		switch f.Type {
+		case wire.MsgAuth:
+			h.auth(ev.src, f.Payload)
+		case wire.MsgHello:
+			h.hello(ev.src, f.Payload)
+		default:
 			h.reject(ev.src, wire.RejectBadType)
-			return
 		}
-		h.hello(ev.src, f.Payload)
 		return
 	}
 
@@ -453,12 +472,41 @@ func (h *RoomHost) handle(ev inbound) {
 	}
 }
 
+// auth 收下一张票。它**只验票**（签名、格式、时效），不看席位 ——
+// 席位要等 `Hello` 说出来才知道，所以范围检查在 `hello` 里。
+func (h *RoomHost) auth(sc *seatConn, payload []byte) {
+	switch {
+	case h.spec.TicketKey == nil:
+		// 一个不收票的房间收到一张票：两边对"这里认不认身份"的理解不同。
+		// 安静收下的话，那个客户端会以为自己的身份被验过了。
+		h.reject(sc, wire.RejectBadTicket)
+		return
+	case sc.ticket != nil:
+		// 一条连接的身份不许中途换。
+		h.reject(sc, wire.RejectBadTicket)
+		return
+	}
+	t, reason := wire.VerifyTicket(h.spec.TicketKey, payload, time.Now())
+	if reason != wire.RejectNone {
+		h.reject(sc, reason)
+		return
+	}
+	sc.ticket = &t
+}
+
 func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 	seat, haveTick, reason := h.logic.Handshake(payload)
+	tickets := h.spec.TicketKey != nil
 	if reason == wire.RejectNone {
 		switch {
 		case seat < 0 || seat >= h.spec.Seats:
 			reason = wire.RejectNotYourSeat
+		case tickets && sc.ticket == nil:
+			reason = wire.RejectNoTicket
+		case tickets && (sc.ticket.Room != h.spec.RoomID || int(sc.ticket.Seat) != seat):
+			// 票是真的，但不是给这个房间的这个席位的。gate 决定谁坐哪里，
+			// 房间只负责不让人坐到别处去。
+			reason = wire.RejectTicketScope
 		case h.seats[seat] != nil:
 			reason = wire.RejectSeatTaken
 		case h.started && haveTick == 0:
@@ -470,8 +518,14 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 			// 权威帧，于是"少了前面每一帧"不再成立。注意分叉风险没有被
 			// 论证掉，是被**换掉了**：代价在上面那个字段的注释里（没有
 			// 身份，谁都能认领一个空席位）。
-			if !h.spec.AllowTakeover {
+			switch {
+			case !h.spec.AllowTakeover:
 				reason = wire.RejectNotReady
+			case tickets && sc.ticket.Caps&wire.CapTakeover == 0:
+				// 房间开了这扇门，但这张票没被允许走它。这一条就是
+				// `AllowTakeover` 欠下的那笔账：有了身份之后，接手要
+				// **两个**条件，不是一个。
+				reason = wire.RejectTicketScope
 			}
 		}
 	}
@@ -486,7 +540,7 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 		Payload: h.logic.Welcome(seat)})
 
 	if !h.started {
-		h.logf("room     %d: seat %d joined from %s", h.spec.RoomID, seat, sc.c.Peer())
+		h.logf("room     %d: seat %d joined from %s%s", h.spec.RoomID, seat, sc.c.Peer(), sc.who())
 		return
 	}
 	// 层 5：自愈 —— 快照 + 快照之后的全部权威帧。
@@ -498,8 +552,8 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 	}
 	h.ready[seat] = true
 	h.sendAll(outs)
-	h.logf("room     %d: seat %d resumed at tick %d (it had %d)",
-		h.spec.RoomID, seat, h.logic.Tick(), haveTick)
+	h.logf("room     %d: seat %d resumed at tick %d (it had %d)%s",
+		h.spec.RoomID, seat, h.logic.Tick(), haveTick, sc.who())
 }
 
 func (h *RoomHost) reject(sc *seatConn, r wire.RejectReason) {
@@ -508,6 +562,7 @@ func (h *RoomHost) reject(sc *seatConn, r wire.RejectReason) {
 	h.send(sc, wire.Frame{Channel: wire.ChanData, Type: wire.MsgReject,
 		Payload: wire.RejectPayload(r)})
 	if r.Fatal() {
+		sc.refused = true
 		// 握手级拒绝：这条连接从一开始就不该存在。给出站一点时间把
 		// `Reject` 写出去，否则对端收到的是一次裸 EOF —— 和"服务端
 		// 崩了"长得一模一样，而那正是 §5.6 要避免的那种沉默。
@@ -584,6 +639,15 @@ func (h *RoomHost) shutdown() {
 }
 
 // ── 小东西 ──────────────────────────────────────────────────────
+
+// who 是日志里"这是谁"的那半句。没有票的房间里它是空的 —— 那时没有人
+// 知道是谁，写一个"anonymous"反而像是查过了。
+func (sc *seatConn) who() string {
+	if sc.ticket == nil {
+		return ""
+	}
+	return fmt.Sprintf(" as account %d", sc.ticket.Account)
+}
 
 func (h *RoomHost) allReady() bool { return h.readyCount() == h.spec.Seats }
 

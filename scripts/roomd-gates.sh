@@ -2,8 +2,8 @@
 #
 # roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那九条必须红的** —— 它们红不了，上面那
-# 十条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那十四条必须红的** —— 它们红不了，上面那
+# 十二条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -27,6 +27,9 @@
 #
 # 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
+#
+# 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
+# `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
@@ -105,20 +108,39 @@ if [ ! -x "$BOT_SEAT" ]; then
 	exit 2
 fi
 
+# 票据那七条用 `curl` 向 gate 要票。没有它的话那七条会各自红在一句
+# "gated did not issue ..." 上，而真正的原因是这台机器缺一个工具。
+if ! command -v curl >/dev/null 2>&1; then
+	echo "roomd-gates: curl is missing (gates 20–26 ask gated for tickets with it)" >&2
+	exit 2
+fi
+
 WORK=$(mktemp -d) || exit 2
-trap 'rm -rf "$WORK"' EXIT
+# gated 是这张表里唯一一个跨好几局活着的进程。表半路死掉的话它不能
+# 留下来占着端口 —— 下一次跑这张表的人会撞上一个"端口被占"。
+GATED_PID=
+trap '[ -n "$GATED_PID" ] && kill "$GATED_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 ROOMD=$WORK/roomd
 ROOMCLI=$WORK/roomcli
 go build -o "$ROOMD" ./hosts/roomd || exit 2
 go build -o "$ROOMCLI" ./hosts/roomcli || exit 2
+GATED=$WORK/gated
+go build -o "$GATED" ./hosts/gated || exit 2
 
 # 每一局换一个端口：上一局的 listener 可能还在 TIME_WAIT 里，而一次
 # "端口被占"长得和"服务端没起来"一模一样。
 PORT=7830
+#
+# `port` 把下一个端口放进 `$P`。**不许写成 `P=$(port)`**：命令替换跑在
+# 子 shell 里，`PORT` 的自增留不下来，于是每一局拿到的都是同一个端口。
+# 这张表从 M4 到 M4.5 一直就是那么跑的（全部 19 局都在 7831 上），没人
+# 发现，因为每个 roomd 都在下一个起来之前退出了 —— 上面那句"每一局换
+# 一个端口"是一句假话。第一个跨局活着的进程（M5 的 `gated`）一来，它就
+# 成了一次"端口被占"，长得和"服务端没起来"一模一样。
 port() {
 	PORT=$((PORT + 1))
-	echo "$PORT"
+	P=$PORT
 }
 
 # 一局最多跑多久。900 tick @ 120 Hz = 7.5 秒，所以 60 秒是"卡住了"而
@@ -195,7 +217,7 @@ want imports "$WORK/sizes.out" "no imports" \
 # 的终局哈希一样稳定。只看终局的那天，一个"从头到尾什么都没发生"的
 # bug 会让 3way 全绿。
 
-P=$(port)
+port
 REPLAY=$WORK/match.wrpl
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -v \
 	-expect golden -record "$REPLAY" >"$WORK/3way.srv" 2>&1 &
@@ -263,7 +285,7 @@ fi
 # 逐字节而不是比哈希：哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，而这道闸
 # 要问的恰恰是"有没有字节不在任何分段里"。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" \
 	-expect golden -snapshot-at "$CMP_AT" >"$WORK/rejoin.srv" 2>&1 &
 srv=$!
@@ -302,7 +324,8 @@ want rejoin "$WORK/rejoin.c1" "hash  $GOLDEN  OK" \
 handshake_red() { # handshake_red <gate> <flag> <reason>
 	local gate=$1 flag=$2 reason=$3
 	local p
-	p=$(port)
+	port
+	p=$P
 	"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$p" -hz "$HZ" -expect golden \
 		>"$WORK/$gate.srv" 2>&1 &
 	local srv=$!
@@ -352,7 +375,8 @@ handshake_red bad-behavior -bad-behavior BehaviorSkew
 inmatch_red() { # inmatch_red <gate> <flag...> <reason>
 	local gate=$1 flag=$2 reason=$3
 	local p
-	p=$(port)
+	port
+	p=$P
 	"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$p" -hz "$HZ" -expect golden \
 		>"$WORK/$gate.srv" 2>&1 &
 	local srv=$!
@@ -396,7 +420,7 @@ inmatch_red spoof-seat "-spoof-seat 1" NotYourSeat
 # "它失败了"，而是**失败说出了哪一段** —— §3.5b 的分段哈希就是为这一刻
 # 存在的：一句"总哈希不等"只能说明散了。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
 	>"$WORK/drop.srv" 2>&1 &
 srv=$!
@@ -431,7 +455,7 @@ zero drop-frame "$c1code" "seat 1 (an untouched seat must stay green)" || dr=0
 # 所以断言的是"`-expect golden` 红了"，不是"三方对不上" —— 后者反而
 # 必须仍然成立，因为锁步还在工作。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
 	>"$WORK/skip.srv" 2>&1 &
 srv=$!
@@ -468,7 +492,7 @@ want skip-intent "$WORK/skip.srv" "diverged=0" \
 # 是三个进程、两种构建方式、一条真实 TCP 连接。原生和 wasm 的浮点、布局、
 # 以及两份手抄的协议，必须在同一局里收敛到同一个数。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -v -expect golden \
 	>"$WORK/mixed.srv" 2>&1 &
 srv=$!
@@ -511,7 +535,7 @@ want mixed "$WORK/mixed.srv" "diverged=0 rejects=0" \
 # 一次 wasm32 和 x86-64 之间的对齐差异，最可能就藏在那里，而且不会影响
 # 哈希。**这是第一条跨语言的布局闸。**
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" \
 	-expect golden -snapshot-at "$CMP_AT" >"$WORK/bytes.srv" 2>&1 &
 srv=$!
@@ -547,7 +571,7 @@ want statebytes "$WORK/bytes.c1" "hash  $GOLDEN  OK" \
 # 席位 0：golden 席位 0 的前几条输入都在 `LEAD_TICKS` 以内，所以这条路上
 # 走的是 `presend` —— 第一刀里恰好悄悄错掉的那一条。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
 	>"$WORK/rdrop.srv" 2>&1 &
 srv=$!
@@ -582,7 +606,7 @@ zero rust-drop-frame "$c1code" "seat 1 (an untouched seat must stay green)" || r
 #
 # 同样用席位 0，理由同上一条。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
 	>"$WORK/rskip.srv" 2>&1 &
 srv=$!
@@ -651,7 +675,7 @@ bot_endgame() { # bot_endgame <gate> <srv-file> <client-file>...
 	[ $good -eq 1 ]
 }
 
-P=$(port)
+port
 BOT_REPLAY=$WORK/bot.wrpl
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
 	-record "$BOT_REPLAY" >"$WORK/bot.srv" 2>&1 &
@@ -700,7 +724,7 @@ fi
 # 它那份输入日志的函数。**接手的进程没有给日志里添任何新东西 ——
 # 它只是从某个 tick 起开始往里写 Intent。
 
-P=$(port)
+port
 TK_REPLAY=$WORK/tk.wrpl
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
 	-allow-takeover -record "$TK_REPLAY" >"$WORK/tk.srv" 2>&1 &
@@ -741,6 +765,10 @@ want takeover "$WORK/tk.c1b" "resumed  tick=" \
 # "通过"的收场报告，和一个没有那条检查的收场报告是一回事。
 want takeover "$WORK/tk.c1b" "the from-zero replay check does not apply" \
 	"the resumed client did not say which check no longer applies" || tk=0
+# 不带票的托管必须**响亮地**承认它是什么：谁都能认领一个空席位。
+# 第 21 条断言反过来那件事 —— 带票时这行话不许出现。
+want takeover "$WORK/tk.srv" "WARNING  -allow-takeover without -ticket-key" \
+	"an open takeover (no tickets) did not warn about itself" || tk=0
 bot_endgame takeover "$WORK/tk.srv" "$WORK/tk.c0" "$WORK/tk.c1b" || tk=0
 TK_HASH=$(field "$WORK/tk.srv" hash)
 if [ -f "$TK_REPLAY" ]; then
@@ -769,7 +797,7 @@ fi
 # 这一局按 tick 上限收场，不等人赢：`AllGoneGrace` 关掉的那种收场会把
 # `out.Timeout` 置上，于是 `roomd` 退 1 —— 那条红就红错了原因。
 
-P=$(port)
+port
 "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -ticks "$OFF_TICKS" \
 	>"$WORK/off.srv" 2>&1 &
 srv=$!
@@ -803,6 +831,240 @@ want takeover-off "$WORK/off.srv" "diverged=0 rejects=1" \
 	"the room did not record exactly one rejection" || off=0
 [ $off -eq 1 ] && ok takeover-off "without -allow-takeover: Reject(NotReady), exit 2, the room ran on"
 
+# ── 20–26. 票据（M5 第一刀）──────────────────────────────────────
+#
+# 一个 `gated -dev` 签票，房间带 `-ticket-key` 验票。两条绿 + 五条必须红。
+#
+# 绿的那两条问的是"票据这条路**不改变**任何已经被证明的东西"：带票打
+# golden 那一局，哈希还是那个常量；带票托管，一局还是打得完。红的那五条
+# 问的是"每一条拒绝分支都真的会被执行" —— 一条永远不被执行的拒绝分支
+# 和一条写对了的拒绝分支在正常运行里一模一样（§10）。
+#
+# 票用 `curl` 拿：这张表扮演的是 M5 撮合器那个"向 gate 要票、把票递给
+# 客户端"的角色，和第 18 条里那两行 shell 扮演托管编排是同一回事。
+
+port
+GATED_PORT=$P
+"$GATED" -genkey "$WORK/gate.key" >"$WORK/genkey.out" 2>&1 ||
+	no ticketed "gated -genkey failed: $(cat "$WORK/genkey.out")"
+"$GATED" -dev -key "$WORK/gate.key" -listen "127.0.0.1:$GATED_PORT" \
+	>"$WORK/gated.log" 2>&1 &
+GATED_PID=$!
+sleep 1
+
+# ticket <out> <account> <seat> [<更多查询参数，以 & 开头>]
+ticket() {
+	curl -sf -X POST \
+		"http://127.0.0.1:$GATED_PORT/v1/ticket?account=$2&room=1&seat=$3${4:-}" \
+		-o "$WORK/$1" || no ticket "gated did not issue $1 (account=$2 seat=$3 ${4:-})"
+}
+ticket t.a101.s0 101 0
+ticket t.a202.s1 202 1
+ticket t.a303.s1.tk 303 1 "&takeover=1"
+ticket t.a303.s1 303 1
+# ttl=-1：一张**已经过期**的票。gate 愿意签它是刻意的（`hosts/gated`
+# 的 `issue` 那段注释）：判断过期是房间的事。
+ticket t.a101.s0.exp 101 0 "&ttl=-1"
+KEY_PUB=$WORK/gate.key.pub
+
+# ── 20. ticketed ────────────────────────────────────────────────
+#
+# 带票的 golden 那一局。席位 0 是 `roomcli`（Go 发 `Auth`），席位 1 是
+# `room-check`（Rust 发 `Auth`） —— 两份手抄的协议都要会发这一条。
+# 席位 0 还在 tick REJOIN_AT 断线重连：**同一张票**要能再走一次握手，
+# 因为票绑的是席位，不是连接。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	-ticket-key "$KEY_PUB" >"$WORK/tkt.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	-ticket "$WORK/t.a101.s0" -rejoin-at "$REJOIN_AT" >"$WORK/tkt.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 1 \
+	--ticket "$WORK/t.a202.s1" >"$WORK/tkt.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+tg=1
+zero ticketed "$srvcode" "roomd" || tg=0
+zero ticketed "$c0code" "seat 0 (roomcli, with a rejoin)" || tg=0
+zero ticketed "$c1code" "seat 1 (room-check)" || tg=0
+for f in srv c0 c1; do
+	want ticketed "$WORK/tkt.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash() with tickets on" || tg=0
+done
+want ticketed "$WORK/tkt.srv" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || tg=0
+want ticketed "$WORK/tkt.srv" "as account 202" \
+	"the room did not say who seat 1 is (the Rust client's Auth went nowhere)" || tg=0
+# 101 出现两次：入座一次、重连一次。只出现一次的话，重连那次握手没带上票
+# —— 而房间放它进来了。
+n=$(grep -c "as account 101" "$WORK/tkt.srv")
+if [ "$n" -ne 2 ]; then
+	no ticketed "account 101 appears $n time(s) in the room's log, want 2 (join + rejoin)"
+	tg=0
+fi
+[ $tg -eq 1 ] && ok ticketed "Go + Rust clients signed in, seat 0 rejoined on the same ticket, $GOLDEN"
+
+# ── 21. ticket-takeover ─────────────────────────────────────────
+#
+# 第 18 条的那个场景，换成带票：席位 1 掉线，账号 303 拿着一张
+# `takeover=1` 的票接手。这一条是 `-allow-takeover` 欠下的那笔账的
+# 绿的一半 —— 有了身份之后托管还能用。红的一半是第 26 条。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-allow-takeover -ticket-key "$KEY_PUB" >"$WORK/ttk.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 \
+	--ticket "$WORK/t.a101.s0" >"$WORK/ttk.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-ticket "$WORK/t.a202.s1" -leave-at "$REJOIN_AT" >"$WORK/ttk.c1a" 2>&1
+c1acode=$?
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --resume \
+	--ticket "$WORK/t.a303.s1.tk" >"$WORK/ttk.c1b" 2>&1
+c1bcode=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+tt=1
+zero ticket-takeover "$srvcode" "roomd" || tt=0
+zero ticket-takeover "$c0code" "seat 0 (bot)" || tt=0
+zero ticket-takeover "$c1acode" "seat 1 (roomcli, the one that leaves)" || tt=0
+zero ticket-takeover "$c1bcode" "seat 1 (bot, account 303, the one that takes over)" || tt=0
+want ticket-takeover "$WORK/ttk.srv" "(it had 0) as account 303" \
+	"the room did not record account 303 taking over seat 1" || tt=0
+# 带票的房间**不许**打那行警告：那行话说的是"谁都能认领空席位"，
+# 而这里不再是真的。反过来第 18 条断言它**必须**打。
+if grep -q "WARNING" "$WORK/ttk.srv"; then
+	no ticket-takeover "the room warned about an open takeover although it checks tickets"
+	tt=0
+fi
+bot_endgame ticket-takeover "$WORK/ttk.srv" "$WORK/ttk.c0" "$WORK/ttk.c1b" || tt=0
+[ $tt -eq 1 ] && ok ticket-takeover "account 303 took over seat 1 on a takeover ticket, winner=$(field "$WORK/ttk.srv" winner)"
+
+# ── 22–25. 坏票（必须红）────────────────────────────────────────
+#
+# 闸 7/8 的形状："坏客户端死了，**而服务端活着**"。四个坏客户端排队撞
+# 同一个房间（每个都在握手上退 2、不占席位），然后两个好客户端把 golden
+# 那一局打完。
+#
+# 一个房间而不是四个：每条闸自己的断言只看**自己那一种**拒绝在服务端
+# 日志里出现恰好一次，所以拆掉其中一条检查只会让它自己那条闸红，不会
+# 把别的闸拖下水 —— 变异验证要的就是这个。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	-ticket-key "$KEY_PUB" >"$WORK/bad.srv" 2>&1 &
+srv=$!
+sleep 1
+bad_ticket() { # bad_ticket <gate> <roomcli args...>
+	local gate=$1
+	shift
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" "$@" \
+		>"$WORK/$gate.bad" 2>&1
+	echo $? >"$WORK/$gate.code"
+}
+bad_ticket no-ticket -seat 0
+# 第 70 个字节在**签名**里（正文是 0..40）。翻正文的一位也会被拒，但
+# 翻签名的一位才证明"签名被验了" —— 一个只看格式的房间拒不了它。
+bad_ticket bad-sig -seat 0 -ticket "$WORK/t.a101.s0" -ticket-flip 70
+# 一张真的、没过期的票，但它是给席位 1 的。
+bad_ticket wrong-seat -seat 0 -ticket "$WORK/t.a202.s1"
+bad_ticket expired -seat 0 -ticket "$WORK/t.a101.s0.exp"
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 \
+	-ticket "$WORK/t.a101.s0" >"$WORK/bad.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-ticket "$WORK/t.a202.s1" >"$WORK/bad.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+for pair in no-ticket:NoTicket bad-sig:BadTicket wrong-seat:TicketScope expired:TicketExpired; do
+	gate=${pair%%:*}
+	reason=${pair#*:}
+	good=1
+	code=$(cat "$WORK/$gate.code")
+	nonzero "$gate" "$code" "the bad client" || good=0
+	if [ "$code" -ne 2 ]; then
+		no "$gate" "the bad client exited $code, want 2 (a handshake refusal)"
+		good=0
+	fi
+	want "$gate" "$WORK/$gate.bad" "Reject $reason" \
+		"the client was not answered with Reject($reason)" || good=0
+	# 服务端那一侧**恰好一次**：零次 = 这条检查没在服务端发生；两次 =
+	# 流水线发的那条 `Hello` 又被拒了一遍（`seatConn.refused` 那段注释）。
+	n=$(grep -c "Reject $reason to seat" "$WORK/bad.srv")
+	if [ "$n" -ne 1 ]; then
+		no "$gate" "the room logged Reject $reason $n time(s), want exactly 1"
+		good=0
+	fi
+	zero "$gate" "$srvcode" "roomd (it must survive a bad ticket)" || good=0
+	zero "$gate" "$c0code" "seat 0" || good=0
+	zero "$gate" "$c1code" "seat 1" || good=0
+	want "$gate" "$WORK/bad.srv" "hash  $GOLDEN  OK" \
+		"the match did not finish after the bad tickets" || good=0
+	[ $good -eq 1 ] && ok "$gate" "Reject($reason), client exit 2, the match still ran"
+done
+
+# ── 26. takeover-no-cap（必须红）────────────────────────────────
+#
+# 第 21 条的场景，但接手那张票**没有** `takeover=1`。房间开着
+# `-allow-takeover` —— 门是开的，这张票没被允许走它。
+#
+# 没有这一条的那天，把 `core/host.go` 里查 `CapTakeover` 的那一行删掉
+# 不会让任何东西变红：第 21 条照样绿（它的票本来就有那一位），而
+# "任何一张这个席位的票都能接手"就悄悄成真了。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -ticks "$OFF_TICKS" \
+	-allow-takeover -ticket-key "$KEY_PUB" >"$WORK/nocap.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 \
+	--ticket "$WORK/t.a101.s0" >"$WORK/nocap.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	-ticket "$WORK/t.a202.s1" -leave-at "$REJOIN_AT" >"$WORK/nocap.c1a" 2>&1
+c1acode=$?
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --resume \
+	--ticket "$WORK/t.a303.s1" >"$WORK/nocap.c1b" 2>&1
+c1bcode=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+nc=1
+nonzero takeover-no-cap "$c1bcode" "the bot that tried to take over" || nc=0
+if [ "$c1bcode" -ne 2 ]; then
+	no takeover-no-cap "the taking-over bot exited $c1bcode, want 2 (a handshake refusal)"
+	nc=0
+fi
+want takeover-no-cap "$WORK/nocap.c1b" "Reject TicketScope" \
+	"the server did not answer with Reject(TicketScope)" || nc=0
+zero takeover-no-cap "$srvcode" "roomd (it must survive a refused takeover)" || nc=0
+zero takeover-no-cap "$c1acode" "seat 1 (roomcli, the one that leaves)" || nc=0
+zero takeover-no-cap "$c0code" "seat 0 (an untouched seat must stay green)" || nc=0
+want takeover-no-cap "$WORK/nocap.srv" "diverged=0 rejects=1" \
+	"the room did not record exactly one rejection" || nc=0
+[ $nc -eq 1 ] && ok takeover-no-cap "-allow-takeover on, ticket without takeover=1: Reject(TicketScope), exit 2"
+
+kill "$GATED_PID" 2>/dev/null
+GATED_PID=
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -810,4 +1072,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (10 green + 9 that had to be red)"
+echo "roomd-gates: $pass gates passed (12 green + 14 that had to be red)"
