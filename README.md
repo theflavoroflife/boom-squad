@@ -155,7 +155,7 @@ replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 录像被改过了却放得一字不差。那不是假警报，是这条检查第一次真的说了话：
 **"改了一个字节"不等于"改了这一局"**。
 
-`State` 现在是 **531,248 B**（地形 524,288 B + 其余 6,960 B），所以宿主
+`State` 现在是 **531,504 B**（地形 524,288 B + 其余 7,216 B；击退之前是 531,248 B），所以宿主
 侧**不许**走值语义：`State` 是 `Pod` 因而是 `Copy`，一次不小心的赋值就是
 一次 531 KB 的拷贝。所有分配点走 `bytemuck::zeroed_box`，不走
 `Box::new(T::zeroed())` —— 后者先在栈上造一份再搬进堆里，而 wasm 的默认
@@ -689,7 +689,51 @@ MMR 和逐人战绩还没做。
 - [ ] `apid` 的 HTTP 层没有测试
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
-- [ ] §20.10 的 bitset 闸：要等有装饰物内容
+- [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
+- [ ] 装饰物：`TestBuyCosmetic` 只在 CI 跑；`append-only.sh` 在 GitLab 的默认克隆深度（20）
+      之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过
+
+### 装饰物（§20.6）
+
+```bash
+curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetics
+curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127.0.0.1:7960/v1/cosmetic/buy?id=hat_party'
+```
+
+- id 表在 `content/cosmetics.txt`（一行一个），**行号就是 bit 下标**；拥有什么存成
+  `player_cosmetic.owned` 一个 `BYTEA` bitset —— 一次读、一个列（§20.6）
+- 那张表**永久只许追加**：`scripts/append-only.sh` 拿这次推送之前的那个提交来比，
+  旧的 id 序列不是新的前缀就红。重排一次的后果不是报错，是有人的帽子变成了别人的墓碑
+- 价钱在 `svc/econ/cosmetic.go` 的 `CosmeticPrices`（金币）；表里有、价钱表里没有的 id
+  是"不卖"（活动送的）。买的形状和 `Purchase` 一样：幂等闸门第一句、条件 UPDATE 扣金币、
+  同一个事务里置位；已经有了就在扣钱**之前**拒（409）
+- 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子**
+
+## 击退 + 手雷弹跳（M6 第一刀）
+
+被爆炸打到的虫子会飞起来：背离爆心、带一点向上的分量，初速度和这次掉的血成正比
+（`KNOCK_PER_HP`，上限 `KNOCK_MAX`，都在 `crates/sim/src/worm.rs`）。飞行受重力、
+一像素一探地走（子步进，和抛射物同一个理由），**碰到任何东西就结束**，交回给下落
+规则 —— 落地伤害从飞行的**最高点**算。回合要等所有虫子都不飞了才换手。
+
+- `Worm` 16 → 32 B（`flying` + 定点的飞行位置和速度），`State` 531,248 → 531,504 B。
+  三处编译期断言（`State`、`UndoLog`、非地形头）一起红、一起改 —— 没有别的东西悄悄变了大小
+- **golden 哈希变了两次**：`0xe77e7b8f50af16a3` → `0x5c8c9a4c6e192304`（击退）→
+  `0x92bf2abba928c032`（手雷弹跳，武器表多了一位，`M0_WEAPONS_HASH` 也跟着变成
+  `0x9dd5a23d2800d3b3`）。`sim::golden::M0_HASH` 的历史表里各记了一行。
+  击退带来的时间线变化只有一处：tick 214 多了一次 `WormDamaged 3`：
+  回合 2 自伤的那只虫子被炸飞、落地摔掉 3 点。回合边界（169 / 245 / 384 / 455 / 815）
+  一个都没动，所以闸表里那些量出来的 tick 都还成立
+- 原生 / wasm / FFI 三条路径重跑过，新哈希逐位一致（`sim-check`、`wazero-check`、`wazero-ffi`）
+
+**手雷弹跳**：武器表的新位 `W_BOUNCE`（`crates/sim/src/weapon.rs`），手雷带着它。引信
+还在走的时候撞地形不爆：速度沿地形法线（`Terrain::normal_at`，3×3 Sobel）反射、再减半
+（`BOUNCE_KEEP`），引信到点才空爆；撞到虫子照样爆。没有引信的武器带着这一位撞地就爆 ——
+否则它会永远弹下去。golden 场景里那颗手雷是高抛空爆、没碰过地，所以弹跳这条路径只有
+`tests/projectile.rs` 的两条测试在跑。
+
+`KNOCK_PER_HP = 0.1 px/tick/HP` 和 `BOUNCE_KEEP = 0.5` 都是**占位手感值**，没有调过。在窗口里打几炮看看
+（`cargo run -p sim-dev`），太飘或太沉就改那一个常量 —— 改了会再改一次 golden 哈希。
 
 ## 不许做的事
 

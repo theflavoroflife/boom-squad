@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"gitlab.papegames.com/xingyin/boom-squad/content"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
 )
 
@@ -154,5 +155,65 @@ func TestSettleOnce(t *testing.T) {
 	}
 	if bad, err := e.Reconcile(ctx); err != nil || len(bad) != 0 {
 		t.Fatalf("reconcile after settlement: %v %+v", err, bad)
+	}
+}
+
+// 不要 PG：商城里的每一件装饰物都必须真的在 content/cosmetics.txt 里。
+func TestCosmeticPricesNameRealCosmetics(t *testing.T) {
+	for id, price := range CosmeticPrices {
+		if content.CosmeticBit(id) < 0 {
+			t.Errorf("%s is for sale but is not in content/cosmetics.txt", id)
+		}
+		if price <= 0 {
+			t.Errorf("%s has price %d", id, price)
+		}
+	}
+}
+
+// 不要 PG：bitset 的两个小函数。
+func TestBitset(t *testing.T) {
+	var b []byte
+	for _, i := range []int{0, 7, 8, 21} {
+		b = setBit(b, i)
+	}
+	for i := range 24 {
+		want := i == 0 || i == 7 || i == 8 || i == 21
+		if hasBit(b, i) != want {
+			t.Errorf("bit %d = %v, want %v", i, hasBit(b, i), want)
+		}
+	}
+	if hasBit(nil, 0) || hasBit(b, 999) {
+		t.Error("bits past the end must read as not owned")
+	}
+}
+
+// TestBuyCosmetic：用对局奖励的金币买一顶帽子；再买一次被拒且不扣钱；对账为 0。
+func TestBuyCosmetic(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	p := newPlayer(30)
+	if _, err := e.Purchase(ctx, p, "coins_100", "gems-to-coins"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Purchase(ctx, p, "coins_100", "gems-to-coins-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.BuyCosmetic(ctx, p, "hat_party", "hat-1"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := e.Wallet(ctx, p)
+	if _, err := e.BuyCosmetic(ctx, p, "hat_party", "hat-2"); !errors.Is(err, ErrAlreadyOwned) {
+		t.Fatalf("buying an owned hat gave %v, want ErrAlreadyOwned", err)
+	}
+	after, _ := e.Wallet(ctx, p)
+	if after != before {
+		t.Fatalf("a refused purchase moved the wallet: %+v → %+v", before, after)
+	}
+	owned, err := e.Cosmetics(ctx, p)
+	if err != nil || len(owned) != 1 || owned[0] != "hat_party" {
+		t.Fatalf("owned = %v (%v), want [hat_party]", owned, err)
+	}
+	if bad, err := e.Reconcile(ctx); err != nil || len(bad) != 0 {
+		t.Fatalf("reconcile: %v %+v", err, bad)
 	}
 }

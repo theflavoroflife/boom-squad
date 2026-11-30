@@ -108,8 +108,57 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/wallet", s.wallet)
 	mux.HandleFunc("/v1/purchase", s.purchase)
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
+	mux.HandleFunc("/v1/cosmetics", s.cosmetics)
+	mux.HandleFunc("/v1/cosmetic/buy", s.buyCosmetic)
 	mux.HandleFunc("/v1/battle/start", s.battleStart)
 	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
+}
+
+// cosmetics 是 `GET /v1/cosmetics`：拥有的装饰物 id，一行一个。
+func (s *server) cosmetics(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	ids, err := s.econ.Cosmetics(r.Context(), p)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for _, id := range ids {
+		fmt.Fprintln(w, id)
+	}
+}
+
+// buyCosmetic 是 `POST /v1/cosmetic/buy?id=hat_party`（`Idempotency-Key` 必填），金币付。
+func (s *server) buyCosmetic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	id, key := r.URL.Query().Get("id"), r.Header.Get("Idempotency-Key")
+	wal, err := s.econ.BuyCosmetic(r.Context(), p, id, key)
+	switch {
+	case errors.Is(err, econ.ErrDuplicate):
+		fmt.Fprintln(w, "duplicate")
+	case errors.Is(err, econ.ErrAlreadyOwned):
+		http.Error(w, "already owned", http.StatusConflict)
+	case errors.Is(err, econ.ErrNotForSale):
+		http.Error(w, "not for sale", http.StatusNotFound)
+	case errors.Is(err, econ.ErrInsufficient):
+		http.Error(w, "insufficient balance", http.StatusPaymentRequired)
+	case err != nil && key == "":
+		http.Error(w, "Idempotency-Key header is required", http.StatusBadRequest)
+	case err != nil:
+		fail(w, err)
+	default:
+		logf("cosmetic player=%d id=%s", p, id)
+		fmt.Fprintf(w, "coins %d\ngems %d\n", wal.Coins, wal.Gems)
+	}
 }
 
 // isService 是"这个请求带着服务凭据"。失败时已经写好了回答。

@@ -1,0 +1,10 @@
+# 装饰物 id 表（OVERVIEW §20.6）。一行一个 id，**行号（从 0 数，不算注释和空行）就是 bit 下标**。
+#
+# 这张表永久 append-only：只许在末尾加行。重排、删除、复用一个 id 会让已经买了
+# 某件东西的玩家变成拥有另一件 —— scripts/append-only.sh 在 CI 里拿上一个提交的
+# 这个文件来比，不是前缀就红。
+hat_party
+hat_crown
+grave_cross
+grave_rock
+skin_gold

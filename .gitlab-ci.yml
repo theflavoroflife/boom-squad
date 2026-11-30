@@ -142,6 +142,11 @@ lint:
     # sim-dev 要 X11/Wayland 的开发包，在容器里装它们只为了 lint 一个
     # 没有游戏逻辑的调试工具，不值得（§9.4）。
     - cargo clippy --all-targets --workspace --exclude sim-dev -- -D warnings
+    # 装饰物 id 表只许追加（§20.6 / §20.10 第五道闸）。比的是这次推送之前的那个提交。
+    - |
+      BASE="$CI_COMMIT_BEFORE_SHA"
+      case "$BASE" in ""|0000000000000000000000000000000000000000) BASE=HEAD~1 ;; esac
+      BASE="$BASE" bash scripts/append-only.sh
 
 # ── 第 1 列：原生 x86_64 Linux ───────────────────────────────────────
 

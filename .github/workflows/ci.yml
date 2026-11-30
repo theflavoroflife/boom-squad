@@ -61,16 +61,27 @@ env:
 
 jobs:
   lint:
-    name: fmt + clippy
+    name: fmt + clippy + append-only content
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # append-only.sh 要拿上一次推送之前的那个提交来比。浅克隆拿不到它，
+          # 而那个脚本拿不到历史时是失败，不是跳过。
+          fetch-depth: 0
       - uses: ./.github/actions/rust
       - run: cargo fmt --all --check
       # `-D warnings`：clippy 的警告在这个仓库里是错误。
       # sim-dev 要 X11/Wayland 的开发包，在 Linux runner 上装它们
       # 只为了 lint 一个没有游戏逻辑的调试工具，不值得。
       - run: cargo clippy --all-targets --workspace --exclude sim-dev -- -D warnings
+      # 装饰物 id 表只许追加（§20.6 / §20.10 第五道闸）。比的是**这次推送之前**的
+      # 那个提交，不是 HEAD~1：一次推好几个提交时，中间那个提交里的重排也要抓到。
+      - name: cosmetic ids are append-only
+        run: |
+          BASE="${{ github.event.before }}"
+          case "$BASE" in ""|0000000000000000000000000000000000000000) BASE=HEAD~1 ;; esac
+          BASE="$BASE" bash scripts/append-only.sh
 
   native:
     name: native ${{ matrix.target }}
