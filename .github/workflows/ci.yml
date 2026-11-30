@@ -172,7 +172,7 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (8 green + 8 that must be red)
+    name: roomd gates (10 green + 9 that must be red)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -187,10 +187,11 @@ jobs:
 
       - run: cargo build --release -p sim-ffi --target wasm32-unknown-unknown
 
-      # 闸表后四条用的那个原生客户端（原生 sim + Rust 手抄的协议）。
+      # 闸表用的两个原生客户端：`room-check`（原生 sim + Rust 手抄的协议）
+      # 和 `bot-seat`（第 17–19 条：输入来自它自己的搜索，不来自剧本）。
       # 这个 job 自己有 Rust，所以直接编；GitLab 那份的 `roomd:gates`
       # 镜像里没有 cargo，那边是从 `wasm:build` 当 artifact 递过去的。
-      - run: cargo build --release -p roomnet
+      - run: cargo build --release -p roomnet -p bot-seat
 
       # 跳过 = 失败。`worms/room_test.go` 的 `testModule` 在本地找不到
       # `sim_ffi.wasm` 时跳过（那种红会被人学会忽略），而一个在 CI 里也
@@ -209,7 +210,7 @@ jobs:
             exit 1
           fi
 
-      # 八条绿 + 八条**必须红**。后八条红不了，前八条绿就不说明任何事情。
+      # 十条绿 + 九条**必须红**。后九条红不了，前十条绿就不说明任何事情。
       - name: roomd gate table
         run: bash scripts/roomd-gates.sh
 
