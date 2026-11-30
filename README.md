@@ -613,6 +613,23 @@ matchd 不带 `-dev` 时，排队必须带会话：它问 gated `whoami` 拿号�
 会话**去要那个人的票，自己不持有任何能替真人签票的凭据。收到 `?account=` 是
 401，不是忽略。
 
+**Steam 平台**（`hosts/gated/steam.go`）：
+
+```bash
+go run ./hosts/gated -db … -steam-key steam.key -steam-appid 480 …
+# 客户端：POST /v1/signin?platform=steam&ticket=<GetAuthTicketForWebApi 的票，十六进制>
+```
+
+gated 拿票去问 Steam Web API（`ISteamUserAuth/AuthenticateUserTicket`，身份串
+`boom-squad-gated`），回来的 SteamID 就是外部 ID，之后走和 `dev` 平台同一个 `SignIn`。
+票不对 401（让玩家重新拿）、VAC / 发行商封禁 403、Steam 连不上 502 —— 而且 502 的回答里
+**不带 key**（Go 的 HTTP 错误会带 URL，URL 里有 key）。家庭共享时账号跟**玩的那个人**
+（`steamid`），不跟拥有者。key 从文件读，不进 argv。
+
+**今天只在一个假的 Steam API 上测过**（`steam_test.go`：同一个 SteamID 两次登录是同一个
+号、三种拒绝、key 不外泄）。真测要 App ID 和发行商 Web API key；客户端那一侧（从 Steam
+客户端拿票）要 Steamworks SDK，还没接。
+
 **存储有两份实现：内存和 PostgreSQL。** 一套一致性测试对两份跑同样的断言（首登
 建号、再登同号、不同平台不同号、会话往返、到期即失效、伪造被拒、50 路并发首登
 恰好一个号）。**开发机上不装 PG**（一个决定），所以 PG 那一份只在 CI 里跑：

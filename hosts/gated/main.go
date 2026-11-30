@@ -72,6 +72,11 @@ func main() {
 	serviceTok := flag.String("service-token", "",
 		"account mode: the credential matchd uses for bot tickets (from -gen-service-token)")
 	genService := flag.String("gen-service-token", "", "write a new service credential to FILE, then exit")
+	steamKey := flag.String("steam-key", "",
+		"account mode: a file holding the Steam publisher Web API key (enables platform=steam)")
+	steamApp := flag.String("steam-appid", "", "account mode: the Steam App ID (with -steam-key)")
+	steamAPI := flag.String("steam-api", "https://partner.steam-api.com",
+		"account mode: the Steam Web API root (tests point it at a fake)")
 	flag.Parse()
 
 	if *genService != "" {
@@ -117,6 +122,12 @@ func main() {
 		}
 		defer store.Close()
 		a := &accounts{store: store, priv: priv, allowDevSign: *allowDevSignin}
+		if a.steam, err = loadSteamConfig(*steamAPI, *steamKey, *steamApp); err != nil {
+			die("steam: %v", err)
+		}
+		if a.steam.enabled() {
+			logf("steam    platform on, app %s", *steamApp)
+		}
 		if *serviceTok != "" {
 			if a.service, err = LoadServiceToken(*serviceTok); err != nil {
 				die("-service-token: %v", err)

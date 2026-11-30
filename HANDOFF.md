@@ -97,7 +97,8 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "37 gates passed"
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
 2. ~~客户端界面~~ ✅ 只读部分：`sim-dev --match --name` 显示钱包 / 等级分 / 装饰物和一局的差值
    （窗口里买东西、换装饰物没做；本机没 PG 跑不起 apid，所以没在本机真看到过）
-3. Steam 登录平台（需要用户给 App ID 和 Web API key 才能真测）
+3. ~~Steam 登录平台~~ ✅ 服务端那一半：`gated -steam-key -steam-appid`，只在假 Steam API 上测过；
+   客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的，清单在 `README.md`「经济 → 待验证」）：

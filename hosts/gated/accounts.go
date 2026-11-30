@@ -46,6 +46,7 @@ type accounts struct {
 	priv         ed25519.PrivateKey
 	service      []byte // nil = 没有服务凭据：bot 票一张都签不出
 	allowDevSign bool
+	steam        steamConfig // 零值 = steam 平台没开
 }
 
 // GenerateServiceToken 写一个新的服务凭据（32 字节，十六进制，0600）。
@@ -103,20 +104,46 @@ func (a *accounts) signin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	platform, id := q.Get("platform"), q.Get("id")
-	switch {
-	case platform == "dev" && !a.allowDevSign:
-		http.Error(w, "the dev platform is off (gated -allow-dev-signin)", http.StatusForbidden)
-		return
-	case platform != "dev":
-		// `steam` 是下一个平台（`AuthenticateUserTicket`），插进同一个 SignIn。
-		http.Error(w, fmt.Sprintf("platform %q is not supported yet", platform), http.StatusBadRequest)
-		return
-	case id == "" || len(id) > 64:
-		http.Error(w, "id must be 1..64 characters", http.StatusBadRequest)
+	platform := q.Get("platform")
+	ctx := r.Context()
+	// 每个平台只回答一件事：它担保的外部 ID 是什么。之后全部一样（`Store.SignIn`）。
+	var id string
+	switch platform {
+	case "dev":
+		if !a.allowDevSign {
+			http.Error(w, "the dev platform is off (gated -allow-dev-signin)", http.StatusForbidden)
+			return
+		}
+		id = q.Get("id")
+		if id == "" || len(id) > 64 {
+			http.Error(w, "id must be 1..64 characters", http.StatusBadRequest)
+			return
+		}
+	case "steam":
+		if !a.steam.enabled() {
+			http.Error(w, "the steam platform is off (gated -steam-key / -steam-appid)", http.StatusForbidden)
+			return
+		}
+		sid, err := a.steam.authenticate(ctx, q.Get("ticket"))
+		switch {
+		case errors.Is(err, errSteamBanned):
+			logf("signin   steam refused: %v", err)
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		case errors.Is(err, errSteamRefused):
+			logf("signin   steam refused: %v", err)
+			http.Error(w, "steam did not accept the ticket — get a new one", http.StatusUnauthorized)
+			return
+		case err != nil:
+			logf("signin   steam: %v", err)
+			http.Error(w, "cannot reach steam right now", http.StatusBadGateway)
+			return
+		}
+		id = sid
+	default:
+		http.Error(w, fmt.Sprintf("platform %q is not supported", platform), http.StatusBadRequest)
 		return
 	}
-	ctx := r.Context()
 	player, created, err := a.store.SignIn(ctx, platform, id)
 	if err != nil {
 		a.fail(w, "signin", err)
