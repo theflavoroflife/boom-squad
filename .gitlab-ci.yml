@@ -330,10 +330,10 @@ roomd:gates:
     # 只是跳过的测试**等于没有测试**。这个变量就是那条机制的开关。
     WORMS_REQUIRE_WASM: "1"
     POSTGRES_PASSWORD: gates
-    # 同一条机制，给 PG：`hosts/gated/store_test.go` 在没有 `GATED_PG` 时
-    # 只跑内存那份 —— 在这里那就是一次失败，不是一次跳过。
-    GATED_PG: "postgres://postgres:gates@postgres:5432/postgres?sslmode=disable"
-    GATED_REQUIRE_PG: "1"
+    # 同一条机制，给 PG：`hosts/gated` 和 `svc/econ` 的 PG 测试在没有 `PG_TEST_URL` 时
+    # 跳过 —— 在这里那就是一次失败，不是一次跳过。
+    PG_TEST_URL: "postgres://postgres:gates@postgres:5432/postgres?sslmode=disable"
+    PG_REQUIRED: "1"
     # 闸表里那个账号模式的 gated 也连它（第 32–37 条）。
     GATED_DB: "postgres://postgres:gates@postgres:5432/postgres?sslmode=disable"
   script:
@@ -343,7 +343,7 @@ roomd:gates:
     # 票据那七条要的 `curl` 这个镜像自带（buildpack-deps 那一层）。
     - chmod +x target/release/room-check target/release/bot-seat
 
-    - go test ./core/... ./worms/... ./hosts/...
+    - go test ./core/... ./worms/... ./hosts/... ./svc/...
 
     # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
     #

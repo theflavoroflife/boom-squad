@@ -1,0 +1,128 @@
+package econ
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+
+	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
+)
+
+// TestNoSkuSellsGemsForCoins：`coins → gems` 永久禁止（§20.1）。不要 PG。
+func TestNoSkuSellsGemsForCoins(t *testing.T) {
+	for id, s := range SKUs {
+		if s.PriceIn == Coins && s.GrantIn == Gems {
+			t.Errorf("sku %s sells gems for coins — every coin faucet would become a mint", id)
+		}
+		if s.ID != id || s.Price <= 0 || s.GrantCount <= 0 {
+			t.Errorf("sku %s is malformed: %+v", id, s)
+		}
+	}
+}
+
+func setup(t *testing.T) (*Econ, func(gems int64) uint64) {
+	t.Helper()
+	url := pgschema.TestURL(t)
+	ctx := context.Background()
+	pool, err := pgschema.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	e := New(pool)
+	n := 0
+	newPlayer := func(gems int64) uint64 {
+		var id int64
+		if err := pool.QueryRow(ctx, `INSERT INTO player DEFAULT VALUES RETURNING id`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if gems > 0 {
+			n++
+			if _, err := e.GrantIAP(ctx, uint64(id), gems, fmt.Sprintf("%s-seed-%d-%d", t.Name(), id, n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return uint64(id)
+	}
+	return e, newPlayer
+}
+
+// TestConcurrentPurchase 是 §20.10 的并发扣款闸：余额刚好够一次，50 路并发，
+// 成功 = 1，gems = 0。
+func TestConcurrentPurchase(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	p := newPlayer(SKUs["coins_100"].Price)
+	const n = 50
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() {
+			_, errs[i] = e.Purchase(ctx, p, "coins_100", fmt.Sprintf("k%d", i))
+		})
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, ErrInsufficient):
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	w, _ := e.Wallet(ctx, p)
+	if ok != 1 || w.Gems != 0 || w.Coins != 100 {
+		t.Fatalf("%d purchases succeeded, wallet %+v; want exactly 1, gems 0, coins 100", ok, w)
+	}
+}
+
+// TestDuplicateDelivery 是 §20.10 的重复投递闸：同一个幂等键第二次来
+// （= Commit 之后连接断了、客户端重试），余额不变。
+func TestDuplicateDelivery(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	p := newPlayer(50)
+	if _, err := e.Purchase(ctx, p, "coins_100", "once"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := e.Wallet(ctx, p)
+	if _, err := e.Purchase(ctx, p, "coins_100", "once"); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("a repeated key gave %v, want ErrDuplicate", err)
+	}
+	receipt := fmt.Sprintf("%s-r-%d", t.Name(), p)
+	if _, err := e.GrantIAP(ctx, p, 7, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.GrantIAP(ctx, p, 7, receipt); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("a repeated receipt gave %v, want ErrDuplicate", err)
+	}
+	after, _ := e.Wallet(ctx, p)
+	if after.Coins != before.Coins || after.Gems != before.Gems+7 {
+		t.Fatalf("wallet went %+v → %+v; the duplicates must not have moved anything", before, after)
+	}
+}
+
+// TestReconcileAfterWorkload 是 §20.10 的对账闸：一批混合负载之后，
+// SUM(ledger) != balance 的行数 = 0。
+func TestReconcileAfterWorkload(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	for i := range 5 {
+		p := newPlayer(int64(30 + i*40))
+		for j := range 6 {
+			_, _ = e.Purchase(ctx, p, "coins_100", fmt.Sprintf("w%d", j))
+		}
+		_, _ = e.Purchase(ctx, p, "coins_1200", "big")
+	}
+	bad, err := e.Reconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) != 0 {
+		t.Fatalf("%d wallet rows disagree with their ledger: %+v", len(bad), bad)
+	}
+}

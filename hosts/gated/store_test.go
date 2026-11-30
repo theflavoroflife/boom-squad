@@ -13,23 +13,23 @@ import (
 
 // stores 是要跑一致性测试的全部实现。
 //
-// 内存那份永远跑。PG 那份在设了 `GATED_PG`（一个连接串）时跑；
-// `GATED_REQUIRE_PG=1` 时**没设就是失败**，不是跳过 —— 这个仓库在开发机上
+// 内存那份永远跑。PG 那份在设了 `PG_TEST_URL`（一个连接串）时跑；
+// `PG_REQUIRED=1` 时**没设就是失败**，不是跳过 —— 这个仓库在开发机上
 // 不装 PG（一个决定），所以 PG 路径唯一跑的地方是 CI，而一个在 CI 里也只是
 // 跳过的测试等于没有测试（`WORMS_REQUIRE_WASM` 的同一条机制）。
 func stores(t *testing.T) map[string]Store {
 	t.Helper()
 	out := map[string]Store{"memory": newMemStore()}
-	url := os.Getenv("GATED_PG")
+	url := os.Getenv("PG_TEST_URL")
 	if url == "" {
-		if os.Getenv("GATED_REQUIRE_PG") == "1" {
-			t.Fatal("GATED_REQUIRE_PG=1 but GATED_PG is not set: the PostgreSQL store would go untested")
+		if os.Getenv("PG_REQUIRED") == "1" {
+			t.Fatal("PG_REQUIRED=1 but PG_TEST_URL is not set: the PostgreSQL store would go untested")
 		}
 		return out
 	}
 	pg, err := openPG(context.Background(), url)
 	if err != nil {
-		t.Fatalf("GATED_PG is set but: %v", err)
+		t.Fatalf("PG_TEST_URL is set but: %v", err)
 	}
 	t.Cleanup(pg.Close)
 	out["postgres"] = pg

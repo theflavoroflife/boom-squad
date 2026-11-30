@@ -644,6 +644,42 @@ alice 再登录还是同一个号码；alice 的票是凭她的会话签的）+ 
 路由和 matchd 的排队路由今天只有闸表在验。⑤⑥ 的 PG 那一半（去掉
 `ON CONFLICT`、去掉 `expires_at > $2`）只在 CI 里够得着，这台机器上没有验过。
 
+## 经济（M5 第四刀）
+
+`svc/econ`（库）+ `hosts/apid`（服务）：OVERVIEW §20.3–§20.5 的钱包、流水、购买事务。
+**只有 PostgreSQL 实现** —— 这里的正确性就是 PG 的事务语义（条件 UPDATE、行锁、
+CHECK、ON CONFLICT），一个用锁模拟的内存版本在并发闸上永远是绿的。
+
+```bash
+go run ./hosts/apid -db postgres://… -gate http://127.0.0.1:7900 -allow-dev-iap
+# 全部要 Authorization: Session <hex>（gated 登录拿到的会话）
+curl -X POST -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/dev/iap?gems=50&order=test-1'
+curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: k1' 'http://127.0.0.1:7960/v1/purchase?sku=coins_100'
+curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/wallet
+go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 余额，有不符退 1
+```
+
+- 表在 `svc/pgschema/schema/002_economy.sql`，和 gated 的账号表是**同一条迁移序列**
+  （`player_currency REFERENCES player`，§20.3）
+- 购买：第一句是幂等闸门（`ON CONFLICT DO NOTHING`，同一个键第二次什么都不做）；
+  扣款是条件 UPDATE（`WHERE 余额 + delta >= 0`，兼做余额检查，没有先读后写）；扣钱和
+  发货在一个事务里
+- 商城只卖 `gems → coins`；`coins → gems` 永久禁止（§20.1），`TestNoSkuSellsGemsForCoins` 守着
+- `/v1/dev/iap` 是真钱入口的替身：真的收据校验要 Steam 平台，现在直接信任调用方
+
+**开发机上没有 PG**（一个决定），所以经济的测试在本机跳过、只在 CI 里跑
+（`PG_REQUIRED=1` 让缺席判失败）。
+
+### 待验证（"先快速开发、验证靠后"欠下的）
+
+- [ ] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）从没跑过
+- [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
+      对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
+- [ ] `apid` 的 HTTP 层没有测试
+- [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
+      存储，不经过它；CI 的闸表会经过）
+- [ ] §20.10 的 bitset 闸：要等有装饰物内容
+
 ## 不许做的事
 
 - `sim` 里出现浮点 —— 由 `no_std` + `deny(clippy::float_arithmetic)` + `Fx`

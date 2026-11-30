@@ -3,101 +3,31 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"embed"
 	"errors"
-	"fmt"
-	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
 )
 
-// schema 是全部迁移，按文件名顺序应用。嵌进二进制：gated 和它要的表
-// 是同一个版本的东西，不存在"二进制新、schema 旧"的那种部署。
-//
-//go:embed schema/*.sql
-var schema embed.FS
-
-// pgStore 是 `Store` 的 PostgreSQL 实现。
+// pgStore 是 `Store` 的 PostgreSQL 实现。表和迁移在 `svc/pgschema`（和 apid 的
+// 经济表是同一条迁移序列）。
 //
 // **这条路径在开发机上不跑**（本机不装 PG，是一个决定）。它在 CI 里跑：
-// 一致性测试在 `GATED_REQUIRE_PG=1` 时没有 PG 就判失败，闸表的 gated 在
+// 一致性测试在 `PG_REQUIRED=1` 时没有 PG 就判失败，闸表的 gated 在
 // CI 里连的是一个 PG 服务容器。
 type pgStore struct {
 	pool *pgxpool.Pool
 }
 
 func openPG(ctx context.Context, url string) (*pgStore, error) {
-	pool, err := pgxpool.New(ctx, url)
+	pool, err := pgschema.Open(ctx, url)
 	if err != nil {
-		return nil, err
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("postgres: %w", err)
-	}
-	if err := migrate(ctx, pool); err != nil {
-		pool.Close()
 		return nil, err
 	}
 	return &pgStore{pool: pool}, nil
-}
-
-// migrate 按顺序应用还没应用过的迁移，每个一个事务。
-//
-// 不引入迁移工具：这里要的只是"按文件名顺序、每个只跑一次"，而一个工具的
-// 全部其余功能（回滚、分支、校验和）都是这个仓库目前不需要的东西。
-// `pg_advisory_xact_lock` 让两个同时启动的 gated 排队，而不是一起建同一张表。
-func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	files, err := schema.ReadDir("schema")
-	if err != nil {
-		return err
-	}
-	names := make([]string, 0, len(files))
-	for _, f := range files {
-		names = append(names, f.Name())
-	}
-	sort.Strings(names)
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7900)`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx,
-		`CREATE TABLE IF NOT EXISTS schema_version (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
-		return err
-	}
-	var have int
-	if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_version`).Scan(&have); err != nil {
-		return err
-	}
-	for _, name := range names {
-		v, err := strconv.Atoi(strings.SplitN(name, "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("schema/%s: a migration must start with its number", name)
-		}
-		if v <= have {
-			continue
-		}
-		body, err := schema.ReadFile("schema/" + name)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, string(body)); err != nil {
-			return fmt.Errorf("schema/%s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_version (version) VALUES ($1)`, v); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }
 
 // SignIn：先查；没有就在**一个事务里**建 player 并认领 (platform, external_id)。
