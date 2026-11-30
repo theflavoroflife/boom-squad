@@ -59,6 +59,11 @@ pub const W_CLUSTER: u8 = 1 << 2;
 /// 角度没用。炸弹就是这把武器本身（一颗普通的、碰到就炸的弹）。
 pub const W_AIRSTRIKE: u8 = 1 << 3;
 
+/// `flags` 的位：传送。和空袭一样，力度条 = 目标横坐标；当前虫子落到那一列**最上面的
+/// 一块站得住的地方**（从顶往下扫）。不出弹。那一列没有落脚处（空、或者只有水下）
+/// = 打不出去，回合不消耗。
+pub const W_TELEPORT: u8 = 1 << 4;
+
 /// 一把武器的全部模拟参数。16 字节。
 ///
 /// **这里只有影响模拟的字段。** 名字、图标、音效、弹道拖尾全部不在
@@ -144,6 +149,12 @@ impl Weapon {
     #[inline]
     pub const fn airstrike(&self) -> bool {
         self.flags & W_AIRSTRIKE != 0
+    }
+
+    /// 传送（见 [`W_TELEPORT`]）。
+    #[inline]
+    pub const fn teleport(&self) -> bool {
+        self.flags & W_TELEPORT != 0
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -309,6 +320,18 @@ impl WeaponTable {
             carve: 255,
             effects: 0,
             flags: W_WIND | W_AIRSTRIKE,
+            _pad: 0,
+        };
+        // 6 —— 传送（M6）。不炸、不伤；`max_power` 只是让它可选。
+        t.slots[6] = Weapon {
+            max_power: Fx::ONE,
+            blast_r: 0,
+            blast_core: 0,
+            damage: 0,
+            fuse: 0,
+            carve: 0,
+            effects: 0,
+            flags: W_TELEPORT,
             _pad: 0,
         };
         // 4 —— 集束炸弹的子弹。`max_power = 0`：不能被选中、不能被直接发射

@@ -37,7 +37,10 @@ use crate::trig::{self, Angle};
 use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
-use crate::worm::{Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, MAX_WORMS};
+use crate::worm::{
+    fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, MAX_WORMS,
+    WORM_H, WORM_HALF_W,
+};
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
 /// 所有速度的单位都是 px/tick，重力是 px/tick²。
@@ -156,6 +159,32 @@ fn fire(s: &mut State) {
     if !w.is_valid() {
         // 武器表里没这把 → 打不出去。见 `Weapon::is_valid` 的注释：
         // 一个配置错误不该有能力造出一发永远不动的炮弹。
+        return;
+    }
+
+    if w.teleport() {
+        // 力度条 = 目标列。从顶往下找第一个"身体放得下、脚下有地"的 y —— 也就是那一列
+        // 的地表（上面全是空气，放得下但站不住）。水面以下不算落脚处。
+        let tx = ((s.turn.power as i32) * WORLD_W / 65_536)
+            .clamp(WORM_HALF_W, WORLD_W - 1 - WORM_HALF_W);
+        let water = s.water_level();
+        let mut y = WORM_H;
+        while y < WORLD_H {
+            if water != 0 && y >= water {
+                return;
+            }
+            if fits_at(&s.terrain, tx, y) && supported_at(&s.terrain, tx, y) {
+                let worm = &mut s.worms[slot];
+                worm.x = tx as i16;
+                worm.y = y as i16;
+                worm.falling = 0;
+                worm.flying = 0;
+                worm.fall_from = y as i16;
+                s.turn.fired = 1;
+                return;
+            }
+            y += 1;
+        }
         return;
     }
 

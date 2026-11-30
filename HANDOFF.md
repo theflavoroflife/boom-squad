@@ -83,7 +83,7 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
    一变，闸表里 `TURNS` / `REJOIN_AT` / `CMP_AT` 都要重新确认
 5. 跑 §3 的确定性三件套 + 闸表
 
-当前值：`M0_HASH = 0x53af3d71202b3caf`，内容指纹 `0xd57e17b0870b62e6`，
+当前值：`M0_HASH = 0x5ff25e9b7c0b34c6`，内容指纹 `0x27c31ef82f829d7f`，
 `State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 60 个。
 
 **改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
@@ -95,7 +95,7 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
 等级分 + 战绩、装饰物 bitset）；M6 第一刀的玩法（击退、手雷弹跳、集束炸弹、岛屿地图 + 水、
-规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5）；内容经 `Welcome` 下发（`roomd -rules`）；`sim-dev` 显示账号；Steam 平台的
+规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5，传送 = 武器槽 6）；内容经 `Welcome` 下发（`roomd -rules`）；`sim-dev` 显示账号；Steam 平台的
 服务端。12 格确定性矩阵在 GitHub Actions 上全绿（含 darwin）。
 
 **进行中 / 用户排好的顺序**（用户说"按顺序做，不要轻易停下来"）：
@@ -106,8 +106,8 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
 3. ~~Steam 登录平台~~ ✅ 服务端那一半：`gated -steam-key -steam-appid`，只在假 Steam API 上测过；
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
-5. Steam 用户说"先放一放"；之后选的是玩法：~~跳跃 + 空袭~~ ✅。玩法方向还能做的：
-   bot 学会跳 / 空袭、绳索 / 传送等需要目标点的道具（`InputFrame.x/y` 就是为它们留的）
+5. Steam 用户说"先放一放"；之后选的是玩法：~~跳跃 + 空袭~~ ✅、~~传送~~ ✅。玩法方向还能做的：
+   bot 学会跳 / 空袭 / 传送、绳索等需要目标点的道具（`InputFrame.x/y` 就是为它们留的）
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的，清单在 `README.md`「经济 → 待验证」）：
 经济 / 结算 / 等级分 / 装饰物的 PG 测试只在 CI 跑；§20.10 的配对验证（拆掉机制必须变红）

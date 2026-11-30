@@ -232,13 +232,14 @@ impl Controls {
             });
         }
 
-        // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）。
+        // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）、6 键对槽 6（传送）。
         for (i, k) in [
             (0, Key::Key1),
             (1, Key::Key2),
             (2, Key::Key3),
             (3, Key::Key4),
             (5, Key::Key5),
+            (6, Key::Key6),
         ] {
             if w.is_key_pressed(k, KeyRepeat::No) {
                 out.push(InputFrame::select(0, slot, i));

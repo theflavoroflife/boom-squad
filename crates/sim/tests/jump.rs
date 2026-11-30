@@ -1,4 +1,4 @@
-//! 跳跃 + 空袭（M6）。golden 场景两样都没用 —— 这两条路径只有这里在跑。
+//! 跳跃 + 空袭 + 传送（M6）。golden 场景都没用 —— 这几条路径只有这里在跑。
 
 use sim::event::{EventKind, EventSink};
 use sim::state::State;
@@ -176,4 +176,67 @@ fn an_airstrike_drops_five_bombs() {
     // —— 横跨大约 ±40 像素 —— 而不是落在目标正中。
     let span = impacts.iter().max().unwrap() - impacts.iter().min().unwrap();
     assert!(span >= 60, "5 颗炸弹只横跨 {span} 像素：{impacts:?}");
+}
+
+/// 传送：力度条选列，虫子落在那一列的地表上 —— 站得住、身体不卡在地里、不掉血、
+/// 回合往下走（和开了一炮一样）。
+#[test]
+fn a_teleport_lands_on_the_surface_of_the_chosen_column() {
+    let mut h = H::new();
+    let (w, team) = h.me();
+    h.step(&[
+        InputFrame::select(0, team, 6),
+        InputFrame::aim(0, team, 0, 40_000),
+        InputFrame::fire(0, team),
+    ]);
+    let tx = 40_000 * sim::state::WORLD_W / 65_536;
+    let worm = h.st.worms[w];
+    assert_eq!(worm.x as i32, tx, "没传到目标列");
+    assert!(
+        sim::worm::fits_at(&h.st.terrain, tx, worm.y as i32),
+        "传进了地里"
+    );
+    assert!(
+        sim::worm::supported_at(&h.st.terrain, tx, worm.y as i32),
+        "传到了半空"
+    );
+    // 是**最上面**那块落脚处：往上一格都站不住了。
+    for y in sim::worm::WORM_H..worm.y as i32 {
+        assert!(
+            !(sim::worm::fits_at(&h.st.terrain, tx, y)
+                && sim::worm::supported_at(&h.st.terrain, tx, y)),
+            "y={y} 就能站，却传到了更低的 {}",
+            worm.y
+        );
+    }
+    assert_ne!(h.st.turn.phase(), Some(TurnPhase::Aiming), "传送该消耗回合");
+    for _ in 0..30 {
+        h.step(&[]);
+    }
+    assert_eq!(h.st.worms[w].y, worm.y, "传过去之后又掉了");
+    assert!(
+        !h.log
+            .iter()
+            .any(|(_, e)| e.kind == EventKind::WormDamaged as u8),
+        "传送掉了血"
+    );
+}
+
+/// 那一列唯一的落脚处在水下 → 传不过去：虫子不动，`fired` 不置（回合不算用掉）。
+#[test]
+fn a_teleport_into_the_water_is_refused() {
+    let mut h = H::new();
+    let (w, team) = h.me();
+    h.st.water = 1;
+    h.st.rules.water_y = sim::worm::WORM_H + 1; // 水面高过整张图的地表
+    let before = h.st.worms[w];
+    h.step(&[
+        InputFrame::select(0, team, 6),
+        InputFrame::aim(0, team, 0, 40_000),
+        InputFrame::fire(0, team),
+    ]);
+    assert_eq!(h.st.turn.fired, 0, "传进水里却算开过火了");
+    assert_eq!(h.st.worms[w].x, before.x);
+    // 不断言相位：水面抬到这么高，这一 tick 里所有虫子都淹死了，回合照样进 Settling。
+    // 断言的是开火那一步 —— `fired` 还是 0，虫子没被挪走。
 }
