@@ -134,6 +134,11 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
 9. **改了 sim 之后跑闸表前，wasm 和原生 release 两样都要重编**（`room-check` / `bot-seat`）。
    只重编 wasm 的话，`mixed` 起的一串闸全红，日志里是 `Hello says behavior=<旧哈希>` +
    `BehaviorSkew` —— 看起来像协议坏了，其实是二进制旧了。
+10. **闸表跑的时候别同时编译 / 跑 release 测试。** 机器一忙，一个本该合法的帧会晚到、
+    被 `BadStamp` 拒掉，`stamp-tick` 这种"只该拒一帧"的闸就红（`rejects=2`、哈希不是
+    golden）。看到 `rejects` 比预期多一帧，先怀疑负载，在空机器上重跑。
+11. **bot 的默认预算必须盖得住默认网格**（加武器网格就涨）。写死的预算会让后几把
+    武器根本不被搜、而什么都不红 —— 现在有测试钉着。
 
 ## 7. 和用户合作的方式
 

@@ -83,11 +83,13 @@ const STEP_BUDGET: u32 = u32::MAX;
 /// 表现成"CI 跑满它自己的超时"的那天，日志里什么都没有。
 const MATCH_PATIENCE: Duration = Duration::from_secs(90);
 
-/// 搜索网格。和 `bot-match` 那张**同一个**（3 件武器 × 9 个角度 × 3 档
-/// 力度 = 81），于是 `bot-match` 打出来的平衡性数字能解释这里的 bot
+/// 搜索网格。和 `bot-match` 那张**同一个**（瞄准的武器 × 9 个角度 × 3 档
+/// 力度，加上空袭 / 传送 × 8 列），于是 `bot-match` 打出来的平衡性数字能解释这里的 bot
 /// 为什么这么打。两边各取一套网格的话，两边的数字就只是碰巧都挺好看。
 const ANGLE_STEP: u16 = 64;
 const POWER_LEVELS: u16 = 3;
+/// 空袭 / 传送搜几列（和 `tests/bot.rs` 的 `small` 一样）。
+const TARGET_COLUMNS: u16 = 8;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -262,6 +264,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         max_rollout_ticks: 300,
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
+        target_columns: TARGET_COLUMNS,
     };
     let grid = bot::candidates(c.state(), &cfg).len();
 

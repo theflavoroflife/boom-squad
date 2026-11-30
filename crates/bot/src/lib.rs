@@ -333,12 +333,23 @@ pub struct BotConfig {
     pub angle_step: u16,
     /// 力度分几档。
     pub power_levels: u16,
+    /// 要目标列的武器（空袭、传送）搜多少列。它们不看角度，所以不走
+    /// 角度 × 力度那张网格 —— 走那张的话每把都是 33 × 8 个候选、其中 32 / 33
+    /// 是重复的，而真正有用的落点只有 8 个。
+    pub target_columns: u16,
 }
 
 impl Default for BotConfig {
     fn default() -> BotConfig {
         BotConfig {
-            // 默认网格是 3 × 33 × 8 = 792 个候选，而这个预算盖得住整张网格
+            // 默认网格是 4 × 33 × 8（瞄准的武器）+ 2 × 32（要目标列的武器）
+            // = 1120 个候选，`tests/bot.rs::the_default_budget_covers_the_default_grid`
+            // 钉着这个预算盖得住它。
+            //
+            // （原来是 3 × 33 × 8 = 792。加了集束、空袭、传送之后网格涨到 1584，
+            // 预算还是 792 —— 后三把武器根本没被搜，而什么都没红。）
+            //
+            // 这个预算盖得住整张网格
             // （而不是三分之二）—— 一个被截断的搜索只搜到左半边的角度，
             // 那是一种**看不出来**的弱：它不报错，只是打得偏。
             //
@@ -346,12 +357,13 @@ impl Default for BotConfig {
             // 单次推演最多存下 4 / 128 块瓦片（16 KB，而不是 519 KB）。
             // 于是出货侧按 50 ms 计预算是富余的，而 `Budget::Nodes(792)`
             // 在任何机器上都是同一个搜索 —— 这才是默认值该有的性质。
-            budget: Budget::Nodes(792),
+            budget: Budget::Nodes(1120),
             noise: 0,
             order: Order::Fixed,
             max_rollout_ticks: 300,
             angle_step: 16,
             power_levels: 8,
+            target_columns: 32,
         }
     }
 }
@@ -489,8 +501,21 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
     let astep = cfg.angle_step.max(1) as u32;
     let levels = cfg.power_levels.max(1) as u32;
     let mut out = Vec::new();
+    let cols = cfg.target_columns.max(1) as u32;
     for w in 0..MAX_WEAPONS as u16 {
-        if !state.weapons.get(w).is_valid() {
+        let weapon = state.weapons.get(w);
+        if !weapon.is_valid() {
+            continue;
+        }
+        if weapon.airstrike() || weapon.teleport() {
+            // 力度 = 目标横坐标。每一列取它那一段的中点，角度无所谓（填 0）。
+            for i in 0..cols {
+                out.push(Candidate {
+                    weapon: w,
+                    angle: 0,
+                    power: ((2 * i + 1) * 65_536 / (2 * cols)) as u16,
+                });
+            }
             continue;
         }
         let mut a = ANGLE_LO;

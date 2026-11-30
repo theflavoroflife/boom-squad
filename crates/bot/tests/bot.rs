@@ -27,7 +27,7 @@ use sim::{EventSink, InputFrame, Scratch, State};
 
 /// 闸里用的小网格：每件可选武器 × 9 个角度 × 3 档力度（[`grid`] 个候选）。
 ///
-/// 比默认网格（792）小一个数量级，而且**预算盖得住整个网格** ——
+/// 比默认网格（1120）小一个数量级，而且**预算盖得住整个网格** ——
 /// 一个被预算截断的搜索只搜到左半边的角度，那样的 bot 打不过基线，
 /// 而那会让最后一条闸红得毫无信息。
 fn small(budget: u32) -> BotConfig {
@@ -38,6 +38,45 @@ fn small(budget: u32) -> BotConfig {
         max_rollout_ticks: 240,
         angle_step: 64,
         power_levels: 3,
+        target_columns: 8,
+    }
+}
+
+/// 默认预算盖得住默认网格。网格是数出来的（武器表一变它就变），预算是写死的 ——
+/// 这条就是那两者之间的绳子。加了第 5、6 把武器之后它们之间断过一次：网格
+/// 1584、预算 792，后几把武器没被搜，而什么都没红。
+#[test]
+fn the_default_budget_covers_the_default_grid() {
+    let mut st = bytemuck::zeroed_box::<State>();
+    st.load_default_content();
+    let cfg = BotConfig::default();
+    let n = bot::candidates(&st, &cfg).len() as u32;
+    assert_eq!(
+        cfg.budget,
+        Budget::Nodes(n),
+        "默认网格 {n} 个候选，预算不等于它"
+    );
+}
+
+/// 要目标列的武器（空袭、传送）每把恰好 `target_columns` 个候选，落点两两不同。
+#[test]
+fn targeted_weapons_search_columns_not_angles() {
+    let mut st = bytemuck::zeroed_box::<State>();
+    st.load_default_content();
+    let cfg = small(0);
+    for w in [5u16, 6] {
+        let mut p: Vec<u16> = bot::candidates(&st, &cfg)
+            .into_iter()
+            .filter(|c| c.weapon == w)
+            .map(|c| c.power)
+            .collect();
+        assert_eq!(p.len(), cfg.target_columns as usize, "武器 {w}");
+        p.dedup();
+        assert_eq!(
+            p.len(),
+            cfg.target_columns as usize,
+            "武器 {w} 有重复的落点"
+        );
     }
 }
 

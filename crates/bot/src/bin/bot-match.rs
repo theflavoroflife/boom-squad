@@ -1,7 +1,7 @@
 //! # bot-match —— 把一局真的打完，然后问两个问题
 //!
 //! ```text
-//! bot-match 81 candidates/turn  budget 81  lang=en
+//! bot-match 124 candidates/turn  budget 124  lang=en
 //! match    map 0xa17e0001  bot seat 0  winner team  0  turns  18  nodes  891  unknown 0  OK
 //! match    map 0xa17e0001  bot seat 1  winner team  1  turns  17  nodes  810  unknown 0  OK
 //! …
@@ -40,12 +40,14 @@ use bot::driver::{self, Seat};
 use bot::{BotConfig, Budget, Order};
 use sim::state::SimSpec;
 
-/// 和 `tests/bot.rs` 里那张一样：3 件武器 × 9 个角度 × 3 档力度 = 81。
+/// 和 `tests/bot.rs` 里那张一样：瞄准的武器 × 9 个角度 × 3 档力度，加上要目标列的武器 × 8 列。
 ///
 /// 两处同一个网格，是为了 `bot-match` 打出来的那几个数能解释闸为什么绿 ——
 /// 换一个网格，"8 胜 0 负"就不再是那条闸量出来的那件事。
 const ANGLE_STEP: u16 = 64;
 const POWER_LEVELS: u16 = 3;
+/// 空袭 / 传送搜几列（和 `tests/bot.rs` 的 `small` 一样）。
+const TARGET_COLUMNS: u16 = 8;
 
 /// 地图种子的来头：`0xA17E_0001` 和 golden 那张地图同源（`M0_MAP_SEED`），
 /// 往后顺着加。**不随机取** —— 一个每次换种子的平衡性报告，前后两次
@@ -64,7 +66,9 @@ const SIM_SEED: u64 = 0x5EED_0001;
 
 fn main() {
     let mut seeds: u32 = 4;
-    let mut budget: u32 = 81;
+    // 0 = 整张网格（数出来的，不是写死的 —— 写死的 81 在加武器那天过期过：网格
+    // 124、预算 81，后几把武器没被搜）。
+    let mut budget: u32 = 0;
     let mut max_ticks: u32 = 12_000;
     let mut verbose = false;
 
@@ -97,12 +101,13 @@ fn main() {
     let cfg = BotConfig {
         // 墙上时间预算在这儿也不用：这个 bin 的输出要能和上一次比
         // （平衡性报告的全部用处），而按时间计预算的两次跑搜的候选数不同。
-        budget: Budget::Nodes(budget),
+        budget: Budget::Nodes(if budget == 0 { u32::MAX } else { budget }),
         noise: 0,
         order: Order::Fixed,
         max_rollout_ticks: 300,
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
+        target_columns: TARGET_COLUMNS,
     };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
@@ -110,8 +115,9 @@ fn main() {
         bot::candidates(&st, &cfg).len()
     };
 
+    let shown = if budget == 0 { grid as u32 } else { budget };
     println!(
-        "bot-match {} candidates/turn  budget {budget}  lang={}",
+        "bot-match {} candidates/turn  budget {shown}  lang={}",
         grid,
         lang.tag()
     );
@@ -130,6 +136,9 @@ fn main() {
     let mut base_dealt = 0i64;
     let mut stalled = 0u32;
     let mut tiles_peak = 0u32;
+    // bot 每次开火选的是哪把（它每一发前都发一帧 `select`）。平衡性报告用：
+    // 一把从来没被选过的武器，要么是没被搜到，要么是它不值得用。
+    let mut picks = [0u32; sim::weapon::MAX_WEAPONS];
 
     for i in 0..seeds {
         let seed = map_seed(i);
@@ -144,6 +153,14 @@ fn main() {
             bot_dealt += i64::from(o.damage_taken[1 - bot_seat]);
             base_dealt += i64::from(o.damage_taken[bot_seat]);
             tiles_peak = tiles_peak.max(o.tiles_peak);
+            for f in &o.log {
+                if f.slot as usize == bot_seat
+                    && f.kind == sim::IntentKind::UseItem as u8
+                    && (f.weapon as usize) < picks.len()
+                {
+                    picks[f.weapon as usize] += 1;
+                }
+            }
             match o.winner {
                 w if w == bot_seat as i32 => bot_wins += 1,
                 -1 => stalled += 1,
@@ -177,6 +194,15 @@ fn main() {
     }
 
     let matches = seeds * 2;
+    if verbose {
+        let used: Vec<String> = picks
+            .iter()
+            .enumerate()
+            .filter(|(_, &n)| n > 0)
+            .map(|(w, n)| format!("{w}:{n}"))
+            .collect();
+        println!("weapons  bot picks by slot  {}", used.join("  "));
+    }
     println!(
         "replay   {matches} matches, {diverged} diverged  tiles_peak {tiles_peak}/128   {}",
         if diverged == 0 { "OK" } else { "FAIL" }
