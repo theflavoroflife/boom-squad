@@ -31,10 +31,10 @@
 //! 按住 ↑ 不会因此慢 6 倍：那由 [`crate::controls`] 里的合成缓冲负责，
 //! 而那份代码热座模式也在跑（`grace = 0` 时它是恒等变换）。
 
-use loc::{fmt1, fmt2, Lang, Msg};
+use loc::{fmt1, fmt2, fmtn, Lang, Msg};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use roomnet::client::{Client, Config, Notice};
 use roomnet::wire::NetError;
@@ -53,8 +53,93 @@ const STEP_BUDGET: u32 = 8;
 
 /// 跑一局联机对战。退出码和 `room-check` 同一套：
 /// 0 = 正常，1 = 这个客户端自己查出的失败，2 = 连不上 / 被拒。
-pub fn run(lang: Lang, addr: &str, room: u64, seat: u8, ticket: Option<Vec<u8>>) -> ExitCode {
-    match play(lang, addr, room, seat, ticket) {
+/// 账号那一侧（`--match --name` 时才有）：经济服务的地址、会话、开局前的样子。
+pub struct AccountCtx {
+    api: String,
+    session: Vec<u8>,
+    before: roomnet::Account,
+}
+
+impl AccountCtx {
+    /// 问一次 `apid`。连不上就打一行说明、返回 `None` —— 账号服务挂了不该让人打不了。
+    pub fn fetch(lang: Lang, api: &str, session: &[u8]) -> Option<AccountCtx> {
+        match roomnet::account(api, session) {
+            Ok(a) => {
+                print_account(lang, &a);
+                Some(AccountCtx {
+                    api: api.to_string(),
+                    session: session.to_vec(),
+                    before: a,
+                })
+            }
+            Err(e) => {
+                println!(
+                    "{}",
+                    fmt1(Msg::DevAccountUnavailable.get(lang), &e.to_string())
+                );
+                None
+            }
+        }
+    }
+
+    /// 一局打完再问一次，打出差值。结算是房间收场**之后**异步上报的，所以等它：
+    /// 场数涨了就是结算到了，最多等 5 秒。
+    fn after_match(&self, lang: Lang) {
+        let mut last = None;
+        for _ in 0..10 {
+            if let Ok(a) = roomnet::account(&self.api, &self.session) {
+                let settled = a.games > self.before.games;
+                last = Some(a);
+                if settled {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if let Some(a) = last {
+            println!(
+                "{}",
+                fmtn(
+                    Msg::DevAccountAfter.get(lang),
+                    &[
+                        &self.before.coins.to_string(),
+                        &a.coins.to_string(),
+                        &self.before.mmr.to_string(),
+                        &a.mmr.to_string(),
+                    ],
+                )
+            );
+            print_account(lang, &a);
+        }
+    }
+}
+
+fn print_account(lang: Lang, a: &roomnet::Account) {
+    println!(
+        "{}",
+        fmtn(
+            Msg::DevAccount.get(lang),
+            &[
+                &a.coins.to_string(),
+                &a.gems.to_string(),
+                &a.mmr.to_string(),
+                &a.games.to_string(),
+                &a.wins.to_string(),
+                &a.cosmetics.join(", "),
+            ],
+        )
+    );
+}
+
+pub fn run(
+    lang: Lang,
+    addr: &str,
+    room: u64,
+    seat: u8,
+    ticket: Option<Vec<u8>>,
+    acct: Option<AccountCtx>,
+) -> ExitCode {
+    match play(lang, addr, room, seat, ticket, acct) {
         Ok(code) => code,
         // 版本/行为倾斜在窗口里也必须是一次**响亮**的失败（§5.6），
         // 不是一个空窗口。
@@ -78,6 +163,7 @@ fn play(
     room: u64,
     seat: u8,
     ticket: Option<Vec<u8>>,
+    acct: Option<AccountCtx>,
 ) -> Result<ExitCode, NetError> {
     // 握手。开局契约（`SimSpec` + 地图种子）来自 `Welcome`，**不是**本机的
     // `golden::setup` —— 窗口里显示的是服务端那一局。
@@ -226,8 +312,14 @@ fn play(
         // `controls.requested`。按住 ↑ 的时候这两个数会差一个确认窗口 ——
         // 看得见那个差，正是这一行和旁边那个 `lag` 的用处（`main.rs`
         // 同一处注释）。
+        // 账号（`--match --name`）：开局前的钱包和等级分。一局之内不变 ——
+        // 结算在收场之后。
+        let acct_hud = acct
+            .as_ref()
+            .map(|a| format!("coins {} rating {}  ", a.before.coins, a.before.mmr))
+            .unwrap_or_default();
         window.set_title(&format!(
-            "sim-dev — seat {}  tick {}  lag {}  turn {} {} worm {}  aim {}/{}  pow {}  wpn {}  proj {}  {}  hash {:#018x}",
+            "sim-dev — {acct_hud}seat {}  tick {}  lag {}  turn {} {} worm {}  aim {}/{}  pow {}  wpn {}  proj {}  {}  hash {:#018x}",
             cl.seat(),
             cl.tick(),
             lag,
@@ -279,6 +371,11 @@ fn play(
             cl.turns_compared(),
             cl.hash()
         );
+        if cl.done() {
+            if let Some(a) = &acct {
+                a.after_match(lang);
+            }
+        }
         return Ok(ExitCode::SUCCESS);
     }
     for f in &fails {

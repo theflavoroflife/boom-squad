@@ -38,6 +38,7 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 
 /// 支持的语言。
@@ -168,6 +169,12 @@ pub enum Msg {
     DevQueueing,
     /// `{0}` = 名字，`{1}` = player id
     DevSignedIn,
+    /// `{0}` 金币 `{1}` 钻石 `{2}` 等级分 `{3}` 场数 `{4}` 胜场 `{5}` 装饰物（逗号分隔）
+    DevAccount,
+    /// `{0}` → `{1}` 金币，`{2}` → `{3}` 等级分
+    DevAccountAfter,
+    /// `{0}` = 原因
+    DevAccountUnavailable,
 }
 
 impl Msg {
@@ -208,7 +215,7 @@ impl Msg {
             ],
             Msg::DevUsage => [
                 "usage: sim-dev [--islands] [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
-                 \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--lang en|zh]\n\
+                 \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
                  clock, every turn played on the same keyboard.\n\
@@ -225,7 +232,7 @@ impl Msg {
                  have already requested, not from the confirmed state, so it tracks\n\
                  the keyboard; everything else is one confirmation window behind.",
                 "用法：sim-dev [--islands] [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
-                 \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--lang en|zh]\n\
+                 \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
                  都在同一个键盘上打。\n\
@@ -330,6 +337,18 @@ impl Msg {
                 "-- signed in as {0} (player {1})",
                 "-- 已登录为 {0}（玩家 {1}）",
             ],
+            Msg::DevAccount => [
+                "-- account: {0} coins, {1} gems, rating {2} ({3} games, {4} wins), owns [{5}]",
+                "-- 账号：{0} 金币、{1} 钻石，等级分 {2}（{3} 场 {4} 胜），拥有 [{5}]",
+            ],
+            Msg::DevAccountAfter => [
+                "-- after the match: coins {0} -> {1}, rating {2} -> {3}",
+                "-- 这一局之后：金币 {0} -> {1}，等级分 {2} -> {3}",
+            ],
+            Msg::DevAccountUnavailable => [
+                "-- account service unavailable ({0}); playing without it",
+                "-- 账号服务连不上（{0}）；不看账号照样打",
+            ],
             Msg::DevOnlineServerOwns => [
                 "-- this match belongs to the server; R does nothing here",
                 "-- 这一局归服务端；R 在这里什么都不做",
@@ -346,6 +365,15 @@ pub fn fmt1(template: &str, a: &str) -> String {
 /// 填两个占位符。
 pub fn fmt2(template: &str, a: &str, b: &str) -> String {
     template.replace("{0}", a).replace("{1}", b)
+}
+
+/// 填 `{0}`、`{1}`、… 任意多个占位符。
+pub fn fmtn(template: &str, args: &[&str]) -> String {
+    let mut out = String::from(template);
+    for (i, a) in args.iter().enumerate() {
+        out = out.replace(&format!("{{{i}}}"), a);
+    }
+    out
 }
 
 /// 从命令行参数里取出 `--lang`，并把它从参数表里摘掉。
@@ -408,6 +436,9 @@ mod tests {
             Msg::DevOnlineServerOwns,
             Msg::DevQueueing,
             Msg::DevSignedIn,
+            Msg::DevAccount,
+            Msg::DevAccountAfter,
+            Msg::DevAccountUnavailable,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

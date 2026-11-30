@@ -247,6 +247,9 @@ struct Args {
     gate: String,
     /// `--islands`：热座用岛屿地图（有水）。
     islands: bool,
+    /// `--api`：经济服务（`apid`）。`--match --name` 时登录之后问它钱包和等级分，
+    /// 一局打完再问一次，打出差值。连不上就不看，照样打。
+    api: String,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -278,6 +281,7 @@ fn parse_args() -> Args {
         name: None,
         gate: "http://127.0.0.1:7900".to_string(),
         islands: false,
+        api: "http://127.0.0.1:7960".to_string(),
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -287,7 +291,7 @@ fn parse_args() -> Args {
         let mut value = String::new();
         if matches!(
             name.as_str(),
-            "connect" | "seat" | "room" | "match" | "account" | "name" | "gate"
+            "connect" | "seat" | "room" | "match" | "account" | "name" | "gate" | "api"
         ) {
             i += 1;
             match args.get(i) {
@@ -304,6 +308,7 @@ fn parse_args() -> Args {
             "name" => a.name = Some(value),
             "gate" => a.gate = value,
             "islands" => a.islands = true,
+            "api" => a.api = value,
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
@@ -336,6 +341,7 @@ fn bail(lang: Lang, msg: String) -> ! {
 fn main() -> ExitCode {
     let a = parse_args();
     if let Some(url) = &a.matchq {
+        let mut acct = None;
         let who = match &a.name {
             Some(name) => match roomnet::signin(&a.gate, name) {
                 Ok((player, session)) => {
@@ -343,6 +349,7 @@ fn main() -> ExitCode {
                         "{}",
                         fmt2(Msg::DevSignedIn.get(a.lang), name, &player.to_string())
                     );
+                    acct = online::AccountCtx::fetch(a.lang, &a.api, &session);
                     roomnet::Who::Session(session)
                 }
                 Err(e) => {
@@ -354,7 +361,7 @@ fn main() -> ExitCode {
         };
         println!("{}", fmt1(Msg::DevQueueing.get(a.lang), url));
         return match roomnet::queue(url, &who) {
-            Ok(q) => online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket)),
+            Ok(q) => online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket), acct),
             Err(e) => {
                 eprintln!("sim-dev: {e}");
                 ExitCode::from(2)
@@ -364,7 +371,7 @@ fn main() -> ExitCode {
     match &a.connect {
         // 联机。退出码有意义（和 `room-check` 同一套），所以 `main` 返回
         // `ExitCode` 而不是 `()`：一局以分叉结束的对战必须让 shell 知道。
-        Some(addr) => online::run(a.lang, addr, a.room, a.seat, None),
+        Some(addr) => online::run(a.lang, addr, a.room, a.seat, None, None),
         None => hot_seat(a.lang, a.islands),
     }
 }

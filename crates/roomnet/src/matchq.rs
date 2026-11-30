@@ -96,8 +96,69 @@ pub fn signin(gate: &str, name: &str) -> NetResult<(u64, Vec<u8>)> {
     Ok((player.ok_or_else(bad)?, session.ok_or_else(bad)?))
 }
 
+/// 一个玩家在经济服务（`apid`）那边的样子：钱包、等级分、拥有的装饰物。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Account {
+    pub coins: i64,
+    pub gems: i64,
+    pub mmr: i64,
+    pub games: i64,
+    pub wins: i64,
+    pub cosmetics: Vec<String>,
+}
+
+/// 问 `apid` 这个会话的钱包、等级分、装饰物（三次 GET）。
+pub fn account(api: &str, session: &[u8]) -> NetResult<Account> {
+    let auth = format!("Session {}", hex(session));
+    let get = |path: &str| -> NetResult<String> {
+        let (status, body) = request("GET", api, path, Some(&auth), Duration::from_secs(5))?;
+        if status != 200 {
+            return Err(NetError::Protocol(format!(
+                "{api}{path} answered {status}: {}",
+                body.trim()
+            )));
+        }
+        Ok(body)
+    };
+    let mut a = Account::default();
+    for body in [get("/v1/wallet")?, get("/v1/profile")?] {
+        for line in body.lines() {
+            let Some((k, v)) = line.split_once(' ') else {
+                continue;
+            };
+            let n: i64 = v.trim().parse().unwrap_or(0);
+            match k {
+                "coins" => a.coins = n,
+                "gems" => a.gems = n,
+                "mmr" => a.mmr = n,
+                "games" => a.games = n,
+                "wins" => a.wins = n,
+                _ => {}
+            }
+        }
+    }
+    a.cosmetics = get("/v1/cosmetics")?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    Ok(a)
+}
+
 /// 一次 HTTP/1.0 POST，返回状态码和正文。只认 `http://`。
 fn post(
+    base: &str,
+    path: &str,
+    auth: Option<&str>,
+    patience: Duration,
+) -> NetResult<(u16, String)> {
+    request("POST", base, path, auth, patience)
+}
+
+/// 一次 HTTP/1.0 请求。只认 `http://`，读到对端关连接为止。
+fn request(
+    method: &str,
     base: &str,
     path: &str,
     auth: Option<&str>,
@@ -116,7 +177,7 @@ fn post(
         .unwrap_or_default();
     write!(
         s,
-        "POST {path} HTTP/1.0\r\nHost: {host}\r\n{auth}Content-Length: 0\r\n\r\n"
+        "{method} {path} HTTP/1.0\r\nHost: {host}\r\n{auth}Content-Length: 0\r\n\r\n"
     )?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw)?;
@@ -177,6 +238,67 @@ mod tests {
         assert_eq!(q.addr, "127.0.0.1:7841");
         assert_eq!((q.room, q.seat), (3, 1));
         assert_eq!(q.ticket, vec![0x00, 0xff, 0x10]);
+    }
+
+    /// `account` 对着一个假的 apid（本机 TCP，按路径回答三次）：三个接口的回答都被读进来，
+    /// 会话以 `Authorization: Session <hex>` 带过去。
+    #[test]
+    fn account_reads_wallet_profile_and_cosmetics() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut auths = Vec::new();
+            for _ in 0..3 {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if let Some(v) = h.strip_prefix("Authorization: ") {
+                        auths.push(v.trim().to_string());
+                    }
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                let body = if first.contains("/v1/wallet") {
+                    "coins 230\ngems 7\n"
+                } else if first.contains("/v1/profile") {
+                    "mmr 1016\ngames 3\nwins 2\n"
+                } else {
+                    "hat_party\ngrave_rock\n"
+                };
+                write!(
+                    c,
+                    "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            auths
+        });
+        let a = account(&format!("http://{addr}"), &[0xab, 0x01]).unwrap();
+        assert_eq!(
+            a,
+            Account {
+                coins: 230,
+                gems: 7,
+                mmr: 1016,
+                games: 3,
+                wins: 2,
+                cosmetics: vec!["hat_party".into(), "grave_rock".into()],
+            }
+        );
+        let auths = server.join().unwrap();
+        assert_eq!(
+            auths,
+            vec!["Session ab01"; 3],
+            "every request must carry the session"
+        );
     }
 
     /// 少一行就是错，不是一个零值：一个 `seat` 行丢了的回答被解成
