@@ -25,7 +25,8 @@ import (
 // 握手时和客户端报的那个比，**不一致就拒绝开局**（§5.6：版本倾斜不是要
 // 容忍，是要禁止）。protobuf 式的前向兼容在 lockstep 里是负资产：它把
 // 一次响亮的握手失败变成一次安静的局中不同步。
-const SimVersion = 2
+// 3：`Welcome` 带上了内容（武器表 + 规则表，320 字节），服务端定、客户端原样装。
+const SimVersion = 3
 
 const (
 	// InputFrameBytes 是 §5.1 那 20 个字节。
@@ -35,6 +36,9 @@ const (
 	// SpecBytes 是开局契约（§6.4）。M1 时是 16 —— M2 加了 turn_ticks
 	// 和三个席位字段。
 	SpecBytes = 24
+	// ContentBytes 是内容（武器表 + 规则表，`sim::content::Content`）。宿主**不解**
+	// 它 —— 布局是 sim 的事，宿主只搬这些字节。
+	ContentBytes = 320
 	// FxFracBits 是 Q16.16 的小数位。宿主侧只在开局契约上用到定点数，
 	// 热路径上没有第二处 —— 宿主侧没有物理（§9.4）。
 	FxFracBits = 16
@@ -278,7 +282,7 @@ func DecodeHello(b []byte) (Hello, bool) {
 //	 4 start_tick u32
 //	 8 map_seed   u64
 //	16 spec       [SpecBytes]u8
-const WelcomeBytes = 16 + SpecBytes
+const WelcomeBytes = 16 + SpecBytes + ContentBytes
 
 // Welcome 是开局契约交给客户端的那一份。
 //
@@ -290,6 +294,8 @@ type Welcome struct {
 	StartTick uint32
 	MapSeed   uint64
 	Spec      []byte
+	// Content 是这一局的内容（`sim::content::Content` 的字节），服务端定。
+	Content []byte
 }
 
 func (w Welcome) Encode() []byte {
@@ -298,6 +304,7 @@ func (w Welcome) Encode() []byte {
 	binary.LittleEndian.PutUint32(b[4:], w.StartTick)
 	binary.LittleEndian.PutUint64(b[8:], w.MapSeed)
 	copy(b[16:], w.Spec)
+	copy(b[16+SpecBytes:], w.Content)
 	return b
 }
 
@@ -312,7 +319,8 @@ func DecodeWelcome(b []byte) (Welcome, bool) {
 		Seat:      b[0],
 		StartTick: binary.LittleEndian.Uint32(b[4:]),
 		MapSeed:   binary.LittleEndian.Uint64(b[8:]),
-		Spec:      append([]byte(nil), b[16:]...),
+		Spec:      append([]byte(nil), b[16:16+SpecBytes]...),
+		Content:   append([]byte(nil), b[16+SpecBytes:]...),
 	}, true
 }
 
@@ -458,6 +466,7 @@ func CheckMirror(s simhost.Sizes) []string {
 	cmp("sim_input_frame_size", s.InputFrame, InputFrameBytes)
 	cmp("sim_event_size", s.Event, EventBytes)
 	cmp("sim_spec_size", s.Spec, SpecBytes)
+	cmp("sim_content_size", s.Content, ContentBytes)
 	// 事件缓冲的容量是**算出来的**，所以这里验的是那条公式而不是一个数。
 	if s.EventBuf != 8+s.Event*s.EventCap() {
 		bad = append(bad, fmt.Sprintf(

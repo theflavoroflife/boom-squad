@@ -176,6 +176,8 @@ pub struct Client {
     seat: u8,
     spec: SimSpec,
     map_seed: u64,
+    /// 这一局的内容（来自 `Welcome`）。`verify_replay` 从头重跑时要装**同一份**。
+    content: sim::content::Content,
     start_tick: u32,
 
     /// **下一个**要 step 的 tick。和服务端同一个约定。
@@ -319,7 +321,14 @@ impl Client {
         // 开局那四步在 Rust 侧唯一的一份实现（`replay.rs:400`，
         // `golden::setup` 的本体）。返回值是摆下的虫子数，`0` 是一次失败
         // 而不是一局空对战。
-        if replay::open(&mut state, &spec, w.map_seed) == 0 {
+        // 内容来自服务端（`Welcome`），不是本机的默认值：服务端换了规则表，
+        // 客户端装的必须是同一份字节，否则第 0 tick 就分叉。
+        let content: sim::content::Content = bytemuck::pod_read_unaligned(&w.content);
+        let placed =
+            replay::open_with_content(&mut state, &spec, w.map_seed, &content).map_err(|e| {
+                NetError::Protocol(format!("the Welcome carries invalid content: {e:?}"))
+            })?;
+        if placed == 0 {
             return Err(NetError::Protocol(
                 "the Welcome's SimSpec places zero worms — this match would have no players".into(),
             ));
@@ -351,6 +360,7 @@ impl Client {
             seat: w.seat,
             spec,
             map_seed: w.map_seed,
+            content,
             start_tick: w.start_tick,
             tick: w.start_tick,
             upto: -1,
@@ -818,7 +828,8 @@ impl Client {
             return None;
         }
         let mut s = bytemuck::zeroed_box::<State>();
-        replay::open(&mut s, &self.spec, self.map_seed);
+        // 内容是建局时验过的，这里不会失败。
+        let _ = replay::open_with_content(&mut s, &self.spec, self.map_seed, &self.content);
         // 预填 0xFF 而不是 0：如果 sim 读了自己未写入的 scratch 字节，
         // 这里就会和实时跑出来的哈希不一样（`scratch.rs` 的不变量）。
         let mut scratch = bytemuck::zeroed_box::<Scratch>();

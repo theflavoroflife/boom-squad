@@ -1,0 +1,13 @@
+# 规则文件示例（roomd -rules content/rules-example.txt）。
+#
+# 一行一条 `key = value`，`#` 开头是注释。没写的键保持默认值。值是整数、分数（1/10）
+# 或者至多 4 位的小数（0.25）—— 不经过浮点，同一行文本在每个平台上是同一个定点数。
+# 越界的值在装的那一刻被拒（sim::content::Content::validate）。
+#
+# 键：max_step max_fall fall_speed fall_safe fall_damage_div
+#     knock_per_hp knock_max bounce_keep water_y
+
+# 低重力派对：摔不疼、炸得远。
+fall_safe = 48
+knock_per_hp = 1/5
+knock_max = 12

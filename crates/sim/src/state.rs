@@ -240,8 +240,9 @@ impl State {
     /// 装默认内容：武器表 + 规则表。宿主的 `sim_load_default_weapons` 走的就是它
     /// —— "装内容"是一步，不是两步，于是不存在"装了武器忘了装规则"的那种开局。
     pub fn load_default_content(&mut self) {
-        self.weapons = WeaponTable::m2_default();
-        self.rules = Rules::m6_default();
+        let c = crate::content::Content::default_content();
+        self.weapons = c.weapons;
+        self.rules = c.rules;
     }
 
     /// 水面（像素 y），0 = 没有水。

@@ -113,7 +113,8 @@ import (
 
 // hostSimVersion 是本宿主实现的那个版本。**不一致要拒绝开局，不是容忍**
 // （§5.6：版本倾斜不是要容忍，是要禁止）。
-const hostSimVersion = 2
+// 3：`Welcome` 带内容（武器表 + 规则表）。这个宿主不走联机，但它和 sim 对的是同一个版本号。
+const hostSimVersion = 3
 
 const (
 	inputFrameSize  = 20

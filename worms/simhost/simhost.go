@@ -49,6 +49,7 @@ type Sizes struct {
 	RenderView uint32
 	InputFrame uint32
 	Spec       uint32
+	Content    uint32
 	Turn       uint32
 	WormView   uint32
 	ProjView   uint32
@@ -232,6 +233,8 @@ type layout struct {
 	inputs, inputsLen      uint32
 	segs                   uint32
 	spec                   uint32
+	content                uint32
+	text, textLen          uint32
 	view                   uint32
 	nameBuf, nameBufLen    uint32
 	rpHdr, rpHdrLen        uint32
@@ -298,6 +301,9 @@ func (m *Module) Instance(ctx context.Context, name string) (*Instance, error) {
 	in.l.inputs = in.a.alloc(in.l.inputsLen)
 	in.l.segs = in.a.alloc(8 * s.SegmentCount)
 	in.l.spec = in.a.alloc(s.Spec)
+	in.l.content = in.a.alloc(s.Content)
+	in.l.textLen = rulesTextMax
+	in.l.text = in.a.alloc(in.l.textLen)
 	in.l.view = in.a.alloc(s.RenderView)
 	in.l.nameBuf, in.l.nameBufLen = in.a.alloc(nameBufBytes), nameBufBytes
 	in.l.rpHdrLen = s.ReplayHeader
@@ -394,6 +400,7 @@ func (in *Instance) readSizes() Sizes {
 		RenderView:    in.u32("sim_render_view_size"),
 		InputFrame:    in.u32("sim_input_frame_size"),
 		Spec:          in.u32("sim_spec_size"),
+		Content:       in.u32("sim_content_size"),
 		Turn:          in.u32("sim_turn_size"),
 		WormView:      in.u32("sim_worm_view_size"),
 		ProjView:      in.u32("sim_proj_view_size"),
@@ -423,7 +430,7 @@ func (in *Instance) readSizes() Sizes {
 // 之后。顺序写错的症状是 `sim_place_worms` 返回 0，不是一次报错 ——
 // 而一局没有虫子的对战会在第一次 step 里立刻 `GameOver`，看起来像
 // "回合状态机坏了"。所以 `placed <= 0` 在这里是一次失败。
-func (in *Instance) Open(spec []byte, mapSeed uint64) error {
+func (in *Instance) Open(spec []byte, mapSeed uint64, content []byte) error {
 	if uint32(len(spec)) != in.sizes.Spec {
 		return fmt.Errorf("simhost: the spec is %d bytes, sim_spec_size() is %d",
 			len(spec), in.sizes.Spec)
@@ -438,8 +445,14 @@ func (in *Instance) Open(spec []byte, mapSeed uint64) error {
 	if rc := in.i32("sim_load_test_map", uint64(in.l.state), mapSeed); rc != 0 {
 		return fmt.Errorf("simhost: sim_load_test_map returned %d", rc)
 	}
-	if rc := in.i32("sim_load_default_weapons", uint64(in.l.state)); rc != 0 {
-		return fmt.Errorf("simhost: sim_load_default_weapons returned %d", rc)
+	// 内容：服务端定下的那 `sim_content_size()` 个字节，**先验后装**。
+	if uint32(len(content)) != in.sizes.Content {
+		return fmt.Errorf("simhost: the content is %d bytes, sim_content_size() is %d",
+			len(content), in.sizes.Content)
+	}
+	in.write(in.l.content, content)
+	if rc := in.i32("sim_content_set", uint64(in.l.state), uint64(in.l.content)); rc != 0 {
+		return fmt.Errorf("simhost: sim_content_set returned %d (the content is invalid)", rc)
 	}
 	placed := in.i32("sim_place_worms", uint64(in.l.state), uint64(in.l.spec))
 	if placed <= 0 {
@@ -447,6 +460,43 @@ func (in *Instance) Open(spec []byte, mapSeed uint64) error {
 			"— did the terrain get loaded first?", placed)
 	}
 	return nil
+}
+
+// rulesTextMax 是一份规则文本的上限。规则表只有十来个键，4 KB 已经是注释写满的量。
+const rulesTextMax = 4096
+
+// DefaultContent 是 sim 的默认内容（`sim_content_default`）。
+func (in *Instance) DefaultContent() ([]byte, error) {
+	if rc := in.i32("sim_content_default", uint64(in.l.content)); rc != 0 {
+		return nil, fmt.Errorf("simhost: sim_content_default returned %d", rc)
+	}
+	// **拷一份**：`read` 返回的是线性内存的视图，而 `l.content` 这块下一次
+	// `Open` / `ApplyRulesText` 就会被覆盖 —— 存着视图的调用方会安静地看到
+	// 别的内容。
+	return append([]byte(nil), in.read(in.l.content, in.sizes.Content)...), nil
+}
+
+// ApplyRulesText 把一段规则文本（`key = value`）覆盖到 `content` 上，返回新的内容。
+//
+// 解析在 sim 里（`sim_content_rules_text`）：这个仓库只有一个规则文本解析器，
+// 宿主不写第二个。返回值的含义见那个导出：正数是读不懂的那一行。
+func (in *Instance) ApplyRulesText(content, text []byte) ([]byte, error) {
+	if uint32(len(content)) != in.sizes.Content {
+		return nil, fmt.Errorf("simhost: the content is %d bytes, want %d", len(content), in.sizes.Content)
+	}
+	if uint32(len(text)) > in.l.textLen {
+		return nil, fmt.Errorf("simhost: the rules text is %d bytes, the limit is %d", len(text), in.l.textLen)
+	}
+	in.write(in.l.content, content)
+	in.write(in.l.text, text)
+	rc := in.i32("sim_content_rules_text", uint64(in.l.content), uint64(in.l.text), uint64(len(text)))
+	switch {
+	case rc > 0:
+		return nil, fmt.Errorf("rules text: line %d is not `key = value` with a known key and a number", rc)
+	case rc < 0:
+		return nil, fmt.Errorf("rules text: the result is out of range (sim_content_rules_text returned %d)", rc)
+	}
+	return append([]byte(nil), in.read(in.l.content, in.sizes.Content)...), nil
 }
 
 // ── 推进 ────────────────────────────────────────────────────────

@@ -51,6 +51,9 @@ type RoomConfig struct {
 	Spec BattleSpec
 	// MapSeed 是 `sim_load_test_map` 的种子。
 	MapSeed uint64
+	// Content 是这一局的内容（武器表 + 规则表，`sim_content_size()` 字节）。
+	// nil = sim 的默认内容。它原样进 `Welcome`，客户端装的是同一份字节。
+	Content []byte
 	// Ticks 是跑满多少 tick 收场。0 = 一直跑到 `GameOver`。
 	Ticks uint32
 	// SnapshotAt 是要在哪几个 tick 广播一次 `Snapshot`。
@@ -170,6 +173,13 @@ func NewLockstepRoom(in *simhost.Instance, cfg RoomConfig) (*LockstepRoom, error
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	if cfg.Content == nil {
+		c, err := in.DefaultContent()
+		if err != nil {
+			return nil, err
+		}
+		cfg.Content = c
+	}
 	r := &LockstepRoom{
 		in: in, sizes: sizes, cfg: cfg, logf: logf,
 		log:           map[uint32][]byte{},
@@ -253,12 +263,13 @@ func (r *LockstepRoom) Welcome(seat int) []byte {
 		StartTick: r.tick,
 		MapSeed:   r.cfg.MapSeed,
 		Spec:      r.cfg.Spec.Encode(),
+		Content:   r.cfg.Content,
 	}.Encode()
 }
 
 // Open 铺这一局。
 func (r *LockstepRoom) Open(spec core.RoomSpec) error {
-	if err := r.in.Open(r.cfg.Spec.Encode(), r.cfg.MapSeed); err != nil {
+	if err := r.in.Open(r.cfg.Spec.Encode(), r.cfg.MapSeed, r.cfg.Content); err != nil {
 		return err
 	}
 	if spec.Verbose || r.cfg.Verbose {

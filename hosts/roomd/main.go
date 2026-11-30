@@ -68,6 +68,9 @@ func main() {
 		"seat (repeatable)")
 	fill := flag.String("fill", "",
 		"comma-separated seats that bots take from the start (each needs a -bot ticket)")
+	rulesPath := flag.String("rules", "",
+		"a rules file (`key = value` lines, see content/rules-example.txt) applied over the default "+
+			"rules; it travels to every client in Welcome")
 	battleID := flag.String("battle-id", "", "this match's battle_record id (from matchd)")
 	settleURL := flag.String("settle", "", "apid's address: report the outcome there when the match ends")
 	serviceTok := flag.String("service-token", "", "the service credential for -settle")
@@ -112,6 +115,20 @@ func main() {
 	}
 	if cfg.Ticks == 0 {
 		cfg.Ticks = sizes.GoldenTicks
+	}
+	if *rulesPath != "" {
+		text, err := os.ReadFile(*rulesPath)
+		if err != nil {
+			die("-rules: %v", err)
+		}
+		content, err := in.DefaultContent()
+		if err != nil {
+			die("%v", err)
+		}
+		if cfg.Content, err = in.ApplyRulesText(content, text); err != nil {
+			die("-rules %s: %v", *rulesPath, err)
+		}
+		logf("rules    %s applied over the default content", *rulesPath)
 	}
 	cfg.SnapshotAt, err = parseTicks(*snapshotAt)
 	if err != nil {

@@ -199,7 +199,11 @@ func TestLoopbackASAP(t *testing.T) {
 	base := testInstance(t, mod, "loopback-baseline")
 
 	// 基线：同样的开局、同样的 tick 数、**零输入**。
-	if err := base.Open(spec.Encode(), sizes.GoldenMapSeed); err != nil {
+	content, err := base.DefaultContent()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if err := base.Open(spec.Encode(), sizes.GoldenMapSeed, content); err != nil {
 		t.Fatalf("%v", err)
 	}
 	for range ticks {
@@ -334,7 +338,7 @@ func loopbackClient(c wire.Conn, in *simhost.Instance, sizes simhost.Sizes,
 	}
 	// spec 的字节**原样**喂给 sim（§6.4）。自己拼一份的那天，和服务端差
 	// 一个字节的症状就是整局不同步。
-	if err := in.Open(w.Spec, w.MapSeed); err != nil {
+	if err := in.Open(w.Spec, w.MapSeed, w.Content); err != nil {
 		fail("%v", err)
 		return res
 	}

@@ -193,6 +193,12 @@ fn want_hash(spec: &str) -> Result<u64, String> {
     if spec == "golden" {
         return Ok(golden::M0_HASH);
     }
+    // 空串 = 不比终局哈希（`Args::expect` 的注释）。原来这里把空串当成一个读不懂的
+    // 十六进制拒了 —— 于是"不比"那条分支（`run` 里的 `if !a.expect.is_empty()`）
+    // 从来没被走到过，直到 custom-rules 那道闸第一次用 `--expect ""`。
+    if spec.is_empty() {
+        return Ok(0);
+    }
     let t = spec.trim_start_matches("0x").trim_start_matches("0X");
     u64::from_str_radix(t, 16).map_err(|_| format!("--expect wants golden or hex, got {spec:?}"))
 }

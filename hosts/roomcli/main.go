@@ -471,7 +471,7 @@ func (cl *client) open(w worms.Welcome) {
 	// 所以两边的 scratch 不同而终局哈希相同是那条保证的一次真实检验。
 	// 两边都填零的那天，一次 scratch 漏读会让这一局照样全绿。
 	cl.in.FillScratch()
-	if err := cl.in.Open(w.Spec, w.MapSeed); err != nil {
+	if err := cl.in.Open(w.Spec, w.MapSeed, w.Content); err != nil {
 		die("%v", err)
 	}
 	cl.tick = w.StartTick

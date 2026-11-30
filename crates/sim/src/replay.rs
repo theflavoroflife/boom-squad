@@ -403,6 +403,20 @@ pub fn open(state: &mut State, spec: &SimSpec, map_seed: u64) -> u32 {
     state.place_worms(spec)
 }
 
+/// [`open`]，但内容是给定的（联机时来自 `Welcome`）。内容不合法就是一次失败，
+/// 什么都不摆 —— 一份服务端给的坏内容不该被客户端"凑合着用"。
+pub fn open_with_content(
+    state: &mut State,
+    spec: &SimSpec,
+    map_seed: u64,
+    content: &crate::content::Content,
+) -> Result<u32, crate::content::ContentError> {
+    state.init(spec);
+    state.load_map(map_seed);
+    state.set_content(content)?;
+    Ok(state.place_worms(spec))
+}
+
 /// 从 `state` **当前所在的 tick** 把 `frames` 喂到 `until`（不含）。
 ///
 /// 起点是 `state.tick` 而不是一个参数：那个数已经在 `State` 里了，

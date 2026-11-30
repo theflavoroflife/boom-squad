@@ -3,7 +3,7 @@
 # roomd-gates.sh —— M4 的闸表。
 #
 # 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 十七条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 十八条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -1431,6 +1431,52 @@ ACCT_PID=
 kill "$GATED_PID" 2>/dev/null
 GATED_PID=
 
+# ── 38. custom-rules ────────────────────────────────────────────
+#
+# 内容（武器表 + 规则表）是开局契约的一部分：服务端用 `-rules` 换了规则，
+# 客户端从 `Welcome` 里拿到**同一份字节**装进去。席位 0 是 roomcli（wasm），
+# 席位 1 是 room-check（原生）—— 两种构建、两份手抄的协议，都要装对。
+#
+# 判据：三方终局哈希一致、`diverged=0 rejects=0`，而且那个哈希**不是** golden
+# （规则真的起作用了：摔伤阈值抬到 48，golden 那一局里那次 3 点的落地伤害没了）。
+# 只看"没分叉"的话，一个把规则悄悄丢掉、三方都用默认值的实现照样绿。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -rules content/rules-example.txt \
+	>"$WORK/rules.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 -expect "" \
+	>"$WORK/rules.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOM_CHECK" --addr "127.0.0.1:$P" --seat 1 --expect "" \
+	>"$WORK/rules.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+cr=1
+zero custom-rules "$srvcode" "roomd" || cr=0
+zero custom-rules "$c0code" "seat 0 (roomcli, wasm)" || cr=0
+zero custom-rules "$c1code" "seat 1 (room-check, native)" || cr=0
+want custom-rules "$WORK/rules.srv" "rules    content/rules-example.txt applied" \
+	"roomd did not apply the rules file" || cr=0
+want custom-rules "$WORK/rules.srv" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || cr=0
+RH=$(field "$WORK/rules.srv" hash)
+RT=$(field "$WORK/rules.srv" tick)
+for f in c0 c1; do
+	want custom-rules "$WORK/rules.$f" "tick=$RT hash=$RH" \
+		"$f did not end where the server did (tick=$RT hash=$RH)" || cr=0
+done
+if [ "$RH" = "$GOLDEN" ]; then
+	no custom-rules "the match ended on the golden hash — the rules file changed nothing"
+	cr=0
+fi
+[ $cr -eq 1 ] && ok custom-rules "rules travelled in Welcome to a wasm and a native client, all on $RH (not golden)"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -1438,4 +1484,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (17 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (18 green + 20 that had to be red)"

@@ -94,7 +94,7 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "37 gates passed"
 
 **进行中 / 用户排好的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
-1. 内容上传接口（武器表 / 规则表可替换，不只一张默认表）
+1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
 2. 客户端界面（`sim-dev` 里显示钱包、等级分、装饰物）
 3. Steam 登录平台（需要用户给 App ID 和 Web API key 才能真测）
 4. 调手感（用户明确说放最后）

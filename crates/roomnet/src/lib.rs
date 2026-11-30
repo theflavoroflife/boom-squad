@@ -54,6 +54,7 @@ use sim::{InputFrame, SimSpec, State};
 
 const _: () = assert!(core::mem::size_of::<InputFrame>() == wire::INPUT_FRAME_BYTES);
 const _: () = assert!(core::mem::size_of::<SimSpec>() == wire::SPEC_BYTES);
+const _: () = assert!(core::mem::size_of::<sim::content::Content>() == wire::CONTENT_BYTES);
 
 /// 一整份 `State` 必须装得进一帧。
 ///

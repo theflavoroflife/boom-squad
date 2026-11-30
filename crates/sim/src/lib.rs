@@ -29,6 +29,7 @@
 #![deny(clippy::float_arithmetic)]
 #![warn(missing_debug_implementations)]
 
+pub mod content;
 pub mod event;
 pub mod fx;
 pub mod golden;
@@ -71,4 +72,4 @@ pub use worm::Worm;
 /// 大小、`RenderView` 的布局），所以这个数从 1 变成 2。
 /// **它必须跟着协议变**：不变的话旧宿主会连上新 sim，然后在第一次
 /// 开火时静默分叉（§5.6 的那个坑）。
-pub const SIM_VERSION: u32 = 2;
+pub const SIM_VERSION: u32 = 3;

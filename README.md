@@ -789,8 +789,31 @@ MAP=islands ./scripts/dev-match.sh         # 撮合开的房间全用岛屿地�
 - golden 哈希 → `0x447c27b92e1bef74`，内容指纹 → `0x08b8b57dd0458311`。**物理没变**：
   golden 的逐事件时间线测试一条没改照样过，变的只是布局和内容指纹
 
-今天只有一张默认规则表。按地图 / 按模式换规则表要一个上传口（`sim_rules_upload`），
-和武器表的 `sim_weapons_upload` 是同一件事（§11），还没做。在窗口里打几炮看看
+### 换内容：`roomd -rules`
+
+```bash
+go run ./hosts/roomd -rules content/rules-example.txt -v
+```
+
+- **内容 = 武器表 + 规则表**（`sim::content::Content`，320 字节）。它是开局契约的一部分：
+  服务端定下一份，**经 `Welcome` 原样交给每个客户端**，客户端装的是同一份字节
+  （`replay::open_with_content`）。`Welcome` 因此变长（40 → 360 字节），`SIM_VERSION`
+  2 → 3 —— 没升级的客户端拿到的是一次准确的 `VersionSkew`，而不是一次 `BadLength`
+- 装内容**先验后装**（`Content::validate`）：`fall_speed = 0`（虫子永远悬着）、保留位非零、
+  一把能选的武器都没有…… 在装的那一刻被拒，什么都不改
+- 规则文件是 `key = value` 文本（`content/rules-example.txt`）。值是整数、分数（`1/10`）
+  或至多 4 位小数，**不经过浮点**。解析器只有一份（`sim::content::apply_rules_text`），
+  Go 经 FFI（`sim_content_rules_text`）用它，不写第二个
+- FFI 新增 `sim_content_size` / `sim_content_default` / `sim_content_set` /
+  `sim_content_rules_text`（导出 56 → 60）；Go 侧协议镜像多查一项 `sim_content_size`
+- 闸 38 `custom-rules`：`-rules` 换了摔伤阈值，wasm 客户端和原生客户端三方同一个哈希、
+  `diverged=0`，而且那个哈希**不是** golden（规则真起作用了）。写这道闸时揪出一个老 bug：
+  `room-check --expect ""`（不比终局哈希）从来没跑通过，那条分支一直到不了
+- 录像：一份用了非默认内容的录像，用默认内容放会被录像头的内容指纹拒掉（响亮的
+  `ContentHash`）。录像自带内容是下一步
+
+还没做：武器表的文本格式（今天只能换规则表；武器表能经 `sim_content_set` 整块换，但没有
+人写得出那 256 个字节）、按地图 / 模式自动选内容（`matchd` 还不传 `-rules`）。在窗口里打几炮看看
 （`cargo run -p sim-dev`），太飘或太沉就改那一个常量 —— 改了会再改一次 golden 哈希。
 
 ## 不许做的事

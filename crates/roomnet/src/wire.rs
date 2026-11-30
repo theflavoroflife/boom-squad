@@ -289,8 +289,10 @@ pub const INPUT_FRAME_BYTES: usize = 20;
 pub const SPEC_BYTES: usize = 24;
 /// `01 Hello` 的载荷长度。
 pub const HELLO_BYTES: usize = 32;
-/// `02 Welcome` 的载荷长度。
-pub const WELCOME_BYTES: usize = 16 + SPEC_BYTES;
+/// 内容（武器表 + 规则表，`sim::content::Content`）。
+pub const CONTENT_BYTES: usize = 320;
+/// `02 Welcome` 的载荷长度：头 16 + 开局契约 + 内容。
+pub const WELCOME_BYTES: usize = 16 + SPEC_BYTES + CONTENT_BYTES;
 /// `04 Confirm` 的头：`{upto u32, count u16, _pad u16}`。
 pub const CONFIRM_HEADER_BYTES: usize = 8;
 /// `05 TurnHash` / `06 HashReport` 的头。**两个方向同一个布局。**
@@ -380,6 +382,8 @@ pub struct Welcome {
     pub start_tick: u32,
     pub map_seed: u64,
     pub spec: [u8; SPEC_BYTES],
+    /// 这一局的内容（武器表 + 规则表），服务端定、原样装（`sim::content`）。
+    pub content: [u8; CONTENT_BYTES],
 }
 
 impl Welcome {
@@ -388,7 +392,8 @@ impl Welcome {
         b[0] = self.seat;
         b[4..8].copy_from_slice(&self.start_tick.to_le_bytes());
         b[8..16].copy_from_slice(&self.map_seed.to_le_bytes());
-        b[16..].copy_from_slice(&self.spec);
+        b[16..16 + SPEC_BYTES].copy_from_slice(&self.spec);
+        b[16 + SPEC_BYTES..].copy_from_slice(&self.content);
         b
     }
 
@@ -398,12 +403,15 @@ impl Welcome {
             return protocol("a Welcome has a non-zero pad".into());
         }
         let mut spec = [0u8; SPEC_BYTES];
-        spec.copy_from_slice(&b[16..]);
+        spec.copy_from_slice(&b[16..16 + SPEC_BYTES]);
+        let mut content = [0u8; CONTENT_BYTES];
+        content.copy_from_slice(&b[16 + SPEC_BYTES..]);
         Ok(Welcome {
             seat: b[0],
             start_tick: u32at(b, 4),
             map_seed: u64at(b, 8),
             spec,
+            content,
         })
     }
 }
@@ -806,10 +814,16 @@ mod tests {
             start_tick: 0,
             map_seed: 0xA17E_0001,
             spec,
+            // 内容对线格式是不透明的字节：一个认得出的图样就够验往返。
+            content: core::array::from_fn(|i| i as u8),
         };
         let got =
             Welcome::decode(&round_trip(MsgType::Welcome, &welcome.encode()).payload).unwrap();
         assert_eq!(got.seat, 1);
+        assert_eq!(
+            got.content, welcome.content,
+            "content did not survive the round trip"
+        );
         assert_eq!(got.map_seed, welcome.map_seed);
         assert_eq!(got.spec, spec);
 
@@ -892,6 +906,7 @@ mod tests {
             start_tick: 0,
             map_seed: 0,
             spec: [0; SPEC_BYTES],
+            content: [0; CONTENT_BYTES],
         }
         .encode();
         for off in [1, 2, 3] {

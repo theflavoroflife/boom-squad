@@ -22,6 +22,7 @@
 //! 服务端跑的是 wasm，越界在 wasm 里是 trap，而不是踩别人的内存。
 //! 客户端进程里只有玩家自己，踩坏了只影响他自己。
 
+use sim::content::{apply_rules_text, Content};
 use sim::fx::Vec2;
 use sim::trig::Angle;
 use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
@@ -46,6 +47,90 @@ pub const ERR_SPEC_ACTIVE: i32 = -2;
 /// 这一条比上一条更要紧：静默地「还原」一块没 `begin` 过的日志，等于把
 /// 上一次投机的残留字节写进 `State`。
 pub const ERR_SPEC_INACTIVE: i32 = -3;
+/// [`sim_content_set`] 拿到一份不合法的内容（`sim::content::Content::validate`）。
+/// 什么都没装 —— 先验后装。
+pub const ERR_BAD_CONTENT: i32 = -4;
+
+// ── 内容（武器表 + 规则表）：开局契约的一部分 ─────────────────────
+//
+// 服务端定下一份内容、经 `Welcome` 原样交给每个客户端。宿主拿到的是不透明的
+// `sim_content_size()` 个字节，**不解它** —— 布局是 sim 的事。
+
+/// 内容的字节数（武器表 + 规则表）。
+#[no_mangle]
+pub extern "C" fn sim_content_size() -> u32 {
+    core::mem::size_of::<Content>() as u32
+}
+
+/// 默认内容写进 `out`。
+///
+/// # Safety
+/// `out` 必须指向至少 `sim_content_size()` 个可写字节（对齐任意）。
+#[no_mangle]
+pub unsafe extern "C" fn sim_content_default(out: *mut u8) -> i32 {
+    if out.is_null() {
+        return ERR_NULL;
+    }
+    let c = Content::default_content();
+    core::ptr::copy_nonoverlapping(
+        bytemuck::bytes_of(&c).as_ptr(),
+        out,
+        core::mem::size_of::<Content>(),
+    );
+    OK
+}
+
+/// 把 `content` 装进 `state`。**先验后装**：不合法返回 [`ERR_BAD_CONTENT`]、什么都不改。
+///
+/// 它取代 [`sim_load_default_weapons`] 的位置（开局四步的第三步）。
+///
+/// # Safety
+/// `state` 见模块头；`content` 必须指向至少 `sim_content_size()` 个可读字节（对齐任意）。
+#[no_mangle]
+pub unsafe extern "C" fn sim_content_set(state: *mut u8, content: *const u8) -> i32 {
+    if state.is_null() || content.is_null() {
+        return ERR_NULL;
+    }
+    let bytes = core::slice::from_raw_parts(content, core::mem::size_of::<Content>());
+    let c: Content = bytemuck::pod_read_unaligned(bytes);
+    match (*(state as *mut State)).set_content(&c) {
+        Ok(()) => OK,
+        Err(_) => ERR_BAD_CONTENT,
+    }
+}
+
+/// 把一段规则文本（`key = value`）覆盖到 `content` 那块内存的规则表上，然后验整份内容。
+///
+/// 返回 [`OK`]；读不懂的行返回那一行的行号（从 1 数，正数）；读懂了但不合法返回
+/// [`ERR_BAD_CONTENT`]。文本的解析只有这一份实现（`sim::content::apply_rules_text`）
+/// —— Go 那边不写第二个解析器。
+///
+/// # Safety
+/// `content` 必须指向至少 `sim_content_size()` 个可读写字节；`text` 指向 `len` 个字节。
+#[no_mangle]
+pub unsafe extern "C" fn sim_content_rules_text(
+    content: *mut u8,
+    text: *const u8,
+    len: u32,
+) -> i32 {
+    if content.is_null() || (text.is_null() && len > 0) {
+        return ERR_NULL;
+    }
+    let n = core::mem::size_of::<Content>();
+    let mut c: Content = bytemuck::pod_read_unaligned(core::slice::from_raw_parts(content, n));
+    let txt = core::slice::from_raw_parts(text, len as usize);
+    let Ok(txt) = core::str::from_utf8(txt) else {
+        return 1;
+    };
+    if let Err(line) = apply_rules_text(&mut c.rules, txt) {
+        return line as i32;
+    }
+    if c.validate().is_err() {
+        return ERR_BAD_CONTENT;
+    }
+    core::ptr::copy_nonoverlapping(bytemuck::bytes_of(&c).as_ptr(), content, n);
+    OK
+}
 
 // ── 尺寸查询：宿主用它分配内存，不用硬编码 ────────────────────────
 //
