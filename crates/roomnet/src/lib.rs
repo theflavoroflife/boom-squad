@@ -31,9 +31,11 @@
 //! "派生数据只有一份实现"在这里的形态。
 
 pub mod client;
+pub mod matchq;
 pub mod wire;
 
 pub use client::{read_ticket, Client, Config, Notice};
+pub use matchq::{queue, Queued};
 pub use wire::{
     Bye, Confirm, Frame, HashReport, Hello, Link, MsgType, NetError, NetResult, RejectReason,
     Welcome,

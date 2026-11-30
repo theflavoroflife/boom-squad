@@ -27,8 +27,11 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -161,8 +164,27 @@ func main() {
 		"send this ticket (from gated) in an Auth before every Hello")
 	ticketFlip := flag.Int("ticket-flip", -1,
 		"flip one bit of byte N of the ticket before sending it (-1 = off)")
+	matchURL := flag.String("match", "",
+		"queue at this matchd (e.g. http://127.0.0.1:7950) instead of using -addr/-room/-seat/-ticket")
+	account := flag.Uint64("account", 0, "the account to queue as (with -match)")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
+
+	// 排队拿到的就是 -addr / -room / -seat / -ticket 这四样，所以它在一切
+	// 之前做完，后面的代码不知道这个客户端是排队来的还是被直接指过去的。
+	var queued []byte
+	if *matchURL != "" {
+		if *ticketPath != "" {
+			die("-match hands out its own ticket; do not also pass -ticket")
+		}
+		a, code := queueAt(*matchURL, *account)
+		if code != 0 {
+			os.Exit(code)
+		}
+		*addr, *room, *seat, queued = a.addr, a.room, a.seat, a.ticket
+		fmt.Printf("client   queued as account %d: room %d seat %d at %s\n",
+			*account, a.room, a.seat, a.addr)
+	}
 
 	ctx := context.Background()
 	mod, err := simhost.Load(ctx, *wasmPath)
@@ -218,6 +240,7 @@ func main() {
 			"this client never comes back, so neither of those would ever run")
 	}
 
+	cl.ticket = queued
 	if *ticketPath != "" {
 		t, err := os.ReadFile(*ticketPath)
 		if err != nil {
@@ -250,6 +273,60 @@ func main() {
 	cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgReady})
 	cl.run(version, behavior)
 	cl.finish(*expect)
+}
+
+// ── 排队 ────────────────────────────────────────────────────────
+
+type queuedSeat struct {
+	addr   string
+	room   uint64
+	seat   int
+	ticket []byte
+}
+
+// queueAt 在 matchd 排队，一直等到被凑进一局。第二个返回值是退出码：
+// 被拒（重复排队、房间没开起来）是 2 —— 和握手级拒绝同一类：这个客户端
+// 没有"答不上来"之外的结论可给。
+func queueAt(base string, account uint64) (queuedSeat, int) {
+	if account == 0 {
+		die("-match needs -account N (N > 0)")
+	}
+	hc := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := hc.Post(fmt.Sprintf("%s/v1/queue?account=%d", base, account), "", nil)
+	if err != nil {
+		die("cannot queue at %s: %v", base, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		die("reading the queue answer: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("client   queue refused: %s  %s\n", resp.Status, strings.TrimSpace(string(body)))
+		return queuedSeat{}, 2
+	}
+	var q queuedSeat
+	var th string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+		k, v, _ := strings.Cut(line, " ")
+		switch k {
+		case "addr":
+			q.addr = v
+		case "room":
+			q.room, err = strconv.ParseUint(v, 10, 64)
+		case "seat":
+			q.seat, err = strconv.Atoi(v)
+		case "ticket":
+			th = v
+		}
+		if err != nil {
+			die("the queue answer has a bad %s line: %q", k, line)
+		}
+	}
+	if q.ticket, err = hex.DecodeString(th); err != nil || q.addr == "" || len(q.ticket) == 0 {
+		die("the queue answer is incomplete: %q", body)
+	}
+	return q, 0
 }
 
 // ── 握手 ────────────────────────────────────────────────────────

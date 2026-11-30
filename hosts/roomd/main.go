@@ -59,6 +59,15 @@ func main() {
 	ticketKey := flag.String("ticket-key", "",
 		"the gate's public key file (hex, from `gated -genkey`); every client must "+
 			"then send a ticket signed by it, for this room and its own seat")
+	abandonAfter := flag.Duration("abandon-after", 0,
+		"hand a seat to a bot once it has been disconnected this long after the match "+
+			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
+	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
+	bots := botTickets{}
+	flag.Var(bots, "bot", "SEAT=TICKETFILE: the ticket a bot uses if it ever sits in this "+
+		"seat (repeatable)")
+	fill := flag.String("fill", "",
+		"comma-separated seats that bots take from the start (each needs a -bot ticket)")
 	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
 	flag.Parse()
 
@@ -118,6 +127,35 @@ func main() {
 		rec = r
 	}
 
+	// 托管的配置在开端口之前就查完：一个"会把席位交给 bot、但那个席位
+	// 没有 bot 票"的房间，那条策略在那个席位上是一条永远不被执行的分支 ——
+	// 而它在一局打到一半的时候才会被发现。
+	fillSeats, err := parseSeats(*fill)
+	if err != nil {
+		die("-fill: %v", err)
+	}
+	for s := range fillSeats {
+		if _, ok := bots[s]; !ok {
+			die("-fill %d: that seat has no -bot ticket", s)
+		}
+	}
+	if (*abandonAfter > 0 || len(bots) > 0) && *botSeatExe == "" {
+		die("-abandon-after / -bot need -bot-seat (the binary to launch bots with)")
+	}
+	for s := range bots {
+		if s >= cfg.Seats {
+			die("-bot %d: this room has %d seats", s, cfg.Seats)
+		}
+	}
+	if *abandonAfter > 0 {
+		for s := 0; s < cfg.Seats; s++ {
+			if _, ok := bots[s]; !ok {
+				die("-abandon-after needs a -bot ticket for every seat; seat %d has none", s)
+			}
+		}
+		*allowTakeover = true
+	}
+
 	var pub []byte
 	if *ticketKey != "" {
 		if pub, err = wire.LoadTicketPublicKey(*ticketKey); err != nil {
@@ -137,6 +175,7 @@ func main() {
 		Verbose:       *verbose,
 		AllowTakeover: *allowTakeover,
 		TicketKey:     pub,
+		AbandonAfter:  *abandonAfter,
 	}, logic, core.NewLockstepDriver(*hz), rec, logf)
 	if err != nil {
 		die("%v", err)
@@ -157,8 +196,23 @@ func main() {
 	}
 	go accept(ln, host)
 
+	var workers *botworker
+	if len(bots) > 0 {
+		workers = &botworker{exe: *botSeatExe, addr: ln.Addr().String(), room: cfg.RoomID,
+			tickets: bots}
+		host.OnAbandoned(func(seat int) { workers.spawn(seat, true) })
+		for s := range fillSeats {
+			workers.spawn(s, false)
+		}
+	}
+
 	out, runErr := host.Run(ctx)
 	_ = ln.Close()
+	if workers != nil {
+		// bot 收到 `Bye` 自己会退。等它们打完收场那几行，免得最后一行
+		// （"server tick=…"）出现在 bot 的输出前面。
+		workers.stop(5 * time.Second)
+	}
 
 	fmt.Printf("server   tick=%d hash=%#016x winner=%d diverged=%d rejects=%d\n",
 		out.Tick, out.Hash, out.Winner, logic.Diverged(), host.Rejects())
@@ -252,6 +306,22 @@ func wantHash(spec string, golden uint64) (uint64, error) {
 		return golden, nil
 	}
 	return strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(spec, "0x"), "0X"), 16, 64)
+}
+
+func parseSeats(csv string) (map[int]bool, error) {
+	out := map[int]bool{}
+	for part := range strings.SplitSeq(csv, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil || v < 0 {
+			return nil, fmt.Errorf("%q is not a seat", part)
+		}
+		out[v] = true
+	}
+	return out, nil
 }
 
 func parseTicks(csv string) ([]uint32, error) {

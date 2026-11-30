@@ -53,8 +53,8 @@ const STEP_BUDGET: u32 = 8;
 
 /// 跑一局联机对战。退出码和 `room-check` 同一套：
 /// 0 = 正常，1 = 这个客户端自己查出的失败，2 = 连不上 / 被拒。
-pub fn run(lang: Lang, addr: &str, room: u64, seat: u8) -> ExitCode {
-    match play(lang, addr, room, seat) {
+pub fn run(lang: Lang, addr: &str, room: u64, seat: u8, ticket: Option<Vec<u8>>) -> ExitCode {
+    match play(lang, addr, room, seat, ticket) {
         Ok(code) => code,
         // 版本/行为倾斜在窗口里也必须是一次**响亮**的失败（§5.6），
         // 不是一个空窗口。
@@ -72,7 +72,13 @@ pub fn run(lang: Lang, addr: &str, room: u64, seat: u8) -> ExitCode {
     }
 }
 
-fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetError> {
+fn play(
+    lang: Lang,
+    addr: &str,
+    room: u64,
+    seat: u8,
+    ticket: Option<Vec<u8>>,
+) -> Result<ExitCode, NetError> {
     // 握手。开局契约（`SimSpec` + 地图种子）来自 `Welcome`，**不是**本机的
     // `golden::setup` —— 窗口里显示的是服务端那一局。
     let mut cl = Client::connect(&Config {
@@ -87,10 +93,10 @@ fn play(lang: Lang, addr: &str, room: u64, seat: u8) -> Result<ExitCode, NetErro
         // （`bot-seat` 在用），但有头那边接上它要的是一套 UI 决策
         // （什么时候重连、重连期间画什么），而不是这一行 `true`。
         resume: false,
-        // 窗口这一侧**还不拿票**。拿票要一个登录界面（向 gate 要票、票过期
-        // 了怎么办），而那是 M6 的 UI。今天它只能连一个没配
-        // `-ticket-key` 的 `roomd`，连一个配了的会换来响亮的 `NoTicket`。
-        ticket: None,
+        // 票只从撮合器来（`--match`）：`--connect` 直连时没有票，于是只能连
+        // 一个没配 `-ticket-key` 的 `roomd`，连一个配了的会换来响亮的
+        // `NoTicket`。手动拿票（登录界面）是 M6 的 UI。
+        ticket,
     })?;
 
     println!(

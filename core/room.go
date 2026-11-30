@@ -22,6 +22,7 @@ package core
 
 import (
 	"crypto/ed25519"
+	"time"
 
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
 )
@@ -69,6 +70,17 @@ type RoomSpec struct {
 	// 钥匙"的状态，而那个状态唯一可能的行为不是拒绝所有人就是放行所有人
 	// —— 后者正是这把钥匙要堵的洞。
 	TicketKey ed25519.PublicKey
+	// AbandonAfter 是"一个开局之后断开的席位多久没回来，就算被放弃"。
+	// 0 = 不判定（M4 / M4.5 的行为）。
+	//
+	// 判定在这里（房间）而不在撮合器里，因为箭头只朝一个方向
+	// （OVERVIEW §2：`match → battle`，battle 从不回头查询 match）：
+	// 只有房间知道一个席位断了多久。被放弃之后谁来坐，是
+	// `RoomHost.OnAbandoned` 那个回调的事（§6.5 的 botworker）。
+	//
+	// 开局**之前**的断开不算：那时没有快照可给（`Resume` 走不通），而
+	// 没坐满的房间自有 `ReadyTimeout` 收场。
+	AbandonAfter time.Duration
 }
 
 // DropPolicy 说队列满的时候这一帧能不能丢（§6.7）。

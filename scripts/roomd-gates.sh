@@ -2,8 +2,8 @@
 #
 # roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那十四条必须红的** —— 它们红不了，上面那
-# 十二条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那十五条必须红的** —— 它们红不了，上面那
+# 十六条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -30,6 +30,9 @@
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
+#
+# 第 27–31 条是撮合器（M5 第二刀）：`matchd` 排队、凑局、开房间，房间自己
+# 判定掉线的席位被放弃、交给 bot。
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
@@ -119,14 +122,22 @@ WORK=$(mktemp -d) || exit 2
 # gated 是这张表里唯一一个跨好几局活着的进程。表半路死掉的话它不能
 # 留下来占着端口 —— 下一次跑这张表的人会撞上一个"端口被占"。
 GATED_PID=
-trap '[ -n "$GATED_PID" ] && kill "$GATED_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+MATCHD_PID=
+trap '[ -n "$GATED_PID" ] && kill "$GATED_PID" 2>/dev/null; [ -n "$MATCHD_PID" ] && kill "$MATCHD_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 
-ROOMD=$WORK/roomd
-ROOMCLI=$WORK/roomcli
+# Windows 上要带 `.exe`：bash 跑得起一个没有扩展名的 PE 文件，Go 的
+# `os/exec` 跑不起（`CreateProcess` 会自己补 `.exe`）。matchd 要 exec roomd、
+# roomd 要 exec bot-seat，所以这件事从这一刀起才露出来。
+EXE=
+[ "$(go env GOOS)" = windows ] && EXE=.exe
+ROOMD=$WORK/roomd$EXE
+ROOMCLI=$WORK/roomcli$EXE
 go build -o "$ROOMD" ./hosts/roomd || exit 2
 go build -o "$ROOMCLI" ./hosts/roomcli || exit 2
-GATED=$WORK/gated
+GATED=$WORK/gated$EXE
 go build -o "$GATED" ./hosts/gated || exit 2
+MATCHD=$WORK/matchd$EXE
+go build -o "$MATCHD" ./hosts/matchd || exit 2
 
 # 每一局换一个端口：上一局的 listener 可能还在 TIME_WAIT 里，而一次
 # "端口被占"长得和"服务端没起来"一模一样。
@@ -1062,6 +1073,216 @@ want takeover-no-cap "$WORK/nocap.srv" "diverged=0 rejects=1" \
 	"the room did not record exactly one rejection" || nc=0
 [ $nc -eq 1 ] && ok takeover-no-cap "-allow-takeover on, ticket without takeover=1: Reject(TicketScope), exit 2"
 
+# ── 27–31. 撮合器（M5 第二刀）────────────────────────────────────
+#
+# 一个 `matchd` 排队、凑局、开房间（`exec roomd`）、向 gated 要票。
+# 前 26 条里"谁坐哪里、谁来接手"都是这张表自己用 shell 演的；这几条里
+# 它们是服务做的，这张表只排队。
+#
+# 每条闸一个 matchd：它们的参数不同（tick 上限、填 bot 的等待、放弃的
+# 宽限），而一个跨闸活着的撮合器会让一条闸的队列漏进下一条。
+
+# start_matchd <name> <matchd 参数...>：起一个 matchd，`$MATCH` = 它的地址。
+# 它开的房间从下一个端口起往后用，所以这里给它留出 10 个。
+start_matchd() {
+	local name=$1
+	shift
+	port
+	MATCH=http://127.0.0.1:$P
+	"$MATCHD" -listen "127.0.0.1:$P" -gate "http://127.0.0.1:$GATED_PORT" \
+		-ticket-key "$KEY_PUB" -roomd "$ROOMD" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
+		-room-ports $((PORT + 1)) "$@" >"$WORK/$name.match" 2>&1 &
+	MATCHD_PID=$!
+	PORT=$((PORT + 10))
+	sleep 1
+}
+stop_matchd() {
+	# 等它开的房间自己收场（roomd 退出之后 matchd 会打一行 `closed`），
+	# 再收掉 matchd 本身。
+	local i
+	for i in $(seq 1 50); do
+		grep -q "closed:" "$WORK/$1.match" && break
+		sleep 0.2
+	done
+	kill "$MATCHD_PID" 2>/dev/null
+	wait "$MATCHD_PID" 2>/dev/null
+	MATCHD_PID=
+}
+
+# ── 27. match-pair ──────────────────────────────────────────────
+#
+# 两个人排队 → 凑成一局。开局是 golden 那一局（matchd 不换种子），于是
+# 判据仍然是那个常量 —— 撮合器开出来的房间和闸 3 手开的房间是同一个东西。
+
+start_matchd pair -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 11 \
+	>"$WORK/pair.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 12 \
+	>"$WORK/pair.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+stop_matchd pair
+
+mp=1
+zero match-pair "$c0code" "account 11" || mp=0
+zero match-pair "$c1code" "account 12" || mp=0
+for f in c0 c1; do
+	want match-pair "$WORK/pair.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash()" || mp=0
+done
+# 两个人进了**同一个**房间、各坐一个席位（谁先谁后不定）。
+if ! grep -qE "match +room 1 on .*seats \[1[12] 1[12]\]" "$WORK/pair.match"; then
+	no match-pair "matchd did not open one room for accounts 11 and 12"
+	mp=0
+fi
+want match-pair "$WORK/pair.match" "winner=-1 diverged=0 rejects=0" \
+	"the room matchd opened saw a divergence or a rejection" || mp=0
+[ $mp -eq 1 ] && ok match-pair "accounts 11 + 12 queued, matched into one room, $GOLDEN"
+
+# ── 28. match-fill ──────────────────────────────────────────────
+#
+# 一个人独自排队，2 秒之后对面坐进来一个 bot（开局就在，不是接手）。
+# 一局打到有人赢 —— 撮合器填进来的 bot 是在打，不是在占座。
+
+start_matchd fill -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0
+timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 21 -expect "" \
+	>"$WORK/fill.c0" 2>&1
+c0code=$?
+stop_matchd fill
+
+mf=1
+zero match-fill "$c0code" "account 21" || mf=0
+want match-fill "$WORK/fill.match" "seats [21 bot]" \
+	"matchd did not fill seat 1 with a bot" || mf=0
+want match-fill "$WORK/fill.match" "seat 1 joined from" \
+	"the bot never sat down" || mf=0
+want match-fill "$WORK/fill.match" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || mf=0
+w=$(field "$WORK/fill.match" winner)
+case $w in
+0 | 1) ;;
+*)
+	no match-fill "the match ended on winner=$w — nobody won"
+	mf=0
+	;;
+esac
+[ $mf -eq 1 ] && ok match-fill "account 21 alone, a bot filled seat 1 after 2s, winner=$w"
+
+# ── 29. match-takeover ──────────────────────────────────────────
+#
+# 两个人的一局，其中一个在 tick REJOIN_AT 走了、不回来。2 秒后**房间自己**
+# 判定那个席位被放弃，用 matchd 开局时给它的那张 bot 票拉起一个 bot 接手
+# —— 撮合器在开局之后一句话都没说（箭头只朝一个方向，OVERVIEW §2）。
+
+start_matchd mtk -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s
+timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 31 -expect "" \
+	>"$WORK/mtk.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 32 \
+	-leave-at "$REJOIN_AT" >"$WORK/mtk.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+stop_matchd mtk
+
+mt=1
+zero match-takeover "$c0code" "account 31 (stays)" || mt=0
+zero match-takeover "$c1code" "account 32 (leaves)" || mt=0
+want match-takeover "$WORK/mtk.match" "abandoned at tick" \
+	"the room never judged the empty seat abandoned" || mt=0
+want match-takeover "$WORK/mtk.match" "(it had 0) as account 46116860184273" \
+	"no bot took over the abandoned seat" || mt=0
+want match-takeover "$WORK/mtk.match" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || mt=0
+w=$(field "$WORK/mtk.match" winner)
+case $w in
+0 | 1) ;;
+*)
+	no match-takeover "the match ended on winner=$w — nobody won"
+	mt=0
+	;;
+esac
+[ $mt -eq 1 ] && ok match-takeover "account 32 left at $REJOIN_AT, the room handed the seat to a bot, winner=$w"
+
+# ── 30. match-grace ─────────────────────────────────────────────
+#
+# 反过来：断开约 150 ms 就回来了，而宽限是 3 秒 —— 这个席位**不许**被交出去。
+# 没有这一条的那天，"回来了的人"和"走了的人"在房间眼里是一回事，而那时
+# 撞上 `SeatTaken` 的是 bot。
+
+start_matchd grace -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 3s
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 41 \
+	>"$WORK/grace.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 42 \
+	-rejoin-at "$REJOIN_AT" >"$WORK/grace.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+# 宽限 3 秒，而这一局 900 tick @ 120 Hz 只有 7.5 秒：判定要是错的，它会在
+# 局里发生，不会被收场盖掉。
+stop_matchd grace
+
+mg=1
+zero match-grace "$c0code" "account 41" || mg=0
+zero match-grace "$c1code" "account 42 (rejoins)" || mg=0
+for f in c0 c1; do
+	want match-grace "$WORK/grace.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash()" || mg=0
+done
+want match-grace "$WORK/grace.match" "as account 42" \
+	"the room never saw account 42" || mg=0
+if [ "$(grep -c "as account 42" "$WORK/grace.match")" -ne 2 ]; then
+	no match-grace "account 42 did not join and then rejoin (want 2 lines naming it)"
+	mg=0
+fi
+if grep -q "abandoned" "$WORK/grace.match"; then
+	no match-grace "a seat that came back within the grace period was handed to a bot"
+	mg=0
+fi
+want match-grace "$WORK/grace.match" "diverged=0 rejects=0" \
+	"the room saw a divergence or a rejection" || mg=0
+[ $mg -eq 1 ] && ok match-grace "account 42 dropped at $REJOIN_AT and came back, nobody took the seat"
+
+# ── 31. match-dup（必须红）──────────────────────────────────────
+#
+# 同一个账号排两次队。第二次必须被拒（`409`，客户端退 2），第一次照常 ——
+# 然后第三个人来把那一局凑满打完，证明撮合器活着。
+#
+# 一个账号一个席位：放它排两次的话，同一个人可能坐进同一局的两个席位，
+# 而 gate 会给两个席位都签票，房间没有任何理由拒绝。
+
+start_matchd dup -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 51 \
+	>"$WORK/dup.c0" 2>&1 &
+c0=$!
+sleep 0.5
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 51 \
+	>"$WORK/dup.bad" 2>&1
+badcode=$?
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 52 \
+	>"$WORK/dup.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+stop_matchd dup
+
+md=1
+nonzero match-dup "$badcode" "the second queue of account 51" || md=0
+if [ "$badcode" -ne 2 ]; then
+	no match-dup "the duplicate exited $badcode, want 2 (a refusal)"
+	md=0
+fi
+want match-dup "$WORK/dup.bad" "queue refused: 409" \
+	"matchd did not refuse the duplicate with 409" || md=0
+zero match-dup "$c0code" "account 51 (the first one)" || md=0
+zero match-dup "$c1code" "account 52" || md=0
+want match-dup "$WORK/dup.c0" "hash  $GOLDEN  OK" \
+	"the first account 51 did not finish its match" || md=0
+[ $md -eq 1 ] && ok match-dup "account 51 queued twice: 409, exit 2, the first one still played"
+
 kill "$GATED_PID" 2>/dev/null
 GATED_PID=
 
@@ -1072,4 +1293,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (12 green + 14 that had to be red)"
+echo "roomd-gates: $pass gates passed (16 green + 15 that had to be red)"

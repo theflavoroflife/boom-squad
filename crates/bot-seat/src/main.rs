@@ -218,6 +218,9 @@ struct Meter {
     tiles_peak: u32,
     think_ms_max: u32,
     lag_max: i64,
+    /// 想完那一刻落后多少。和上一个分开量：那一个量的是 step 跟不跟得上，
+    /// 这一个量的是一次搜索吃掉了多少提前量。
+    think_lag_max: i64,
 }
 
 fn run(a: &Args) -> Result<ExitCode, NetError> {
@@ -355,7 +358,21 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
             // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
             // 的帧 `tick` 一律是 0 —— 它不猜 tick，而这里知道此刻是哪个。
-            let stamp = c.tick() + LEAD_TICKS;
+            //
+            // "此刻"是**想完之后**的此刻，不是想之前的。想的这段时间里服务端
+            // 一直在走，而 `c.tick()` 停在想之前：一次 100 ms 的搜索在 480 Hz
+            // 下就是 48 个 tick，于是 `c.tick() + 60` 已经落到 `confirmedUpto`
+            // 后面，这一回合的三条意图一起换来 `Reject(BadStamp)`。这件事在
+            // 闸表里发生过（M5 第二刀的变异验证里，一局打到最后），而当时那个
+            // `lag max` 读数是 0 —— 它只在两次 step 之间量，从来没量过想完
+            // 那一刻。所以先 poll 一次把想的时候到的 `Confirm` 收进来，再从
+            // 服务端最新的许诺（`tick + lag`）往后盖。
+            for n in c.poll()? {
+                report(a, &n, &mut fails);
+            }
+            let behind = c.lag().max(0);
+            m.think_lag_max = m.think_lag_max.max(behind);
+            let stamp = c.tick() + behind as u32 + LEAD_TICKS;
             for f in frames.iter_mut() {
                 f.tick = stamp;
                 c.send_intent(*f)?;
@@ -426,7 +443,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
     );
     // 落后服务端多少。搜索在这个进程里一想就是十几毫秒，而这个数回答的
     // 正是"那十几毫秒有没有把锁步拖垮"。
-    println!("bot      lag      max {} ticks", m.lag_max);
+    println!(
+        "bot      lag      max {} ticks, {} right after thinking",
+        m.lag_max, m.think_lag_max
+    );
 
     fails.extend(c.finish_checks());
     // 一个搜索被预算截断过的 bot 不是红的 —— 但它必须**说出来**：

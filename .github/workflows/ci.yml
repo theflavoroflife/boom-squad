@@ -172,7 +172,7 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (12 green + 14 that must be red)
+    name: roomd gates (16 green + 15 that must be red)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -210,7 +210,7 @@ jobs:
             exit 1
           fi
 
-      # 十二条绿 + 十四条**必须红**。后十四条红不了，前十二条绿就不说明任何事情。
+      # 十六条绿 + 十五条**必须红**。后十五条红不了，前十六条绿就不说明任何事情。
       - name: roomd gate table
         run: bash scripts/roomd-gates.sh
 

@@ -164,6 +164,8 @@ pub enum Msg {
     /// `{0}` = 拒绝原因
     DevOnlineRefused,
     DevOnlineServerOwns,
+    /// `{0}` = 撮合器地址，`{1}` = 账号
+    DevQueueing,
 }
 
 impl Msg {
@@ -204,9 +206,13 @@ impl Msg {
             ],
             Msg::DevUsage => [
                 "usage: sim-dev [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
+                 \x20      sim-dev --match http://HOST:PORT --account N [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
                  clock, every turn played on the same keyboard.\n\
+                 \n\
+                 With --match it queues at a matchd first and is handed a room, a\n\
+                 seat and a ticket; if nobody else queues, a bot takes the other seat.\n\
                  \n\
                  With --connect it joins a roomd lockstep match. The server owns the\n\
                  clock and the opening contract; this window only draws what the sim\n\
@@ -214,9 +220,13 @@ impl Msg {
                  have already requested, not from the confirmed state, so it tracks\n\
                  the keyboard; everything else is one confirmation window behind.",
                 "用法：sim-dev [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
+                 \x20     sim-dev --match http://主机:端口 --account N [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
                  都在同一个键盘上打。\n\
+                 \n\
+                 带 --match 就先在 matchd 排队，拿到房间、席位和票；没有别人\n\
+                 来排队的话，另一个席位由 bot 来坐。\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
                  服务端；这个窗口只画 sim 说的东西、只发意图。自己的准星画的是\n\
@@ -305,6 +315,10 @@ impl Msg {
                 "-- the server refused this client: {0}",
                 "-- 服务端拒绝了这个客户端：{0}",
             ],
+            Msg::DevQueueing => [
+                "-- queueing at {0} as account {1}; if nobody else comes, a bot will",
+                "-- 以账号 {1} 在 {0} 排队；没有别人来的话，会来一个 bot",
+            ],
             Msg::DevOnlineServerOwns => [
                 "-- this match belongs to the server; R does nothing here",
                 "-- 这一局归服务端；R 在这里什么都不做",
@@ -381,6 +395,7 @@ mod tests {
             Msg::DevOnlineBye,
             Msg::DevOnlineRefused,
             Msg::DevOnlineServerOwns,
+            Msg::DevQueueing,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

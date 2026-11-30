@@ -19,7 +19,8 @@ cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 �
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（26 条：12 绿 + 14 必须红），3 分 22 秒
+./scripts/roomd-gates.sh    # 联机闸表（31 条：16 绿 + 15 必须红），4 分 25 秒
+./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
 
@@ -182,7 +183,7 @@ X11/Wayland，所以 `sim-dev` 在两份 CI 里都被排除在外，联机那一
 写进它就等于写进一个没有闸的地方。写在 `roomnet` 里，闸打在 `room-check`
 上，于是**CI 验得到的那一半几乎等于全部逻辑**。
 
-Go 侧有五个程序，前两个问的是**两个不同的问题**：
+Go 侧有六个程序，前两个问的是**两个不同的问题**：
 
 | 程序 | 问的问题 | 怎么拿到答案 |
 |---|---|---|
@@ -191,6 +192,7 @@ Go 侧有五个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 这个账号可以坐这个席位吗（M5） | 签一张 Ed25519 票；房间只拿公钥验。今天只有 `-dev`：谁问就给谁签 |
+| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、`exec roomd` 开房间 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
@@ -205,7 +207,7 @@ Go 侧有五个程序，前两个问的是**两个不同的问题**：
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown
 cargo build --release -p roomnet -p bot-seat
 
-# 一条命令把 26 道闸跑完（12 条必须绿 + 14 条必须红）
+# 一条命令把 31 道闸跑完（16 条必须绿 + 15 条必须红）
 bash scripts/roomd-gates.sh
 
 # 或者手动：一个服务端 + 两个客户端，打 golden 那一局
@@ -260,11 +262,11 @@ client   hash  0xe77e7b8f50af16a3  OK
 逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
 任何分段的字节也算。
 
-闸表里有十四条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+闸表里有十五条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
 `-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
 `--drop-frame` / `--skip-intent`，再加上 `takeover-off`，以及票据的五条
-`no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`）。
-它们红不了，前十二条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
+`no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`，
+以及撮合器的 `match-dup`）。它们红不了，前十六条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
 （另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
 
 另外两条值得知道的：
@@ -431,7 +433,8 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 实测（release，120 Hz 服务端 / `BOT_HZ=480`）：一局 **6,931–6,949 tick、
 41 个回合、14 秒**；那次 531 KB 的拷贝 **59–120 µs**，一局只发生
 **20–21 次**；一次 `decide` **≤12 ms**；客户端落后服务端 `confirmedUpto`
-的峰值 **≤4 tick**。`turn_ticks` 是 300，`LEAD_TICKS` 是 60 —— 盖出去的
+的峰值 **≤4 tick**（**这个数后来被证明量错了地方**，见「撮合」一节）。
+`turn_ticks` 是 300，`LEAD_TICKS` 是 60 —— 盖出去的
 那个 tick 落进下一个回合的话 bot 这一回合就是白搜的，所以连上之后立刻
 断言 `2 * LEAD_TICKS < turn_ticks`。闸表因此从 16 条 1 分 51 秒长到
 19 条 **2 分 38 秒**（两个数都是在这台机器上量的）。
@@ -491,9 +494,9 @@ go run ./hosts/roomcli -seat 0 -ticket t0 &
 —— 谁问就给谁签，不带 `-dev` 拒绝启动。账号存储和 PostgreSQL 一起属于
 经济那一刀。管道是真的，账号来源还是假的。
 
-`sim-dev --connect` 今天**不拿票**：拿票要一个登录界面，那是 M6 的 UI。
+`sim-dev --connect` **不拿票**：手动拿票要一个登录界面，那是 M6 的 UI。
 它只能连一个没配 `-ticket-key` 的房间，连一个配了的会换来响亮的
-`NoTicket`。
+`NoTicket`。`sim-dev --match` 拿票 —— 票是撮合器给的（见「撮合」）。
 
 闸表第 20–26 条：两条绿（`ticketed`：Go + Rust 两个客户端带票打完 golden，
 席位 0 断线重连**用同一张票**；`ticket-takeover`：账号 303 拿 `takeover=1`
@@ -521,6 +524,66 @@ go run ./hosts/roomcli -seat 0 -ticket t0 &
 跑在子 shell 里，自增留不下来 —— **从 M4 起全部 19 局都在 7831 上跑**，
 而脚本注释说的是"每一局换一个端口"。没人发现，是因为每个 `roomd` 都在
 下一个起来之前退出了。第一个跨局活着的进程（`gated`）一来就撞上了。
+
+## 撮合（M5 第二刀）
+
+```bash
+./scripts/dev-match.sh          # 编好、起 gated + matchd，然后等着
+# 另一个终端：
+cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --account 1
+```
+
+一个人排队，10 秒后对面坐进来一个 bot，打一局完整的对战。开两个窗口
+（`--account 1` 和 `--account 2`）就是人对人；打到一半关掉一个，15 秒后那个
+席位由 bot 接手。`FILL_AFTER` / `ABANDON_AFTER` 两个环境变量改这两个数。
+
+**分工是 OVERVIEW §2 那条箭头定的**（`match → battle`，battle 从不回头问
+match）：
+
+| 谁 | 决定什么 |
+|---|---|
+| `matchd` | 谁和谁打、哪些席位是 bot（等不到人就填）、向 gated 要票、`exec roomd` 开房间 |
+| 房间（`core.RoomSpec.AbandonAfter`） | 一个开局之后断开的席位**被放弃了**（宽限内没回来） |
+| `roomd` 的 botworker | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐；托管：`--resume`） |
+
+撮合器在开局之后一句话都不说：bot 要用的票是开局契约的一部分（§6.4），
+开局时一次性给齐，房间不需要回头要任何东西。bot 的账号是
+`1<<62 | 房间号<<8 | 席位`，日志里的 `as account 4611686018427388417` 能反解成
+"第 2 局、席位 1 的 bot"。
+
+**还是替身的东西**（都写在代码注释里）：一局一个 `roomd` 进程（不是 §6.5 的
+多房间 battle + gRPC `StartBattle`）；botworker 是本机 `exec`（不是 Redis
+Stream）；队列在内存里（`matchd` 重启 = 队列清空）；每局都是 golden 的开局
+（于是 `match-pair` 能用那个常量当判据）；交给 bot 的席位不还给回来的人
+（人回来撞 `SeatTaken`）。
+
+闸表第 27–31 条：四条绿（`match-pair` 凑局打出 golden；`match-fill` 独自排队、
+bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 bot、打到有人赢；
+`match-grace` 断开 150 ms 就回来、**不许**被交出去）+ 一条必须红
+（`match-dup`：同一个账号排两次，第二次 `409`）。
+
+四条变异验证（每条都跑 `go test` + 整张 31 条的表）：
+
+| 变异 | 预测 | 实测 |
+|---|---|---|
+| ① 入座时不清掉线计时（`goneAt`） | `match-grace` 红 | **只有 `match-grace` 红**：回来了的席位照样被判放弃、交给 bot，bot 撞 `SeatTaken`，`rejects≠0` |
+| ② 填 bot 的条件永远不成立 | `match-fill` 红 | **只有 `match-fill` 红**：独自排队的人一直等到超时。单测 `TestFillWaitsAndThenFills` 也红 |
+| ③ bot 票不带 `takeover=1` | `match-takeover` 红 | **只有 `match-takeover` 红**：房间判了放弃、拉起了 bot，但 bot 被 `TicketScope` 拒在门外，一局没人赢 |
+| ④ 不查重复排队 | `match-dup` 红 | **只有 `match-dup` 红**：同一个账号被凑进同一局的两个席位，第三个人永远等不到。单测 `TestDuplicateIsRefused` 也红 |
+
+①③ 的 `go test` 是绿的：放弃判定（`core`）和开房间（`matchd` 的 `launcher`）
+今天只有闸表在验。
+
+**一条和变异无关的红，以及它揭出来的 bug。** ④ 第一次跑的时候
+`match-takeover` 也红了 —— 接手的 bot 在一局快打完时连吃三次
+`Reject(BadStamp)`。④ 改的是排队去重，和那一局毫无关系，所以那条红说的是
+别的事：`bot-seat` 按**想之前**的 tick 盖戳，而搜索期间服务端一直在走。480 Hz
+下 60 tick 的提前量只有 125 ms，机器一忙、一次搜索超过 100 ms，整个回合的
+意图就落到 `confirmedUpto` 后面去了。修成"想完先 `poll`、从服务端最新的
+许诺往后盖"，并用一次人为插进去的 300 ms 搜索验证：旧版本 `rejects=168`、
+一局跑满上限没有赢家，修过的版本 `rejects=0`、打完。那一局的旧 `lag max`
+读数是 **0**（它只在两次 step 之间取样）—— 所以现在 `bot-seat` 多打印一个
+"想完那一刻落后多少"。修完之后整表重跑一次全绿，④ 重跑一次只红 `match-dup`。
 
 ## 不许做的事
 
@@ -584,10 +647,10 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 26 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
-  17–19 是 bot 的，20–26 是票据的（闸表在这台开发机上 1 分 51 秒 →
-  2 分 38 秒 → 3 分 22 秒；**CI runner 上那个数还没重新量过**，上面
-  672/746 是加 bot 那三条之前的）。
+  检查、以及闸表那 31 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  17–19 是 bot 的，20–26 是票据的，27–31 是撮合器的（闸表在这台开发机上
+  1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒；**CI runner 上那个数
+  还没重新量过**，上面 672/746 是加 bot 那三条之前的）。
   它继续长的话，先并行，不要减闸。
 
   **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。

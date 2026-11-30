@@ -85,7 +85,7 @@ mod controls;
 mod draw;
 mod online;
 
-use loc::{fmt1, Lang, Msg};
+use loc::{fmt1, fmt2, Lang, Msg};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -230,6 +230,9 @@ struct Args {
     connect: Option<String>,
     seat: u8,
     room: u64,
+    /// `Some(url)` = 先在撮合器排队，房间 / 席位 / 票都由它给。
+    matchq: Option<String>,
+    account: u64,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -256,6 +259,8 @@ fn parse_args() -> Args {
         connect: None,
         seat: 0,
         room: 1,
+        matchq: None,
+        account: 0,
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -263,7 +268,10 @@ fn parse_args() -> Args {
     while i < args.len() {
         let name = args[i].trim_start_matches('-').to_string();
         let mut value = String::new();
-        if matches!(name.as_str(), "connect" | "seat" | "room") {
+        if matches!(
+            name.as_str(),
+            "connect" | "seat" | "room" | "match" | "account"
+        ) {
             i += 1;
             match args.get(i) {
                 Some(v) => value = v.clone(),
@@ -274,6 +282,8 @@ fn parse_args() -> Args {
             "connect" => a.connect = Some(value),
             "seat" => a.seat = num(lang, &value, &name),
             "room" => a.room = num(lang, &value, &name),
+            "match" => a.matchq = Some(value),
+            "account" => a.account = num(lang, &value, &name),
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
@@ -281,6 +291,11 @@ fn parse_args() -> Args {
             _ => bail(lang, fmt1(Msg::ArgUnknown.get(lang), &args[i])),
         }
         i += 1;
+    }
+    if a.matchq.is_some() && (a.connect.is_some() || a.account == 0) {
+        // 排队给的就是地址和席位：两个都给的话不知道该听谁的，而一个
+        // 没有账号的排队拿不到票。
+        bail(lang, Msg::DevUsage.get(lang).to_string());
     }
     a
 }
@@ -300,10 +315,23 @@ fn bail(lang: Lang, msg: String) -> ! {
 
 fn main() -> ExitCode {
     let a = parse_args();
+    if let Some(url) = &a.matchq {
+        println!(
+            "{}",
+            fmt2(Msg::DevQueueing.get(a.lang), url, &a.account.to_string())
+        );
+        return match roomnet::queue(url, a.account) {
+            Ok(q) => online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket)),
+            Err(e) => {
+                eprintln!("sim-dev: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match &a.connect {
         // 联机。退出码有意义（和 `room-check` 同一套），所以 `main` 返回
         // `ExitCode` 而不是 `()`：一局以分叉结束的对战必须让 shell 知道。
-        Some(addr) => online::run(a.lang, addr, a.room, a.seat),
+        Some(addr) => online::run(a.lang, addr, a.room, a.seat, None),
         None => hot_seat(a.lang),
     }
 }

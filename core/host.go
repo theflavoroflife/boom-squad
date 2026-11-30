@@ -175,8 +175,13 @@ type RoomHost struct {
 	all     map[*seatConn]struct{}
 	ready   []bool
 	started bool
-	rejects int
-	dropped int
+	// goneAt 是一个席位**开局之后**断开的时刻；零值 = 没断、已回来、或者
+	// 已经交出去了。它是"这个席位在等人"的**唯一**记录：入座清掉它，
+	// 交出去也清掉它（于是同一次断开不会每 tick 再交一次）。
+	goneAt      []time.Time
+	onAbandoned func(seat int)
+	rejects     int
+	dropped     int
 
 	closed atomic.Bool
 }
@@ -205,8 +210,15 @@ func NewRoomHost(spec RoomSpec, logic RoomLogic, driver TickDriver, rec Recorder
 		seats: make([]*seatConn, spec.Seats),
 		all:   map[*seatConn]struct{}{},
 		ready: make([]bool, spec.Seats),
+
+		goneAt: make([]time.Time, spec.Seats),
 	}, nil
 }
+
+// OnAbandoned 设置"一个席位被放弃了"的回调（见 `RoomSpec.AbandonAfter`）。
+// **必须在 Run 之前调。** 回调在 Run 那个 goroutine 里被调用（§7.2 层 1），
+// 所以它不许阻塞：拉起一个进程可以，等它坐下来不行 —— 房间的时钟不等人。
+func (h *RoomHost) OnAbandoned(f func(seat int)) { h.onAbandoned = f }
 
 // Join 把一条新连接交给房间。**从 accept goroutine 调。**
 //
@@ -365,6 +377,9 @@ func (h *RoomHost) loop(ctx context.Context) (BattleOutcome, error) {
 			goneSince = time.Time{}
 		}
 
+		// 2b. 被放弃的席位（`RoomSpec.AbandonAfter`）。
+		h.checkAbandoned()
+
 		// 3. 无条件 step 一次（§3.6 的修正：瞄准阶段也要 step ——
 		//    回合倒计时在跑、走路是持续状态、虫子在下落）。
 		outs, err := h.logic.Step()
@@ -413,6 +428,9 @@ func (h *RoomHost) handle(ev inbound) {
 		delete(h.all, ev.src)
 		if s := ev.src.seat; s >= 0 && s < len(h.seats) && h.seats[s] == ev.src {
 			h.seats[s] = nil
+			if h.started && h.spec.AbandonAfter > 0 {
+				h.goneAt[s] = time.Now()
+			}
 		}
 		return
 	}
@@ -536,6 +554,10 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 
 	sc.seat = seat
 	h.seats[seat] = sc
+	// 回来了（或者被接手了）：这个席位不再是"断开的"。没有这一行，
+	// 一个在宽限期里重连成功的人照样会被判放弃，而那时 bot 会撞上
+	// `SeatTaken` —— 一次拒绝，指向一个和它毫无关系的原因。
+	h.goneAt[seat] = time.Time{}
 	h.send(sc, wire.Frame{Channel: wire.ChanData, Type: wire.MsgWelcome,
 		Payload: h.logic.Welcome(seat)})
 
@@ -635,6 +657,24 @@ func (h *RoomHost) shutdown() {
 	}
 	if err := h.logic.Close(); err != nil {
 		h.logf("room     %d: closing the sim instance: %v", h.spec.RoomID, err)
+	}
+}
+
+// checkAbandoned 把断开超过 `AbandonAfter` 的席位交出去。每 tick 一次。
+func (h *RoomHost) checkAbandoned() {
+	if h.spec.AbandonAfter <= 0 {
+		return
+	}
+	for s, t := range h.goneAt {
+		if t.IsZero() || time.Since(t) < h.spec.AbandonAfter {
+			continue
+		}
+		h.goneAt[s] = time.Time{}
+		h.logf("room     %d: seat %d abandoned at tick %d (gone for %v), handing it over",
+			h.spec.RoomID, s, h.logic.Tick(), h.spec.AbandonAfter)
+		if h.onAbandoned != nil {
+			h.onAbandoned(s)
+		}
 	}
 }
 
