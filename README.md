@@ -94,7 +94,7 @@ rustc 1.75.0 → 1.99.1 的升级没有改变任何一个哈希。
 
 qemu 逐指令翻译、对整数语义忠实，所以这是一条关于 **rustc/LLVM 的
 aarch64 代码生成**的强证据 —— 但它不覆盖真实 arm64 芯片，也不覆盖
-darwin。所以第 3 列记成 ⚠️ 而不是 ✅，缺的那一半只能靠一台 Mac。
+darwin。所以第 3 列当时记成 ⚠️ 而不是 ✅。（2026-11-30 在 GitHub Actions 的 Apple Silicon 上补齐，见下面「待办」。）
 同理它**不**记成"第 5 列"：和第 3 列同一个指令集，信息量几乎全重叠，
 它是替身而不是新维度。
 
@@ -670,9 +670,20 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 **开发机上没有 PG**（一个决定），所以经济的测试在本机跳过、只在 CI 里跑
 （`PG_REQUIRED=1` 让缺席判失败）。
 
+**对局结算**（OVERVIEW §17.9）：`matchd -api URL` 开局前在 apid 插一行
+`battle_record`（`running`），并把 `-battle-id` / `-settle` 交给房间；房间收场后把
+事实（谁赢了、第几 tick、终局哈希）POST 给 apid，失败退避重试。结算事务的第一句是
+`UPDATE battle_record SET status = 'settled' WHERE status = 'running'` —— 只会成功一次，
+所以重试安全；发金币（赢 30、输 / 平 10、bot 不拿）和写流水在同一个事务里。
+§17.9 的房间 → 结算是一条 Redis Stream，这里是 roomd 直接 POST —— 替身。
+MMR 和逐人战绩还没做。
+
 ### 待验证（"先快速开发、验证靠后"欠下的）
 
-- [ ] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）从没跑过
+- [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
+      2026-11-30 在 GitHub Actions 上第一次跑，绿（run 46422454543）
+- [ ] 对局结算：`TestSettleOnce` 还没在 CI 跑过；matchd → apid → roomd → apid 这条
+      端到端的链路没有任何测试（本机没有 PG，跑不起 apid）
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [ ] `apid` 的 HTTP 层没有测试
@@ -751,7 +762,7 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   判失败而不是跳过。
   它继续长的话，先并行，不要减闸。
 
-  **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。
+  ~~第 3 列还缺 darwin 那一半，只能靠一台 Mac（M0 验收 ⑥ 只卡这个）。~~ **2026-11-30 补齐**：GitHub Actions 的 `macos-latest` 跑了 `aarch64-apple-darwin`，12 格矩阵全绿。之前缺它是因为 workflow 里的 `macos-14` 被下线了，那一格每次 1 秒就被取消、矩阵随之 skipped（不是红的）。
   第 2 列（Windows）在开发机上手跑。
 
   刻意不写一份"把四列都列上"的 `.gitlab-ci.yml`：GitLab 上一个

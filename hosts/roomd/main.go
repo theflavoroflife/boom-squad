@@ -68,6 +68,9 @@ func main() {
 		"seat (repeatable)")
 	fill := flag.String("fill", "",
 		"comma-separated seats that bots take from the start (each needs a -bot ticket)")
+	battleID := flag.String("battle-id", "", "this match's battle_record id (from matchd)")
+	settleURL := flag.String("settle", "", "apid's address: report the outcome there when the match ends")
+	serviceTok := flag.String("service-token", "", "the service credential for -settle")
 	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
 	flag.Parse()
 
@@ -216,6 +219,9 @@ func main() {
 
 	fmt.Printf("server   tick=%d hash=%#016x winner=%d diverged=%d rejects=%d\n",
 		out.Tick, out.Hash, out.Winner, logic.Diverged(), host.Rejects())
+	if *settleURL != "" && *battleID != "" && runErr == nil {
+		settle(*settleURL, *battleID, *serviceTok, out)
+	}
 	if runErr != nil {
 		die("the match failed: %v", runErr)
 	}

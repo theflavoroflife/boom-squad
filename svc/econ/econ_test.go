@@ -126,3 +126,33 @@ func TestReconcileAfterWorkload(t *testing.T) {
 		t.Fatalf("%d wallet rows disagree with their ledger: %+v", len(bad), bad)
 	}
 }
+
+// TestSettleOnce：同一局的结果投递两次（Stream 重投 / roomd 重试），金币只发一次；
+// 赢家 30、输家 10、bot 席位什么都不拿；对账仍然为 0。
+func TestSettleOnce(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b := newPlayer(0), newPlayer(0)
+	battle := fmt.Sprintf("%s-%d", t.Name(), a)
+	if err := e.StartBattle(ctx, battle, []uint64{a, b, 0}); err != nil {
+		t.Fatal(err)
+	}
+	o := Outcome{BattleID: battle, WinnerSeat: 1, EndTick: 6931, FinalHash: "0x1"}
+	for i, want := range []bool{true, false} {
+		got, err := e.Settle(ctx, o)
+		if err != nil || got != want {
+			t.Fatalf("settle #%d: settled=%v err=%v, want %v", i+1, got, err, want)
+		}
+	}
+	wa, _ := e.Wallet(ctx, a)
+	wb, _ := e.Wallet(ctx, b)
+	if wa.Coins != RewardRest || wb.Coins != RewardWin {
+		t.Fatalf("loser has %d coins, winner %d; want %d / %d", wa.Coins, wb.Coins, RewardRest, RewardWin)
+	}
+	if _, err := e.Settle(ctx, Outcome{BattleID: battle + "-never"}); err == nil {
+		t.Error("settling a battle that was never started must be an error")
+	}
+	if bad, err := e.Reconcile(ctx); err != nil || len(bad) != 0 {
+		t.Fatalf("reconcile after settlement: %v %+v", err, bad)
+	}
+}

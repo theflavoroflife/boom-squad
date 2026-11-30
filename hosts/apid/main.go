@@ -6,7 +6,13 @@
 //	GET  /v1/wallet                    Authorization: Session <hex>
 //	POST /v1/purchase?sku=coins_100    Authorization: Session <hex>，Idempotency-Key: <任意>
 //	POST /v1/dev/iap?gems=N&order=ID   （-allow-dev-iap 才开）"一张已经校验过的收据"
+//	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
+//	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
 //	apid -reconcile                    对账一次：有不符就打印、退 1
+//
+// battle 那两条是 OVERVIEW §17.9：开局时撮合器插一行 'running'（第 2 步），收场时
+// 房间报事实、这里结算（第 5 步）。§17.9 的房间 → 结算是一条 Redis Stream；这里是
+// roomd 直接 POST 并重试，结算的幂等闸门让重试安全 —— 那是替身。
 //
 // **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机不装 PG，所以这个
 // 服务今天只在 CI 里跑过它的测试。
@@ -14,6 +20,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -36,6 +43,7 @@ type server struct {
 	econ        *econ.Econ
 	who         whoFunc
 	allowDevIAP bool
+	service     []byte // 服务凭据（和 gated / matchd 同一个文件）；nil = battle 接口关着
 }
 
 func main() {
@@ -45,6 +53,8 @@ func main() {
 	allowDevIAP := flag.Bool("allow-dev-iap", false,
 		"accept /v1/dev/iap: credit gems for any platform order id, no receipt check")
 	reconcile := flag.Bool("reconcile", false, "reconcile every wallet against its ledger once, then exit")
+	serviceTok := flag.String("service-token", "",
+		"the service credential (gated -gen-service-token) matchd and roomd use for /v1/battle/*")
 	flag.Parse()
 
 	if *db == "" {
@@ -78,6 +88,15 @@ func main() {
 		logf("WARNING  -allow-dev-iap: /v1/dev/iap credits gems with no receipt check")
 	}
 	s := &server{econ: e, who: gatedWho(*gate), allowDevIAP: *allowDevIAP}
+	if *serviceTok != "" {
+		raw, err := os.ReadFile(*serviceTok)
+		if err != nil {
+			die("-service-token: %v", err)
+		}
+		if s.service, err = hex.DecodeString(strings.TrimSpace(string(raw))); err != nil {
+			die("-service-token: not hex")
+		}
+	}
 	s.routes(http.DefaultServeMux)
 	logf("listen   %s", *listen)
 	if err := http.ListenAndServe(*listen, nil); err != nil {
@@ -89,6 +108,80 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/wallet", s.wallet)
 	mux.HandleFunc("/v1/purchase", s.purchase)
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
+	mux.HandleFunc("/v1/battle/start", s.battleStart)
+	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
+}
+
+// isService 是"这个请求带着服务凭据"。失败时已经写好了回答。
+func (s *server) isService(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return false
+	}
+	kind, v, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	b, err := hex.DecodeString(strings.TrimSpace(v))
+	if s.service == nil || !ok || kind != "Service" || err != nil ||
+		subtle.ConstantTimeCompare(b, s.service) != 1 {
+		http.Error(w, "a service credential is required", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+func (s *server) battleStart(w http.ResponseWriter, r *http.Request) {
+	if !s.isService(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	id := q.Get("battle")
+	var players []uint64
+	for part := range strings.SplitSeq(q.Get("players"), ",") {
+		p, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			http.Error(w, "players is a comma-separated list of player ids (0 = bot)", http.StatusBadRequest)
+			return
+		}
+		players = append(players, p)
+	}
+	if id == "" || len(players) == 0 {
+		http.Error(w, "battle and players are required", http.StatusBadRequest)
+		return
+	}
+	switch err := s.econ.StartBattle(r.Context(), id, players); {
+	case errors.Is(err, econ.ErrAlreadyStarted):
+		http.Error(w, "battle already started", http.StatusConflict)
+	case err != nil:
+		fail(w, err)
+	default:
+		logf("battle   %s started, players %v", id, players)
+		fmt.Fprintln(w, "started")
+	}
+}
+
+func (s *server) battleSettle(w http.ResponseWriter, r *http.Request) {
+	if !s.isService(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	winner, err1 := strconv.Atoi(q.Get("winner"))
+	tick, err2 := strconv.ParseUint(q.Get("tick"), 10, 32)
+	o := econ.Outcome{BattleID: q.Get("battle"), WinnerSeat: winner, EndTick: uint32(tick), FinalHash: q.Get("hash")}
+	if err1 != nil || err2 != nil || o.BattleID == "" {
+		http.Error(w, "battle, winner and tick are required", http.StatusBadRequest)
+		return
+	}
+	settled, err := s.econ.Settle(r.Context(), o)
+	switch {
+	case err != nil:
+		logf("battle   %s settle failed: %v", o.BattleID, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case !settled:
+		// 已经结算过：这正是重试要的回答 —— 200，停止重试。
+		fmt.Fprintln(w, "already settled")
+	default:
+		logf("battle   %s settled, winner seat %d at tick %d", o.BattleID, winner, tick)
+		fmt.Fprintln(w, "settled")
+	}
 }
 
 // player 是这个请求的会话属于谁。失败时已经写好了回答。

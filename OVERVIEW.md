@@ -2333,11 +2333,11 @@ M0 的交付物**不是能跑的 demo，是一组被 CI 证明的性质**。六�
 | # | 判据 | 状态（更新至 2026-11-05） |
 |---|---|---|
 | ① | `cargo test` 通过 Fx 的 property test：结合律、饱和边界、除零、`isqrt` 精确性、**乘法走 i64 中间值且不溢出** | ✅ 157 个测试（M0 时 51 个，M1 时 78 个，M2 时 121 个，M4 时 136 个，M4.5 两刀后 157 个），debug 和 release 同哈希 |
-| ② | **4 目标 × 3 种 scratch 预填 = 12 次运行**，同一份录像，12 个最终 State hash 全等 | ⚠️ **9 格 ✅ 原生**（windows-msvc + wasip1 + **linux-gnu**，× 3 预填），**第 3 列的 3 格拿到 ISA 那一半**（交叉编到 `aarch64-unknown-linux-gnu` + qemu-user，哈希和 x86_64 逐位相同）。缺的是 `aarch64-apple-darwin` 的 **darwin ABI 那一半** —— 要一台 Mac，不是要写代码。qemu 不记成第 5 列：同一个指令集，是替身不是新维度 |
+| ② | **4 目标 × 3 种 scratch 预填 = 12 次运行**，同一份录像，12 个最终 State hash 全等 | ⚠️ **9 格 ✅ 原生**（windows-msvc + wasip1 + **linux-gnu**，× 3 预填），**第 3 列的 3 格拿到 ISA 那一半**（交叉编到 `aarch64-unknown-linux-gnu` + qemu-user，哈希和 x86_64 逐位相同）。~~缺的是 `aarch64-apple-darwin` 的 **darwin ABI 那一半** —— 要一台 Mac~~ ✅ **2026-11-30 补齐**：GitHub Actions 的 `macos-latest`（Apple Silicon）跑了 `aarch64-apple-darwin` 那一格，`determinism matrix (12 cells)` 全绿（run 46422454543，commit `b15fb09`）。之前一直缺它，是因为 workflow 写的 `macos-14` 被 GitHub 下线了 —— 那一格每次开跑 1 秒就被取消，矩阵 job 随之 skipped，而 skipped 不是红的。qemu 不记成第 5 列：同一个指令集，是替身不是新维度 |
 | ③ | wazero 加载 `sim.wasm`，步进 10,000 tick，hash 与原生一致 | ✅ **两半都成立**：`sim-check.wasm`（WASI）和 `sim_ffi.wasm`（指针驱动，导入表为空）各跑 10 000 tick，哈希和原生逐位相同。见 `hosts/wazero-check` 和 `hosts/wazero-ffi` |
 | ④ | `sim-dev` 里：一发炮弹飞出去、挖出一个洞、洞的边缘是抗锯齿的 | ✅ **2026-11-01（M1）**：密度场地形、爆炸挖洞、软边。洞的边缘在窗口里是单独一个颜色（`C_TERRAIN_SOFT`），所以"软"是肉眼可验证的，不是一句承诺 |
 | ⑤ | **Unity 真机包能装能跑**，显示同一个洞，一条 protobuf 控制消息往返成功 | ⬜ 按 §0.5 降级为 PC 构建 |
-| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格在 CI 里**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，六个 job 约 15 分钟，其中 `roomd:gates` 一个人占 672–746 s），覆盖 linux-gnu、wasip1、以及 aarch64 的 ISA 那一半。剩下的：Windows 三格仍是**开发机手跑**（没有 Windows runner），darwin 那一半要一台 Mac。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
+| ⑥ | **以上全部在 CI 里**，不是"在我机器上能跑" | ⚠️ **9 格在 CI 里**：`.gitlab-ci.yml` 2026-11-05 第一次全绿（runner tag `evol-dev`，docker executor，`rust:1.99.1-bookworm` + `golang:1.25-bookworm`，六个 job 约 15 分钟，其中 `roomd:gates` 一个人占 672–746 s），覆盖 linux-gnu、wasip1、以及 aarch64 的 ISA 那一半。~~剩下的：Windows 三格仍是开发机手跑，darwin 那一半要一台 Mac。~~ ✅ 2026-11-30：GitHub Actions 上 Windows / Linux / darwin 三列原生 + wasm 全在 CI 里，12 格矩阵全绿（run 46422454543）。`.github/workflows/ci.yml` 留着备镜像用，但在自建 GitLab 上**永远不会被触发** |
 
 **已经立住的额外机制**（不在原验收表里，但属于同一类）：
 
@@ -2403,7 +2403,7 @@ M3 交付的是**三道闸**，而它们攻击的是三件**互不蕴含**的事
 
 | # | 判据 | 它攻击什么 | 状态 |
 |---|---|---|---|
-| ① | 4 目标 × 3 预填 = 12 格哈希全等 | 同一份输入在不同 CPU / 不同后端上算出不同结果 | ⚠️ **9 格原生 ✅**（其中 6 格在 CI 里，`.gitlab-ci.yml` 2026-11-05 第一次全绿），**第 3 列的 ISA 那一半也 ✅**（aarch64 交叉编译 + qemu，在 CI 里）。缺的是 darwin ABI 那一半，卡在"没有 Mac"——不卡在代码 |
+| ① | 4 目标 × 3 预填 = 12 格哈希全等 | 同一份输入在不同 CPU / 不同后端上算出不同结果 | ⚠️ **9 格原生 ✅**（其中 6 格在 CI 里，`.gitlab-ci.yml` 2026-11-05 第一次全绿），**第 3 列的 ISA 那一半也 ✅**（aarch64 交叉编译 + qemu，在 CI 里）。~~缺的是 darwin ABI 那一半~~ ✅ **2026-11-30 补齐**：GitHub Actions 的 `macos-latest`（Apple Silicon）跑了 `aarch64-apple-darwin` 那一格，`determinism matrix (12 cells)` 全绿（run 46422454543，commit `b15fb09`）。之前一直缺它，是因为 workflow 写的 `macos-14` 被 GitHub 下线了 —— 那一格每次开跑 1 秒就被取消，矩阵 job 随之 skipped，而 skipped 不是红的 |
 | ② | **分段哈希 + rejoin**（§3.5b） | 模拟把状态藏在 `State` 外面（静态变量、wasm global、跨调用的 `Scratch`） | ✅ 两侧各一份（`tests/rejoin.rs` 5 条用例 + `wazero-ffi` 的 `rejoin` 那一行），并用注入 bug 验证过"只有它会变红" |
 | ③ | **录像容器 `.wrpl`**（§10） | 一局在磁盘上待一段时间、被另一个进程读回来之后放不出原来那个结果 | ✅ golden 场景同时是一份录像；`wazero-ffi` 在 wasm 上经真实文件往返放出同一个哈希；11 种拒绝每一种都有用例 |
 

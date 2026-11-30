@@ -30,6 +30,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -75,7 +76,10 @@ type launcher struct {
 	nextPort  atomic.Int64
 	// service 是向 gated 要 **bot** 票的凭据（账号模式）。nil = `-dev` 模式：
 	// gated 谁问就给谁签，matchd 直接报账号号码。
-	service []byte
+	service     []byte
+	serviceFile string
+	// api 是结算服务（apid）。空 = 不结算：开局不记 battle_record，房间收场也不报。
+	api string
 }
 
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
@@ -86,6 +90,10 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 	port := l.nextPort.Add(1) - 1
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	// battle_id 要全局唯一（房间号在 matchd 重启之后会从 1 再数一遍）。
+	var nonce [6]byte
+	_, _ = rand.Read(nonce[:])
+	battle := fmt.Sprintf("b%d-%d-%x", time.Now().Unix(), room, nonce)
 
 	out := make([]Assignment, len(seats))
 	args := []string{"-listen", addr, "-room", strconv.FormatUint(room, 10),
@@ -127,6 +135,18 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if len(fill) > 0 {
 		args = append(args, "-fill", strings.Join(fill, ","))
 	}
+	if l.api != "" {
+		// §17.9 第 2 步：开局之前插一行 'running'。插不进去就不开这一局 ——
+		// 一局开了却没有记录，它的结果就无处可结算。
+		ids := make([]string, len(seats))
+		for i, p := range seats {
+			ids[i] = strconv.FormatUint(p.Account, 10)
+		}
+		if err := l.startBattle(battle, strings.Join(ids, ",")); err != nil {
+			return nil, err
+		}
+		args = append(args, "-battle-id", battle, "-settle", l.api, "-service-token", l.serviceFile)
+	}
 
 	cmd := exec.Command(l.roomd, args...)
 	pipe, err := cmd.StdoutPipe()
@@ -160,6 +180,26 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// startBattle 告诉 apid 这一局开始了（`POST /v1/battle/start`，服务凭据）。
+func (l *launcher) startBattle(battle, players string) error {
+	req, err := http.NewRequest(http.MethodPost,
+		fmt.Sprintf("%s/v1/battle/start?battle=%s&players=%s", l.api, battle, players), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Service "+hex.EncodeToString(l.service))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("api: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("api: start %s: %s %s", battle, resp.Status, strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 
 // humanTicket 是一个排队的人的票。账号模式下 matchd **转交那个人的会话**，
@@ -227,6 +267,8 @@ func main() {
 		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
 			"queueing needs a session and bot tickets need -service-token")
 	serviceTok := flag.String("service-token", "", "the credential for bot tickets (gated -gen-service-token)")
+	api := flag.String("api", "",
+		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
 	flag.Parse()
 
 	for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
@@ -255,8 +297,13 @@ func main() {
 		if l.service, err = hex.DecodeString(strings.TrimSpace(string(raw))); err != nil {
 			die("-service-token: not hex")
 		}
+		l.serviceFile = *serviceTok
+		l.api = *api
 	} else {
 		logf("WARNING  -dev: queueing trusts ?account=N — anyone can queue as anyone")
+		if *api != "" {
+			die("-api needs the account mode (no -dev): settlement pays real players")
+		}
 	}
 	m := NewMatcher(*seats, *fillAfter, l.open)
 	go func() {
