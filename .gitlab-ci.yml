@@ -319,11 +319,23 @@ roomd:gates:
   needs:
     - job: wasm:build
       artifacts: true
+  # 账号存储的 PostgreSQL（M5 第三刀）。**开发机上不装 PG**（一个决定），
+  # 所以 `pgStore` 那条路径唯一跑的地方就是这里。
+  services:
+    - name: postgres:17
+      alias: postgres
   variables:
     # 跳过 = 失败。`worms/room_test.go` 的 `testModule` 在本地找不到
     # `sim_ffi.wasm` 时跳过（那种红会被人学会忽略），而一个在 CI 里也
     # 只是跳过的测试**等于没有测试**。这个变量就是那条机制的开关。
     WORMS_REQUIRE_WASM: "1"
+    POSTGRES_PASSWORD: gates
+    # 同一条机制，给 PG：`hosts/gated/store_test.go` 在没有 `GATED_PG` 时
+    # 只跑内存那份 —— 在这里那就是一次失败，不是一次跳过。
+    GATED_PG: "postgres://postgres:gates@postgres:5432/postgres?sslmode=disable"
+    GATED_REQUIRE_PG: "1"
+    # 闸表里那个账号模式的 gated 也连它（第 32–37 条）。
+    GATED_DB: "postgres://postgres:gates@postgres:5432/postgres?sslmode=disable"
   script:
     # artifact 里的可执行位在打包时会丢，补回来 —— 这两个二进制是闸表
     # 里那两个 Rust 客户端（原生的和 bot 的），而这个镜像里没有 cargo，
@@ -331,7 +343,7 @@ roomd:gates:
     # 票据那七条要的 `curl` 这个镜像自带（buildpack-deps 那一层）。
     - chmod +x target/release/room-check target/release/bot-seat
 
-    - go test ./core/... ./worms/...
+    - go test ./core/... ./worms/... ./hosts/...
 
     # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
     #
@@ -346,5 +358,5 @@ roomd:gates:
         exit 1
       fi
 
-    # 八条绿 + 八条**必须红**。后八条红不了，前八条绿就不说明任何事情。
+    # 十七条绿 + 二十条**必须红**。后二十条红不了，前十七条绿就不说明任何事情。
     - bash scripts/roomd-gates.sh

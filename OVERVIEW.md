@@ -1207,6 +1207,37 @@ Rust 侧的 apply：校验长度 == `size_of::<State>()`、校验快照帧头的
 > 会话、Steam 票据）和 PostgreSQL 一起属于经济那一刀。所以今天的状态
 > 准确地说是：**身份的管道通了，身份的来源还是假的**。
 
+> **实现记录（M5 第三刀，2026-11-30）：身份有了一个持久的、由服务端分配的答案。**
+>
+> `gated -db memory|postgres://…` 是账号模式：§20.2 的 L1a 身份那一半 ——
+> `player` + `player_auth (platform, external_id)` + `player_session`
+> （`hosts/gated/schema/001_accounts.sql`）。**没有密码**：§20.2 说 L1a 在
+> Steam 下"这一整块被 Steamworks 替掉"，而范围是 PC / Steam，所以登录是
+> "某个平台担保了一个外部 ID"。今天只有 `dev` 平台（报名字就行，
+> `-allow-dev-signin` 才开）；`steam` 平台插进同一个 `Store.SignIn`。
+>
+> 签票权分成三种，各自只能替一种人说话：
+>
+> | 凭据 | 能签 |
+> |---|---|
+> | 会话（`Authorization: Session`） | **会话那个人**的票；请求里带 `account` 就 400 —— 账号只能来自会话 |
+> | 服务凭据（`Authorization: Service`，matchd 持有） | **只有 bot 区间**（≥ 1<<62）的票 |
+> | `-dev` | 任何人（闸表的前 31 条，和 `-db` 互斥） |
+>
+> matchd 不带 `-dev` 时排队必须带会话，它问 gated `whoami` 拿号码、转交会话去
+> 要那个人的票；收到 `?account=` 就 401。于是"你是谁"沿着 客户端 → matchd →
+> gated → 票 → 房间 走下去，链上没有任何一环能替别人说话；matchd 被打穿，
+> 拿到的只有"签 bot 票"，那本来就是它的合法权力。
+>
+> 两条变成了机制的东西：`player.id` 上的 `CHECK (id < 1<<62)`（真账号永远撞不上
+> bot 账号 —— 之前只是一句注释）；`player_auth` 的主键 + `ON CONFLICT`（同一个
+> 外部 ID 50 路并发首登，恰好一个 player）。会话库里只存 `sha256(token)`。
+>
+> **PG 那一份只在 CI 里跑**（开发机不装 PG，一个决定）。一致性测试对内存和 PG
+> 两个实现跑同一套断言；CI 设 `GATED_REQUIRE_PG=1`，没有 PG 就判失败，不是
+> 跳过（`WORMS_REQUIRE_WASM` 的同一条机制）。闸表的账号模式 gated 在 CI 里也连
+> 那个 PG（`GATED_DB`）。
+
 ### 5.5 作弊面
 
 
@@ -2275,9 +2306,15 @@ M5  gate + match + 账号 + 大厅 + L1b 经济与进度（§20）
        等不到人就填 bot；一局里掉线超过宽限的席位由**房间自己**判定放弃、
        交给 bot —— 撮合器在开局之后一句话都不说（§2 的箭头）。M4.5 第三刀欠的
        「编排」付了。闸表 26 → 31。`sim-dev --match` 让窗口能经撮合器开打
+    └─ **第三刀 ✅ 2026-11-30**：账号存储（L1a 身份，§20.2）。`gated -db
+       memory|postgres://…`：player / player_auth / player_session，没有密码
+       （登录是平台担保外部 ID；今天 `dev` 平台，`steam` 插同一个接口）。
+       会话签真人票、服务凭据只签 bot 票，matchd 的身份来自会话。PG 那一份只在
+       CI 里跑（`GATED_REQUIRE_PG=1`）。闸表 31 → 37。见 §5.4 的实现记录
     └─ 还是替身的那几样：一局一个 `roomd` 进程（不是 §6.5 的多房间 battle +
        gRPC `StartBattle`）、botworker 是本机 `exec`（不是 Redis Stream）、
-       队列在内存里（matchd 重启 = 队列清空）、`gated` 只有 `-dev`
+       队列在内存里（matchd 重启 = 队列清空）、`dev` 平台信任名字（`steam`
+       平台还没有）
 
 M6  美术 / UI / 音效 / 打磨 + 平台适配
 

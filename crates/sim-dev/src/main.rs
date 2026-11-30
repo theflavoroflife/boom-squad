@@ -233,6 +233,9 @@ struct Args {
     /// `Some(url)` = 先在撮合器排队，房间 / 席位 / 票都由它给。
     matchq: Option<String>,
     account: u64,
+    /// `--name`：在 `--gate` 以 dev 平台登录，带会话排队（账号模式）。
+    name: Option<String>,
+    gate: String,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -261,6 +264,8 @@ fn parse_args() -> Args {
         room: 1,
         matchq: None,
         account: 0,
+        name: None,
+        gate: "http://127.0.0.1:7900".to_string(),
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -270,7 +275,7 @@ fn parse_args() -> Args {
         let mut value = String::new();
         if matches!(
             name.as_str(),
-            "connect" | "seat" | "room" | "match" | "account"
+            "connect" | "seat" | "room" | "match" | "account" | "name" | "gate"
         ) {
             i += 1;
             match args.get(i) {
@@ -284,6 +289,8 @@ fn parse_args() -> Args {
             "room" => a.room = num(lang, &value, &name),
             "match" => a.matchq = Some(value),
             "account" => a.account = num(lang, &value, &name),
+            "name" => a.name = Some(value),
+            "gate" => a.gate = value,
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
@@ -292,9 +299,9 @@ fn parse_args() -> Args {
         }
         i += 1;
     }
-    if a.matchq.is_some() && (a.connect.is_some() || a.account == 0) {
-        // 排队给的就是地址和席位：两个都给的话不知道该听谁的，而一个
-        // 没有账号的排队拿不到票。
+    if a.matchq.is_some() && (a.connect.is_some() || (a.account == 0) == a.name.is_none()) {
+        // 排队给的就是地址和席位：两个都给的话不知道该听谁的。身份要么是
+        // 一个名字（登录拿会话），要么是一个号码（`-dev` 的撮合器），只能是一个。
         bail(lang, Msg::DevUsage.get(lang).to_string());
     }
     a
@@ -316,11 +323,24 @@ fn bail(lang: Lang, msg: String) -> ! {
 fn main() -> ExitCode {
     let a = parse_args();
     if let Some(url) = &a.matchq {
-        println!(
-            "{}",
-            fmt2(Msg::DevQueueing.get(a.lang), url, &a.account.to_string())
-        );
-        return match roomnet::queue(url, a.account) {
+        let who = match &a.name {
+            Some(name) => match roomnet::signin(&a.gate, name) {
+                Ok((player, session)) => {
+                    println!(
+                        "{}",
+                        fmt2(Msg::DevSignedIn.get(a.lang), name, &player.to_string())
+                    );
+                    roomnet::Who::Session(session)
+                }
+                Err(e) => {
+                    eprintln!("sim-dev: {e}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => roomnet::Who::Account(a.account),
+        };
+        println!("{}", fmt1(Msg::DevQueueing.get(a.lang), url));
+        return match roomnet::queue(url, &who) {
             Ok(q) => online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket)),
             Err(e) => {
                 eprintln!("sim-dev: {e}");

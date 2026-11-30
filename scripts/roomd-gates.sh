@@ -2,8 +2,8 @@
 #
 # roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那十五条必须红的** —— 它们红不了，上面那
-# 十六条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
+# 十七条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -33,6 +33,9 @@
 #
 # 第 27–31 条是撮合器（M5 第二刀）：`matchd` 排队、凑局、开房间，房间自己
 # 判定掉线的席位被放弃、交给 bot。
+#
+# 第 32–37 条是账号（M5 第三刀）：一个 `-db` 的 gated（`GATED_DB`，默认
+# memory；CI 里是一个 PostgreSQL 服务容器的连接串），身份从会话来。
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
@@ -123,7 +126,8 @@ WORK=$(mktemp -d) || exit 2
 # 留下来占着端口 —— 下一次跑这张表的人会撞上一个"端口被占"。
 GATED_PID=
 MATCHD_PID=
-trap '[ -n "$GATED_PID" ] && kill "$GATED_PID" 2>/dev/null; [ -n "$MATCHD_PID" ] && kill "$MATCHD_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+ACCT_PID=
+trap 'for p in $GATED_PID $MATCHD_PID $ACCT_PID; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
 
 # Windows 上要带 `.exe`：bash 跑得起一个没有扩展名的 PE 文件，Go 的
 # `os/exec` 跑不起（`CreateProcess` 会自己补 `.exe`）。matchd 要 exec roomd、
@@ -1089,7 +1093,7 @@ start_matchd() {
 	shift
 	port
 	MATCH=http://127.0.0.1:$P
-	"$MATCHD" -listen "127.0.0.1:$P" -gate "http://127.0.0.1:$GATED_PORT" \
+	"$MATCHD" -listen "127.0.0.1:$P" -gate "${MATCH_GATE:-http://127.0.0.1:$GATED_PORT}" \
 		-ticket-key "$KEY_PUB" -roomd "$ROOMD" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
 		-room-ports $((PORT + 1)) "$@" >"$WORK/$name.match" 2>&1 &
 	MATCHD_PID=$!
@@ -1114,7 +1118,7 @@ stop_matchd() {
 # 两个人排队 → 凑成一局。开局是 golden 那一局（matchd 不换种子），于是
 # 判据仍然是那个常量 —— 撮合器开出来的房间和闸 3 手开的房间是同一个东西。
 
-start_matchd pair -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+start_matchd pair -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 11 \
 	>"$WORK/pair.c0" 2>&1 &
 c0=$!
@@ -1146,7 +1150,7 @@ want match-pair "$WORK/pair.match" "winner=-1 diverged=0 rejects=0" \
 # 一个人独自排队，2 秒之后对面坐进来一个 bot（开局就在，不是接手）。
 # 一局打到有人赢 —— 撮合器填进来的 bot 是在打，不是在占座。
 
-start_matchd fill -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0
+start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 21 -expect "" \
 	>"$WORK/fill.c0" 2>&1
 c0code=$?
@@ -1176,7 +1180,7 @@ esac
 # 判定那个席位被放弃，用 matchd 开局时给它的那张 bot 票拉起一个 bot 接手
 # —— 撮合器在开局之后一句话都没说（箭头只朝一个方向，OVERVIEW §2）。
 
-start_matchd mtk -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s
+start_matchd mtk -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 31 -expect "" \
 	>"$WORK/mtk.c0" 2>&1 &
 c0=$!
@@ -1212,7 +1216,7 @@ esac
 # 没有这一条的那天，"回来了的人"和"走了的人"在房间眼里是一回事，而那时
 # 撞上 `SeatTaken` 的是 bot。
 
-start_matchd grace -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 3s
+start_matchd grace -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 3s
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 41 \
 	>"$WORK/grace.c0" 2>&1 &
 c0=$!
@@ -1254,7 +1258,7 @@ want match-grace "$WORK/grace.match" "diverged=0 rejects=0" \
 # 一个账号一个席位：放它排两次的话，同一个人可能坐进同一局的两个席位，
 # 而 gate 会给两个席位都签票，房间没有任何理由拒绝。
 
-start_matchd dup -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+start_matchd dup -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 51 \
 	>"$WORK/dup.c0" 2>&1 &
 c0=$!
@@ -1283,6 +1287,131 @@ want match-dup "$WORK/dup.c0" "hash  $GOLDEN  OK" \
 	"the first account 51 did not finish its match" || md=0
 [ $md -eq 1 ] && ok match-dup "account 51 queued twice: 409, exit 2, the first one still played"
 
+# ── 32–37. 账号（M5 第三刀）──────────────────────────────────────
+#
+# 一个**账号模式**的 gated（`-db`：本机 memory，CI 里是 PG 服务容器 ——
+# `GATED_DB`），一个不带 `-dev` 的 matchd。身份从会话来，号码由库分配。
+#
+# 一条绿 + 五条必须红。五条红全部用 `curl` 直接断言状态码，33 之外都不经过
+# 客户端：它们验的是 gated / matchd 的门，不是哪个客户端的礼貌。
+
+GATED_DB=${GATED_DB:-memory}
+"$GATED" -gen-service-token "$WORK/svc" >/dev/null || no acct-play "gated -gen-service-token failed"
+port
+ACCT_GATE=http://127.0.0.1:$P
+"$GATED" -db "$GATED_DB" -allow-dev-signin -service-token "$WORK/svc" -key "$WORK/gate.key" \
+	-listen "127.0.0.1:$P" >"$WORK/acct.gated" 2>&1 &
+ACCT_PID=$!
+sleep 1
+echo "roomd-gates: account store = ${GATED_DB%%://*}"
+
+# code <curl 参数...>：只要状态码。
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+# signin_session <name>：登录，打印会话的十六进制。
+signin_session() {
+	curl -s -X POST "$ACCT_GATE/v1/signin?platform=dev&id=$1" | sed -n 's/^session //p'
+}
+signin_player() {
+	curl -s -X POST "$ACCT_GATE/v1/signin?platform=dev&id=$1" | sed -n 's/^player //p'
+}
+
+MATCH_GATE=$ACCT_GATE start_matchd acct -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 \
+	-service-token "$WORK/svc"
+
+# ── 32. acct-play ───────────────────────────────────────────────
+#
+# alice 和 bob 登录、带会话排队、打 golden。号码是**库给的**，不是谁报的；
+# alice 再登录一次拿到的还是同一个号码。
+
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -gate "$ACCT_GATE" -signin alice -match "$MATCH" \
+	>"$WORK/acct.a" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -gate "$ACCT_GATE" -signin bob -match "$MATCH" \
+	>"$WORK/acct.b" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+
+ap=1
+zero acct-play "$c0code" "alice" || ap=0
+zero acct-play "$c1code" "bob" || ap=0
+for f in a b; do
+	want acct-play "$WORK/acct.$f" "hash  $GOLDEN  OK" \
+		"$f did not finish on sim_golden_hash()" || ap=0
+done
+ALICE=$(sed -n 's/^client   signed in as "alice": player //p' "$WORK/acct.a")
+BOB=$(sed -n 's/^client   signed in as "bob": player //p' "$WORK/acct.b")
+if [ -z "$ALICE" ] || [ -z "$BOB" ] || [ "$ALICE" = "$BOB" ]; then
+	no acct-play "alice and bob did not get two different players (alice=$ALICE bob=$BOB)"
+	ap=0
+fi
+want acct-play "$WORK/acct.match" "as account $ALICE" \
+	"the room never saw alice's player id" || ap=0
+again=$(signin_player alice)
+if [ "$again" != "$ALICE" ]; then
+	no acct-play "alice signed in again as player $again, the first time she was $ALICE"
+	ap=0
+fi
+want acct-play "$WORK/acct.gated" "ticket   session account=$ALICE" \
+	"alice's ticket was not signed from her session" || ap=0
+[ $ap -eq 1 ] && ok acct-play "alice=$ALICE bob=$BOB (store: ${GATED_DB%%://*}), signed in, matched, $GOLDEN"
+
+# ── 33. acct-spoof（必须红）─────────────────────────────────────
+#
+# 不带 `-dev` 的 matchd 收到 `?account=12`：401，客户端退 2。安静忽略的话，
+# 一个以为自己在报号码的客户端会被当成另一个人。
+
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 12 >"$WORK/acct.spoof" 2>&1
+sc=$?
+as=1
+if [ "$sc" -ne 2 ]; then
+	no acct-spoof "a client naming its own account exited $sc, want 2 (refused)"
+	as=0
+fi
+want acct-spoof "$WORK/acct.spoof" "queue refused: 401" \
+	"matchd did not refuse ?account= with 401" || as=0
+[ $as -eq 1 ] && ok acct-spoof "?account=12 at a non-dev matchd: 401, exit 2"
+
+stop_matchd acct
+
+# ── 34–37. gated 的门（必须红）────────────────────────────────────
+
+ALICE_S=$(signin_session alice)
+BOT_ACCOUNT=$((1 << 62))
+SVC=$(cat "$WORK/svc")
+
+expect_code() { # expect_code <gate> <want> <说明> <curl 参数...>
+	local gate=$1 want_code=$2 what=$3
+	shift 3
+	local got
+	got=$(code "$@")
+	if [ "$got" = "$want_code" ]; then
+		ok "$gate" "$what: $got"
+	else
+		no "$gate" "$what: got $got, want $want_code"
+	fi
+}
+
+# 一个随机的会话 —— 64 个十六进制字符，格式完全对，只是不存在。
+FORGED=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+expect_code acct-forged 401 "a made-up session" \
+	-H "Authorization: Session $FORGED" "$ACCT_GATE/v1/whoami"
+# 会话签票不收 account：账号只能来自会话。
+expect_code acct-other 400 "alice's session asking for bob's ticket" \
+	-X POST -H "Authorization: Session $ALICE_S" "$ACCT_GATE/v1/ticket?account=$BOB&room=1&seat=0"
+# 服务凭据只能签 bot 区间。
+expect_code acct-service-human 403 "the service credential signing a person" \
+	-X POST -H "Authorization: Service $SVC" "$ACCT_GATE/v1/ticket?account=$ALICE&room=1&seat=0"
+# 一个**伪造的**服务凭据，不是没有凭据：没有 Authorization 头的请求在走到
+# 凭据比对之前就被拒了，于是把比对那一行删掉这条闸照样绿 —— 写这张表的时候
+# 它一开始就是那么写的，变异验证之前被发现。
+expect_code acct-no-service 401 "a bot ticket with a forged service credential" \
+	-X POST -H "Authorization: Service $FORGED" "$ACCT_GATE/v1/ticket?account=$BOT_ACCOUNT&room=1&seat=0"
+
+kill "$ACCT_PID" 2>/dev/null
+wait "$ACCT_PID" 2>/dev/null
+ACCT_PID=
+
 kill "$GATED_PID" 2>/dev/null
 GATED_PID=
 
@@ -1293,4 +1422,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (16 green + 15 that had to be red)"
+echo "roomd-gates: $pass gates passed (17 green + 20 that had to be red)"

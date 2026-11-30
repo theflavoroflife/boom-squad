@@ -164,8 +164,10 @@ pub enum Msg {
     /// `{0}` = 拒绝原因
     DevOnlineRefused,
     DevOnlineServerOwns,
-    /// `{0}` = 撮合器地址，`{1}` = 账号
+    /// `{0}` = 撮合器地址
     DevQueueing,
+    /// `{0}` = 名字，`{1}` = player id
+    DevSignedIn,
 }
 
 impl Msg {
@@ -206,13 +208,16 @@ impl Msg {
             ],
             Msg::DevUsage => [
                 "usage: sim-dev [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
-                 \x20      sim-dev --match http://HOST:PORT --account N [--lang en|zh]\n\
+                 \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
                  clock, every turn played on the same keyboard.\n\
                  \n\
-                 With --match it queues at a matchd first and is handed a room, a\n\
-                 seat and a ticket; if nobody else queues, a bot takes the other seat.\n\
+                 With --match it signs in at the gate (--gate, default\n\
+                 http://127.0.0.1:7900) as NAME, queues at a matchd with that session\n\
+                 and is handed a room, a seat and a ticket; if nobody else queues, a\n\
+                 bot takes the other seat. (--account N instead of --name is for a\n\
+                 matchd running -dev.)\n\
                  \n\
                  With --connect it joins a roomd lockstep match. The server owns the\n\
                  clock and the opening contract; this window only draws what the sim\n\
@@ -220,13 +225,15 @@ impl Msg {
                  have already requested, not from the confirmed state, so it tracks\n\
                  the keyboard; everything else is one confirmation window behind.",
                 "用法：sim-dev [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
-                 \x20     sim-dev --match http://主机:端口 --account N [--lang en|zh]\n\
+                 \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
                  都在同一个键盘上打。\n\
                  \n\
-                 带 --match 就先在 matchd 排队，拿到房间、席位和票；没有别人\n\
-                 来排队的话，另一个席位由 bot 来坐。\n\
+                 带 --match 就先以这个名字在 gate（--gate，默认\n\
+                 http://127.0.0.1:7900）登录，再带着会话在 matchd 排队，拿到\n\
+                 房间、席位和票；没有别人来排队的话，另一个席位由 bot 来坐。\n\
+                 （用 --account N 代替 --name，是给跑着 -dev 的 matchd 用的。）\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
                  服务端；这个窗口只画 sim 说的东西、只发意图。自己的准星画的是\n\
@@ -316,8 +323,12 @@ impl Msg {
                 "-- 服务端拒绝了这个客户端：{0}",
             ],
             Msg::DevQueueing => [
-                "-- queueing at {0} as account {1}; if nobody else comes, a bot will",
-                "-- 以账号 {1} 在 {0} 排队；没有别人来的话，会来一个 bot",
+                "-- queueing at {0}; if nobody else comes, a bot will",
+                "-- 在 {0} 排队；没有别人来的话，会来一个 bot",
+            ],
+            Msg::DevSignedIn => [
+                "-- signed in as {0} (player {1})",
+                "-- 已登录为 {0}（玩家 {1}）",
             ],
             Msg::DevOnlineServerOwns => [
                 "-- this match belongs to the server; R does nothing here",
@@ -396,6 +407,7 @@ mod tests {
             Msg::DevOnlineRefused,
             Msg::DevOnlineServerOwns,
             Msg::DevQueueing,
+            Msg::DevSignedIn,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

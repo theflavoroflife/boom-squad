@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -166,7 +167,11 @@ func main() {
 		"flip one bit of byte N of the ticket before sending it (-1 = off)")
 	matchURL := flag.String("match", "",
 		"queue at this matchd (e.g. http://127.0.0.1:7950) instead of using -addr/-room/-seat/-ticket")
-	account := flag.Uint64("account", 0, "the account to queue as (with -match)")
+	account := flag.Uint64("account", 0,
+		"the account to queue as (with -match, for a matchd running -dev)")
+	gateURL := flag.String("gate", "http://127.0.0.1:7900", "where to sign in (with -signin)")
+	signinName := flag.String("signin", "",
+		"sign in at -gate as this name (dev platform) and queue with the session instead of -account")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
 
@@ -177,13 +182,26 @@ func main() {
 		if *ticketPath != "" {
 			die("-match hands out its own ticket; do not also pass -ticket")
 		}
-		a, code := queueAt(*matchURL, *account)
+		var session []byte
+		who := *account
+		if *signinName != "" {
+			if *account != 0 {
+				die("-signin and -account are two different identities; pick one")
+			}
+			var code int
+			who, session, code = signIn(*gateURL, *signinName)
+			if code != 0 {
+				os.Exit(code)
+			}
+			fmt.Printf("client   signed in as %q: player %d\n", *signinName, who)
+		}
+		a, code := queueAt(*matchURL, *account, session)
 		if code != 0 {
 			os.Exit(code)
 		}
 		*addr, *room, *seat, queued = a.addr, a.room, a.seat, a.ticket
 		fmt.Printf("client   queued as account %d: room %d seat %d at %s\n",
-			*account, a.room, a.seat, a.addr)
+			who, a.room, a.seat, a.addr)
 	}
 
 	ctx := context.Background()
@@ -287,12 +305,27 @@ type queuedSeat struct {
 // queueAt 在 matchd 排队，一直等到被凑进一局。第二个返回值是退出码：
 // 被拒（重复排队、房间没开起来）是 2 —— 和握手级拒绝同一类：这个客户端
 // 没有"答不上来"之外的结论可给。
-func queueAt(base string, account uint64) (queuedSeat, int) {
-	if account == 0 {
-		die("-match needs -account N (N > 0)")
+//
+// `session != nil`：带会话排队，**不报账号**（账号模式的 matchd 从会话里查是谁）。
+// 否则报 `?account=`（只有 `-dev` 的 matchd 收它，别的会回 401 —— 那正是
+// `acct-spoof` 那道闸要的）。
+func queueAt(base string, account uint64, session []byte) (queuedSeat, int) {
+	target := base + "/v1/queue"
+	if session == nil {
+		if account == 0 {
+			die("-match needs -signin NAME or -account N")
+		}
+		target += fmt.Sprintf("?account=%d", account)
+	}
+	req, err := http.NewRequest(http.MethodPost, target, nil)
+	if err != nil {
+		die("%v", err)
+	}
+	if session != nil {
+		req.Header.Set("Authorization", "Session "+hex.EncodeToString(session))
 	}
 	hc := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := hc.Post(fmt.Sprintf("%s/v1/queue?account=%d", base, account), "", nil)
+	resp, err := hc.Do(req)
 	if err != nil {
 		die("cannot queue at %s: %v", base, err)
 	}
@@ -327,6 +360,30 @@ func queueAt(base string, account uint64) (queuedSeat, int) {
 		die("the queue answer is incomplete: %q", body)
 	}
 	return q, 0
+}
+
+// signIn 在 gated 以 `dev` 平台登录，返回 player id 和会话。被拒是退出码 2。
+func signIn(gate, name string) (uint64, []byte, int) {
+	resp, err := http.Post(gate+"/v1/signin?platform=dev&id="+url.QueryEscape(name), "", nil)
+	if err != nil {
+		die("cannot sign in at %s: %v", gate, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("client   signin refused: %s  %s\n", resp.Status, strings.TrimSpace(string(body)))
+		return 0, nil, 2
+	}
+	var player uint64
+	var sess string
+	if _, err := fmt.Sscanf(string(body), "player %d\nsession %s", &player, &sess); err != nil {
+		die("the signin answer does not parse: %q", body)
+	}
+	s, err := hex.DecodeString(sess)
+	if err != nil || player == 0 {
+		die("the signin answer is malformed: %q", body)
+	}
+	return player, s, 0
 }
 
 // ── 握手 ────────────────────────────────────────────────────────

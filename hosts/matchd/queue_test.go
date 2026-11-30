@@ -13,9 +13,13 @@ type fakeOpen struct {
 	rooms [][]uint64
 }
 
-func (f *fakeOpen) open(room uint64, accounts []uint64) ([]Assignment, error) {
+func (f *fakeOpen) open(room uint64, seats []Seat) ([]Assignment, error) {
+	accounts := make([]uint64, len(seats))
+	for i, st := range seats {
+		accounts[i] = st.Account
+	}
 	f.mu.Lock()
-	f.rooms = append(f.rooms, append([]uint64(nil), accounts...))
+	f.rooms = append(f.rooms, accounts)
 	f.mu.Unlock()
 	out := make([]Assignment, len(accounts))
 	for i, a := range accounts {
@@ -57,8 +61,8 @@ func recv(t *testing.T, w *waiter) result {
 
 func TestTwoPeopleMakeAMatch(t *testing.T) {
 	m, f, _ := newTest(10 * time.Second)
-	a, _ := m.Enqueue(11)
-	b, _ := m.Enqueue(12)
+	a, _ := m.Enqueue(11, nil)
+	b, _ := m.Enqueue(12, nil)
 	m.Tick()
 	ra, rb := recv(t, a), recv(t, b)
 	if ra.a.Seat != 0 || rb.a.Seat != 1 || ra.a.Room != rb.a.Room {
@@ -73,7 +77,7 @@ func TestTwoPeopleMakeAMatch(t *testing.T) {
 // 等够之前**不许**填 —— 否则每一局都是人对 bot，而撮合器看起来在工作。
 func TestFillWaitsAndThenFills(t *testing.T) {
 	m, f, c := newTest(10 * time.Second)
-	a, _ := m.Enqueue(21)
+	a, _ := m.Enqueue(21, nil)
 	c.t = c.t.Add(9 * time.Second)
 	m.Tick()
 	if f.count() != 0 {
@@ -92,7 +96,7 @@ func TestFillWaitsAndThenFills(t *testing.T) {
 
 func TestNoFillMeansWait(t *testing.T) {
 	m, f, c := newTest(0)
-	m.Enqueue(31)
+	m.Enqueue(31, nil)
 	c.t = c.t.Add(time.Hour)
 	m.Tick()
 	if f.count() != 0 {
@@ -102,30 +106,30 @@ func TestNoFillMeansWait(t *testing.T) {
 
 func TestDuplicateIsRefused(t *testing.T) {
 	m, _, _ := newTest(10 * time.Second)
-	if _, err := m.Enqueue(41); err != nil {
+	if _, err := m.Enqueue(41, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Enqueue(41); !errors.Is(err, ErrDuplicate) {
+	if _, err := m.Enqueue(41, nil); !errors.Is(err, ErrDuplicate) {
 		t.Errorf("second enqueue of the same account gave %v, want ErrDuplicate", err)
 	}
 }
 
 func TestLeaveTakesYouOut(t *testing.T) {
 	m, f, _ := newTest(10 * time.Second)
-	a, _ := m.Enqueue(51)
+	a, _ := m.Enqueue(51, nil)
 	m.Leave(a)
-	b, _ := m.Enqueue(52)
+	b, _ := m.Enqueue(52, nil)
 	m.Tick()
 	if f.count() != 0 {
 		t.Fatal("a room was opened with someone who had left the queue")
 	}
-	c, _ := m.Enqueue(53)
+	c, _ := m.Enqueue(53, nil)
 	m.Tick()
 	if rb, rc := recv(t, b), recv(t, c); rb.a.Seat != 0 || rc.a.Seat != 1 {
 		t.Errorf("got seats %d and %d, want 0 and 1", rb.a.Seat, rc.a.Seat)
 	}
 	// 走了的人可以重新排队：重复检查看的是队列，不是"见过这个账号"。
-	if _, err := m.Enqueue(51); err != nil {
+	if _, err := m.Enqueue(51, nil); err != nil {
 		t.Errorf("an account that left could not queue again: %v", err)
 	}
 }

@@ -19,7 +19,7 @@ cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 �
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（31 条：16 绿 + 15 必须红），4 分 25 秒
+./scripts/roomd-gates.sh    # 联机闸表（37 条：17 绿 + 20 必须红），4 分 35 秒
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
@@ -191,7 +191,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/wazero-ffi` | 经 FFI 驱动它的那条管线对吗 | 跑 `sim_ffi.wasm`（没有 main、没有 stdout），自己在线性内存里开 arena，用**指针**调 `sim_step` / `sim_terrain_blit` |
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
-| `hosts/gated` | 这个账号可以坐这个席位吗（M5） | 签一张 Ed25519 票；房间只拿公钥验。今天只有 `-dev`：谁问就给谁签 |
+| `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
 | `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、`exec roomd` 开房间 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
@@ -207,7 +207,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown
 cargo build --release -p roomnet -p bot-seat
 
-# 一条命令把 31 道闸跑完（16 条必须绿 + 15 条必须红）
+# 一条命令把 37 道闸跑完（17 条必须绿 + 20 条必须红）
 bash scripts/roomd-gates.sh
 
 # 或者手动：一个服务端 + 两个客户端，打 golden 那一局
@@ -262,11 +262,12 @@ client   hash  0xe77e7b8f50af16a3  OK
 逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
 任何分段的字节也算。
 
-闸表里有十五条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+闸表里有二十条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
 `-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
 `--drop-frame` / `--skip-intent`，再加上 `takeover-off`，以及票据的五条
 `no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`，
-以及撮合器的 `match-dup`）。它们红不了，前十六条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
+撮合器的 `match-dup`，以及账号的 `acct-spoof` / `acct-forged` / `acct-other` /
+`acct-service-human` / `acct-no-service`）。它们红不了，前十七条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
 （另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
 
 另外两条值得知道的：
@@ -490,9 +491,9 @@ go run ./hosts/roomcli -seat 0 -ticket t0 &
 验时效、再拿票上的房间号和席位号去对 `Hello`。`-allow-takeover` 从此要
 **两个**条件：房间开了这扇门，**并且**票上有 `takeover=1`。
 
-**这一刀不回答的问题**是"这个人真的是账号 A 吗"。`gated` 今天只有 `-dev`
-—— 谁问就给谁签，不带 `-dev` 拒绝启动。账号存储和 PostgreSQL 一起属于
-经济那一刀。管道是真的，账号来源还是假的。
+**这一刀不回答的问题**是"这个人真的是账号 A 吗"。`gated` 那时只有 `-dev`
+—— 谁问就给谁签，不带 `-dev` 拒绝启动。管道是真的，账号来源还是假的。
+（M5 第三刀补上了，见「账号」一节。）
 
 `sim-dev --connect` **不拿票**：手动拿票要一个登录界面，那是 M6 的 UI。
 它只能连一个没配 `-ticket-key` 的房间，连一个配了的会换来响亮的
@@ -530,11 +531,11 @@ go run ./hosts/roomcli -seat 0 -ticket t0 &
 ```bash
 ./scripts/dev-match.sh          # 编好、起 gated + matchd，然后等着
 # 另一个终端：
-cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --account 1
+cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 ```
 
 一个人排队，10 秒后对面坐进来一个 bot，打一局完整的对战。开两个窗口
-（`--account 1` 和 `--account 2`）就是人对人；打到一半关掉一个，15 秒后那个
+（`--name alice` 和 `--name bob`）就是人对人；打到一半关掉一个，15 秒后那个
 席位由 bot 接手。`FILL_AFTER` / `ABANDON_AFTER` 两个环境变量改这两个数。
 
 **分工是 OVERVIEW §2 那条箭头定的**（`match → battle`，battle 从不回头问
@@ -584,6 +585,64 @@ bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 b
 一局跑满上限没有赢家，修过的版本 `rejects=0`、打完。那一局的旧 `lag max`
 读数是 **0**（它只在两次 step 之间取样）—— 所以现在 `bot-seat` 多打印一个
 "想完那一刻落后多少"。修完之后整表重跑一次全绿，④ 重跑一次只红 `match-dup`。
+
+## 账号（M5 第三刀）
+
+```bash
+./scripts/dev-match.sh
+cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
+```
+
+`--name` 在 gated 登录，**号码由账号存储分配**（不再是谁报什么就是什么），
+窗口带着会话去排队。alice 下次登录还是同一个号码。
+
+**没有密码。** OVERVIEW §20.2：L1a 身份在 Steam 下"这一整块被 Steamworks
+替掉"，而这个项目的范围是 PC / Steam。所以登录是"某个**平台**担保了一个外部
+ID"：今天只有 `dev` 平台（报名字就行，`gated -allow-dev-signin` 才开），`steam`
+平台（`AuthenticateUserTicket`）插进同一个 `Store.SignIn`，链上别的东西不用改。
+
+**签票权分成三种，各自只能替一种人说话：**
+
+| 凭据 | 能签 | 越界的后果 |
+|---|---|---|
+| 会话 | 会话那个人自己的票 | 请求里带 `account` → 400 |
+| 服务凭据（matchd 持有） | 只有 bot 区间（≥ 1<<62）的票 | 签真人 → 403 |
+| `-dev` | 任何人 | 和 `-db` 互斥，闸表的前 31 条用它 |
+
+matchd 不带 `-dev` 时，排队必须带会话：它问 gated `whoami` 拿号码，再**转交那个
+会话**去要那个人的票，自己不持有任何能替真人签票的凭据。收到 `?account=` 是
+401，不是忽略。
+
+**存储有两份实现：内存和 PostgreSQL。** 一套一致性测试对两份跑同样的断言（首登
+建号、再登同号、不同平台不同号、会话往返、到期即失效、伪造被拒、50 路并发首登
+恰好一个号）。**开发机上不装 PG**（一个决定），所以 PG 那一份只在 CI 里跑：
+`GATED_REQUIRE_PG=1` 让它缺席时判失败，不是跳过；闸表里那个账号模式的 gated 在
+CI 里也连同一个 PG（`GATED_DB`）。
+
+两条之前只是注释、现在是数据库约束的东西：`player.id < 1<<62`（真账号永远撞不上
+bot 账号），以及 `player_auth` 的主键 + `ON CONFLICT`（并发首登不会建出两个人）。
+会话在库里只存 `sha256`：库被拖走了也拿不到一个活的会话。
+
+闸表第 32–37 条：一条绿（`acct-play`：alice 和 bob 登录、排队、打出 golden；
+alice 再登录还是同一个号码；alice 的票是凭她的会话签的）+ 五条必须红，其中四条
+用 `curl` 直接断言 gated 的状态码 —— 它们验的是门，不是哪个客户端的礼貌。
+
+六条变异验证（前四条跑 `go test` + 整张 37 条的表，后两条只有 `go test` 够得着）：
+
+| 变异 | 预测 | 实测 |
+|---|---|---|
+| ① 会话签票时接受请求里的 `account` | `acct-other` 红 | **只有 `acct-other` 红**：alice 的会话要到了一张票（200，应为 400） |
+| ② 不比对服务凭据 | `acct-no-service` 红 | **只有 `acct-no-service` 红**：伪造的服务凭据签出了 bot 票（200，应为 401） |
+| ③ 服务凭据能签真人 | `acct-service-human` 红 | **只有 `acct-service-human` 红**（200，应为 403） |
+| ④ 非 dev 的 matchd 信任 `?account=` | `acct-spoof` 红 | **只有 `acct-spoof` 红**：报号码的客户端被收进队列，一直等到超时 |
+| ⑤ 会话不查过期（内存） | 一致性测试红 | **`TestSessions` 红** |
+| ⑥ 内存存储首登不加锁 | 并发首登红 | **`TestConcurrentFirstSignIn` 红** |
+
+②能红是变异验证**之前**修出来的：`acct-no-service` 最初发的是一个**没有**
+`Authorization` 头的请求，那种请求在走到凭据比对之前就被拒了 —— 把比对删掉，
+那条闸照样绿。现在它带一个伪造的凭据。①–④ 的 `go test` 是绿的：gated 的签票
+路由和 matchd 的排队路由今天只有闸表在验。⑤⑥ 的 PG 那一半（去掉
+`ON CONFLICT`、去掉 `expires_at > $2`）只在 CI 里够得着，这台机器上没有验过。
 
 ## 不许做的事
 
@@ -647,10 +706,13 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 31 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
-  17–19 是 bot 的，20–26 是票据的，27–31 是撮合器的（闸表在这台开发机上
-  1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒；**CI runner 上那个数
-  还没重新量过**，上面 672/746 是加 bot 那三条之前的）。
+  检查、以及闸表那 37 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  17–19 是 bot 的，20–26 是票据的，27–31 是撮合器的，32–37 是账号的
+  （闸表在这台开发机上 1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒 →
+  4 分 35 秒；**CI runner 上那个数还没重新量过**，上面 672/746 是加 bot
+  那三条之前的）。这个 job 还带一个 PostgreSQL 服务容器：账号存储的 PG
+  那一份**只在这里跑**（开发机不装 PG），`GATED_REQUIRE_PG=1` 让它缺席时
+  判失败而不是跳过。
   它继续长的话，先并行，不要减闸。
 
   **第 3 列还缺 darwin 那一半，只能靠一台 Mac**（M0 验收 ⑥ 只卡这个）。

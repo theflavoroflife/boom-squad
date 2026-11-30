@@ -1,4 +1,5 @@
-// `gated` 是 gate 的第一版：它只做一件事，签票（M5 第一刀）。
+// `gated` 是 gate：它签票（M5 第一刀），并且是唯一知道"你是谁"的进程
+// （M5 第三刀，账号模式）。
 //
 // ## 它回答的问题
 //
@@ -6,17 +7,24 @@
 // 而房间（`roomd -ticket-key`）只验签名。于是"谁可以坐哪里"只有这一个
 // 地方能决定 —— 房间只负责不让人坐到别处去。
 //
-// ## 这一版**不**回答的问题
+// ## 两种模式，必须二选一
 //
-// "这个人真的是账号 A 吗。"那要一个账号存储（密码、会话、Steam 票据），
-// 而它和 PostgreSQL 一起属于经济那一刀。所以今天只有 `-dev` 模式：
-// **谁问就给谁签**，问什么签什么。不带 `-dev` 这个程序拒绝启动 ——
-// 一个看起来在做身份检查、其实什么都不查的 gate，比一个明说自己不查的
-// gate 更危险。
+//   - `-dev`：**谁问就给谁签**，问什么签什么。闸表的前 31 条用它。
+//   - `-db memory|postgres://…`：账号模式（`accounts.go`）。号码由库分配，
+//     票只能凭会话（替会话那个人）或服务凭据（替 bot）签。
+//
+// 两个都不带、或者两个都带，这个程序拒绝启动 —— 一个看起来在做身份检查、
+// 其实什么都不查的 gate，比一个明说自己不查的 gate 更危险。
+//
+// 账号模式下仍然是 dev 的只有一样：`dev` 平台（`-allow-dev-signin`）信任
+// 你报的名字。`steam` 平台换掉它的时候，链上别的东西不用改（`store.go`）。
 //
 // ## 跑法
 //
 //	go run ./hosts/gated -genkey gate.key          # 写 gate.key + gate.key.pub，然后退出
+//	go run ./hosts/gated -gen-service-token svc    # matchd 要 bot 票用的凭据
+//	go run ./hosts/gated -db memory -allow-dev-signin -service-token svc -key gate.key &
+//	# 或者，老的那种：
 //	go run ./hosts/gated -dev -key gate.key &
 //	go run ./hosts/roomd -ticket-key gate.key.pub &
 //	curl -sf -X POST 'http://127.0.0.1:7900/v1/ticket?account=1&room=1&seat=0' -o t0.bin
@@ -30,6 +38,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"flag"
 	"fmt"
@@ -55,8 +64,23 @@ func main() {
 		"write a new key pair to FILE and FILE.pub, then exit (refuses to overwrite)")
 	dev := flag.Bool("dev", false,
 		"sign a ticket for whatever account/room/seat a caller asks for, with no "+
-			"identity check at all. Required: this gate has no other mode yet")
+			"identity check at all (exclusive with -db)")
+	db := flag.String("db", "",
+		"account mode: memory, or a postgres:// URL. Tickets then need a session or the service credential")
+	allowDevSignin := flag.Bool("allow-dev-signin", false,
+		"account mode: let /v1/signin?platform=dev sign anyone in by name (no proof)")
+	serviceTok := flag.String("service-token", "",
+		"account mode: the credential matchd uses for bot tickets (from -gen-service-token)")
+	genService := flag.String("gen-service-token", "", "write a new service credential to FILE, then exit")
 	flag.Parse()
+
+	if *genService != "" {
+		if err := GenerateServiceToken(*genService); err != nil {
+			die("-gen-service-token: %v", err)
+		}
+		fmt.Printf("gated    wrote %s (0600)\n", *genService)
+		return
+	}
 
 	if *genkey != "" {
 		pub, err := wire.GenerateTicketKey(*genkey)
@@ -67,9 +91,8 @@ func main() {
 		fmt.Printf("gated    public key %x\n", []byte(pub))
 		return
 	}
-	if !*dev {
-		die("there is no account store yet, so the only mode is -dev " +
-			"(sign anything for anyone). Refusing to start without saying so")
+	if *dev == (*db != "") {
+		die("pick exactly one mode: -dev (sign anything for anyone) or -db (accounts)")
 	}
 	if *keyPath == "" {
 		die("-key is required (make one with -genkey FILE)")
@@ -79,13 +102,34 @@ func main() {
 		die("-key: %v", err)
 	}
 
-	logf("WARNING  -dev: this gate signs a ticket for ANY account, room and seat " +
-		"it is asked for. Do not let a public roomd trust its key")
 	logf("key      public %x", []byte(priv.Public().(ed25519.PublicKey)))
 
-	http.HandleFunc("/v1/ticket", func(w http.ResponseWriter, r *http.Request) {
-		issue(w, r, priv)
-	})
+	if *dev {
+		logf("WARNING  -dev: this gate signs a ticket for ANY account, room and seat " +
+			"it is asked for. Do not let a public roomd trust its key")
+		http.HandleFunc("/v1/ticket", func(w http.ResponseWriter, r *http.Request) {
+			issue(w, r, priv)
+		})
+	} else {
+		store, err := openStore(context.Background(), *db)
+		if err != nil {
+			die("-db: %v", err)
+		}
+		defer store.Close()
+		a := &accounts{store: store, priv: priv, allowDevSign: *allowDevSignin}
+		if *serviceTok != "" {
+			if a.service, err = LoadServiceToken(*serviceTok); err != nil {
+				die("-service-token: %v", err)
+			}
+		} else {
+			logf("note     no -service-token: no bot ticket can be signed")
+		}
+		if *allowDevSignin {
+			logf("WARNING  -allow-dev-signin: anyone can sign in as any name on the dev platform")
+		}
+		logf("accounts store=%s", storeName(*db))
+		a.routes()
+	}
 	logf("listen   %s", *listen)
 	if err := http.ListenAndServe(*listen, nil); err != nil {
 		die("%v", err)
@@ -148,6 +192,14 @@ func issue(w http.ResponseWriter, r *http.Request, priv ed25519.PrivateKey) {
 		account, room, seat, caps&wire.CapTakeover != 0, ttl)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(raw)
+}
+
+// storeName 是日志里那个库的名字 —— 不打印连接串（里面有密码）。
+func storeName(db string) string {
+	if db == "memory" {
+		return "memory"
+	}
+	return "postgres"
 }
 
 func firstErr(errs ...error) error {

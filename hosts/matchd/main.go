@@ -73,10 +73,13 @@ type launcher struct {
 	abandon   time.Duration
 	workDir   string
 	nextPort  atomic.Int64
+	// service 是向 gated 要 **bot** 票的凭据（账号模式）。nil = `-dev` 模式：
+	// gated 谁问就给谁签，matchd 直接报账号号码。
+	service []byte
 }
 
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
-func (l *launcher) open(room uint64, accounts []uint64) ([]Assignment, error) {
+func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	dir := filepath.Join(l.workDir, fmt.Sprintf("room-%d", room))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -84,7 +87,7 @@ func (l *launcher) open(room uint64, accounts []uint64) ([]Assignment, error) {
 	port := l.nextPort.Add(1) - 1
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 
-	out := make([]Assignment, len(accounts))
+	out := make([]Assignment, len(seats))
 	args := []string{"-listen", addr, "-room", strconv.FormatUint(room, 10),
 		"-seats", strconv.Itoa(l.seats), "-hz", strconv.Itoa(l.hz),
 		"-ticks", strconv.FormatUint(uint64(l.ticks), 10), "-ticket-key", l.ticketKey,
@@ -97,10 +100,10 @@ func (l *launcher) open(room uint64, accounts []uint64) ([]Assignment, error) {
 	}
 	var fill []string
 	var who []string
-	for seat, account := range accounts {
+	for seat, person := range seats {
 		// 每个席位都要一张 bot 票：开局就是 bot 的席位用它坐下，人的席位
 		// 在被放弃时由 bot 拿它接手（`roomd -abandon-after` 要求每个席位都有）。
-		bt, err := ticket(l.gate, botAccount(room, seat), room, seat, true, BotTicketTTL)
+		bt, err := l.botTicket(botAccount(room, seat), room, seat)
 		if err != nil {
 			return nil, err
 		}
@@ -109,17 +112,17 @@ func (l *launcher) open(room uint64, accounts []uint64) ([]Assignment, error) {
 			return nil, err
 		}
 		args = append(args, "-bot", fmt.Sprintf("%d=%s", seat, f))
-		if account == 0 {
+		if person.Account == 0 {
 			fill = append(fill, strconv.Itoa(seat))
 			who = append(who, "bot")
 			continue
 		}
-		t, err := ticket(l.gate, account, room, seat, false, 0)
+		t, err := l.humanTicket(person, room, seat)
 		if err != nil {
 			return nil, err
 		}
 		out[seat] = Assignment{Addr: addr, Room: room, Seat: seat, Ticket: t}
-		who = append(who, strconv.FormatUint(account, 10))
+		who = append(who, strconv.FormatUint(person.Account, 10))
 	}
 	if len(fill) > 0 {
 		args = append(args, "-fill", strings.Join(fill, ","))
@@ -159,16 +162,38 @@ func (l *launcher) open(room uint64, accounts []uint64) ([]Assignment, error) {
 	}
 }
 
+// humanTicket 是一个排队的人的票。账号模式下 matchd **转交那个人的会话**，
+// 请求里不报账号 —— gated 从会话里读出是谁，matchd 替不了任何人说话。
+func (l *launcher) humanTicket(s Seat, room uint64, seat int) ([]byte, error) {
+	if s.Session != nil {
+		return ticket(fmt.Sprintf("%s/v1/ticket?room=%d&seat=%d", l.gate, room, seat),
+			"Session "+hex.EncodeToString(s.Session))
+	}
+	return ticket(fmt.Sprintf("%s/v1/ticket?account=%d&room=%d&seat=%d", l.gate, s.Account, room, seat), "")
+}
+
+// botTicket 是一个 bot 席位的票：带 `takeover=1`、活一整局。账号模式下
+// 用服务凭据 —— 它在 gated 那边只能签 bot 区间的账号。
+func (l *launcher) botTicket(account, room uint64, seat int) ([]byte, error) {
+	url := fmt.Sprintf("%s/v1/ticket?account=%d&room=%d&seat=%d&takeover=1&ttl=%d",
+		l.gate, account, room, seat, int64(BotTicketTTL/time.Second))
+	auth := ""
+	if l.service != nil {
+		auth = "Service " + hex.EncodeToString(l.service)
+	}
+	return ticket(url, auth)
+}
+
 // ticket 向 gate 要一张票。matchd **不持有私钥** —— 签票只有 gate 能做。
-func ticket(gate string, account, room uint64, seat int, takeover bool, ttl time.Duration) ([]byte, error) {
-	url := fmt.Sprintf("%s/v1/ticket?account=%d&room=%d&seat=%d", gate, account, room, seat)
-	if takeover {
-		url += "&takeover=1"
+func ticket(url, auth string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodPost, url, nil)
+	if err != nil {
+		return nil, err
 	}
-	if ttl > 0 {
-		url += fmt.Sprintf("&ttl=%d", int64(ttl/time.Second))
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
-	resp, err := http.Post(url, "", nil)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
@@ -198,6 +223,10 @@ func main() {
 	abandon := flag.Duration("abandon-after", 15*time.Second,
 		"rooms hand a seat to a bot once it has been disconnected this long (0 = never)")
 	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
+	dev := flag.Bool("dev", false,
+		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
+			"queueing needs a session and bot tickets need -service-token")
+	serviceTok := flag.String("service-token", "", "the credential for bot tickets (gated -gen-service-token)")
 	flag.Parse()
 
 	for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
@@ -215,6 +244,20 @@ func main() {
 		botSeat: *botSeat, seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
 		workDir: work}
 	l.nextPort.Store(int64(*portBase))
+	if !*dev {
+		if *serviceTok == "" {
+			die("without -dev, -service-token is required (bot tickets need it)")
+		}
+		raw, err := os.ReadFile(*serviceTok)
+		if err != nil {
+			die("-service-token: %v", err)
+		}
+		if l.service, err = hex.DecodeString(strings.TrimSpace(string(raw))); err != nil {
+			die("-service-token: not hex")
+		}
+	} else {
+		logf("WARNING  -dev: queueing trusts ?account=N — anyone can queue as anyone")
+	}
 	m := NewMatcher(*seats, *fillAfter, l.open)
 	go func() {
 		for range time.Tick(100 * time.Millisecond) {
@@ -223,7 +266,7 @@ func main() {
 	}()
 
 	http.HandleFunc("/v1/queue", func(w http.ResponseWriter, r *http.Request) {
-		queue(w, r, m)
+		queue(w, r, m, *dev, *gate)
 	})
 	logf("listen   %s  seats=%d fill-after=%v abandon-after=%v", *listen, *seats, *fillAfter, *abandon)
 	if err := http.ListenAndServe(*listen, nil); err != nil {
@@ -236,17 +279,44 @@ func main() {
 // 回答是四行定长文本（`addr` / `room` / `seat` / `ticket`），不是 JSON：
 // 两个客户端（Go 的 roomcli、Rust 的 roomnet）各自要解它，而四行
 // `key value` 不需要任何一边多一个解析器。
-func queue(w http.ResponseWriter, r *http.Request, m *Matcher) {
+func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	account, err := strconv.ParseUint(r.URL.Query().Get("account"), 10, 64)
-	if err != nil || account == 0 {
-		http.Error(w, "account must be a non-zero integer", http.StatusBadRequest)
-		return
+	var account uint64
+	var session []byte
+	if dev {
+		a, err := strconv.ParseUint(r.URL.Query().Get("account"), 10, 64)
+		if err != nil || a == 0 {
+			http.Error(w, "account must be a non-zero integer", http.StatusBadRequest)
+			return
+		}
+		account = a
+	} else {
+		// 账号只能来自会话。`?account=` 不是被忽略，是被拒：安静忽略的话，
+		// 一个以为自己在指定账号的客户端会被当成另一个人。
+		if r.URL.Query().Has("account") {
+			logf("queue    refused ?account=: this matchd takes identities from sessions only")
+			http.Error(w, "this matchd does not take ?account= — sign in and send "+
+				"Authorization: Session <hex>", http.StatusUnauthorized)
+			return
+		}
+		kind, v, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		s, err := hex.DecodeString(strings.TrimSpace(v))
+		if !ok || kind != "Session" || err != nil {
+			http.Error(w, "Authorization: Session <hex> is required", http.StatusUnauthorized)
+			return
+		}
+		a, code, err := whoami(gate, s)
+		if err != nil {
+			logf("queue    whoami failed: %v", err)
+			http.Error(w, err.Error(), code)
+			return
+		}
+		account, session = a, s
 	}
-	wt, err := m.Enqueue(account)
+	wt, err := m.Enqueue(account, session)
 	if errors.Is(err, ErrDuplicate) {
 		logf("queue    account %d refused: already queued", account)
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -267,6 +337,30 @@ func queue(w http.ResponseWriter, r *http.Request, m *Matcher) {
 		m.Leave(wt)
 		logf("queue    account %d left", account)
 	}
+}
+
+// whoami 问 gated 这个会话是谁。matchd 不连数据库（§17.1 那条的精神：
+// 身份只有 gated 知道）。返回的状态码原样回给排队的人。
+func whoami(gate string, session []byte) (uint64, int, error) {
+	req, err := http.NewRequest(http.MethodGet, gate+"/v1/whoami", nil)
+	if err != nil {
+		return 0, http.StatusInternalServerError, err
+	}
+	req.Header.Set("Authorization", "Session "+hex.EncodeToString(session))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, http.StatusBadGateway, fmt.Errorf("gate: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return 0, resp.StatusCode, fmt.Errorf("gate: %s", strings.TrimSpace(string(body)))
+	}
+	var player uint64
+	if _, err := fmt.Sscanf(string(body), "player %d", &player); err != nil || player == 0 {
+		return 0, http.StatusBadGateway, fmt.Errorf("gate answered whoami with %q", body)
+	}
+	return player, http.StatusOK, nil
 }
 
 func relay(prefix string, r io.Reader) {

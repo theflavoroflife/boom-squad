@@ -28,35 +28,113 @@ pub struct Queued {
 /// 10 秒），所以这里等满 5 分钟意味着撮合器坏了，不是没人。
 const QUEUE_PATIENCE: Duration = Duration::from_secs(300);
 
-/// 在 `base`（`http://host:port`）以 `account` 的身份排队，直到被凑进一局。
-pub fn queue(base: &str, account: u64) -> NetResult<Queued> {
+/// 在 `base`（`http://host:port`）排队，直到被凑进一局。
+///
+/// `who` 是排队的身份：`Who::Session` 给账号模式的撮合器（账号从会话里来，
+/// 请求里不报号码），`Who::Account` 给 `-dev` 的撮合器（信任报上来的号码）。
+pub fn queue(base: &str, who: &Who) -> NetResult<Queued> {
+    let (path, auth) = match who {
+        Who::Session(s) => ("/v1/queue".to_string(), Some(format!("Session {}", hex(s)))),
+        Who::Account(a) => (format!("/v1/queue?account={a}"), None),
+    };
+    let (status, body) = post(base, &path, auth.as_deref(), QUEUE_PATIENCE)?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "the matchmaker refused ({status}): {}",
+            body.trim()
+        )));
+    }
+    parse(&body)
+}
+
+/// 排队的身份。
+#[derive(Clone, Debug)]
+pub enum Who {
+    /// 一个会话（`signin` 拿到的）。
+    Session(Vec<u8>),
+    /// 一个号码 —— 只有 `-dev` 的撮合器收。
+    Account(u64),
+}
+
+/// 在 gated 以 `dev` 平台登录：返回 player id 和会话。
+///
+/// 名字只许字母、数字、`-`、`_`：这里不做 URL 编码（只为一个开发平台
+/// 写一个编码器不值得），所以不在这个集合里的名字是一次响亮的错误，
+/// 而不是一个被悄悄改了字的账号。
+pub fn signin(gate: &str, name: &str) -> NetResult<(u64, Vec<u8>)> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(NetError::Protocol(format!(
+            "{name:?}: a dev sign-in name is 1..64 of [A-Za-z0-9_-]"
+        )));
+    }
+    let (status, body) = post(
+        gate,
+        &format!("/v1/signin?platform=dev&id={name}"),
+        None,
+        Duration::from_secs(10),
+    )?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "the gate refused the sign-in ({status}): {}",
+            body.trim()
+        )));
+    }
+    let bad = || NetError::Protocol(format!("the sign-in answer does not parse: {body:?}"));
+    let (mut player, mut session) = (None, None);
+    for line in body.lines() {
+        match line.split_once(' ') {
+            Some(("player", v)) => player = v.parse().ok(),
+            Some(("session", v)) => session = unhex(v),
+            _ => {}
+        }
+    }
+    Ok((player.ok_or_else(bad)?, session.ok_or_else(bad)?))
+}
+
+/// 一次 HTTP/1.0 POST，返回状态码和正文。只认 `http://`。
+fn post(
+    base: &str,
+    path: &str,
+    auth: Option<&str>,
+    patience: Duration,
+) -> NetResult<(u16, String)> {
     let host = base.strip_prefix("http://").ok_or_else(|| {
         NetError::Protocol(format!(
-            "{base}: only http:// is spoken here (the matchmaker is a dev service)"
+            "{base}: only http:// is spoken here (these are dev services)"
         ))
     })?;
     let host = host.trim_end_matches('/');
     let mut s = TcpStream::connect(host)?;
-    s.set_read_timeout(Some(QUEUE_PATIENCE))?;
+    s.set_read_timeout(Some(patience))?;
+    let auth = auth
+        .map(|a| format!("Authorization: {a}\r\n"))
+        .unwrap_or_default();
     write!(
         s,
-        "POST /v1/queue?account={account} HTTP/1.0\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"
+        "POST {path} HTTP/1.0\r\nHost: {host}\r\n{auth}Content-Length: 0\r\n\r\n"
     )?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw)?;
     let text = String::from_utf8_lossy(&raw);
-
     let (head, body) = text
         .split_once("\r\n\r\n")
-        .ok_or_else(|| NetError::Protocol("the matchmaker's answer has no header end".into()))?;
-    let status = head.lines().next().unwrap_or("");
-    if status.split_whitespace().nth(1) != Some("200") {
-        return Err(NetError::Protocol(format!(
-            "the matchmaker refused: {status}  {}",
-            body.trim()
-        )));
-    }
-    parse(body)
+        .ok_or_else(|| NetError::Protocol(format!("{base}: the answer has no header end")))?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| NetError::Protocol(format!("{base}: no status line")))?;
+    Ok((status, body.to_string()))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn parse(body: &str) -> NetResult<Queued> {
@@ -80,7 +158,7 @@ fn parse(body: &str) -> NetResult<Queued> {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -108,5 +186,18 @@ mod tests {
         assert!(parse("addr a\nroom 3\nticket 00\n").is_err());
         assert!(parse("addr a\nroom 3\nseat 1\nticket 0\n").is_err());
         assert!(parse("addr a\nroom x\nseat 1\nticket 00\n").is_err());
+    }
+
+    /// 名字在**连网之前**就被查：这里不做 URL 编码，所以一个带空格或 `&`
+    /// 的名字必须是一次响亮的错误，而不是一个被悄悄截断成另一个人的账号。
+    /// 端口 1 上没有任何东西 —— 走到连网那一步的话，错误会是"连不上"。
+    #[test]
+    fn a_name_that_would_need_escaping_is_refused_before_dialing() {
+        for bad in ["", "a b", "alice&account=12", "名字", &"x".repeat(65)] {
+            match signin("http://127.0.0.1:1", bad) {
+                Err(NetError::Protocol(m)) => assert!(m.contains("sign-in name"), "{bad:?}: {m}"),
+                other => panic!("{bad:?} gave {other:?}, want a refusal before dialing"),
+            }
+        }
     }
 }

@@ -172,8 +172,22 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (16 green + 15 that must be red)
+    name: roomd gates (17 green + 20 that must be red)
     runs-on: ubuntu-latest
+    # 账号存储的 PostgreSQL（M5 第三刀）。开发机上不装 PG，所以 `pgStore`
+    # 那条路径唯一跑的地方是 CI。
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: gates
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      GATED_PG: "postgres://postgres:gates@localhost:5432/postgres?sslmode=disable"
+      GATED_DB: "postgres://postgres:gates@localhost:5432/postgres?sslmode=disable"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
@@ -196,10 +210,13 @@ jobs:
       # 跳过 = 失败。`worms/room_test.go` 的 `testModule` 在本地找不到
       # `sim_ffi.wasm` 时跳过（那种红会被人学会忽略），而一个在 CI 里也
       # 只是跳过的测试**等于没有测试**。
-      - name: go test (loopback lockstep, asap stamping)
-        run: go test ./core/... ./worms/...
+      # `GATED_REQUIRE_PG` 是同一条机制给 PG 的版本：没有 `GATED_PG`，
+      # 账号存储的一致性测试只跑内存那份 —— 在这里那是一次失败。
+      - name: go test (loopback lockstep, asap stamping, account store on PostgreSQL)
+        run: go test ./core/... ./worms/... ./hosts/...
         env:
           WORMS_REQUIRE_WASM: "1"
+          GATED_REQUIRE_PG: "1"
 
       # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
       - name: core must not import game logic
@@ -210,7 +227,7 @@ jobs:
             exit 1
           fi
 
-      # 十六条绿 + 十五条**必须红**。后十五条红不了，前十六条绿就不说明任何事情。
+      # 十七条绿 + 二十条**必须红**。后二十条红不了，前十七条绿就不说明任何事情。
       - name: roomd gate table
         run: bash scripts/roomd-gates.sh
 

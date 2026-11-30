@@ -35,7 +35,7 @@ pub mod matchq;
 pub mod wire;
 
 pub use client::{read_ticket, Client, Config, Notice};
-pub use matchq::{queue, Queued};
+pub use matchq::{queue, signin, Queued, Who};
 pub use wire::{
     Bye, Confirm, Frame, HashReport, Hello, Link, MsgType, NetError, NetResult, RejectReason,
     Welcome,
