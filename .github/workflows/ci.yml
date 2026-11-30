@@ -14,7 +14,7 @@
 # |---|---|---|---|
 # | 1 | `x86_64-unknown-linux-gnu`  | ubuntu-latest | `sim-check` 原生 |
 # | 2 | `x86_64-pc-windows-msvc`    | windows-latest | `sim-check` 原生 |
-# | 3 | `aarch64-apple-darwin`      | macos-14（arm64） | `sim-check` 原生 |
+# | 3 | `aarch64-apple-darwin`      | macos-latest（arm64） | `sim-check` 原生 |
 # | 4 | `wasm32-wasip1`               | ubuntu-latest | `sim-check` 在 wazero 里 |
 #
 # 三种预填那一维在 `sim-check` **内部**，不在这个 yml 里 —— 见
@@ -40,7 +40,7 @@
 # Apple Silicon 开发机。
 #
 # 那一列其实是两件捆在一起的事：(a) 换指令集哈希还相不相等，
-# (b) darwin 的 ABI 上编不编得出来。这里用 `macos-14` 两件一起办了。
+# (b) darwin 的 ABI 上编不编得出来。这里用 `macos-latest`（arm64）两件一起办了。
 # 自建 GitLab 上没有 Mac，所以那边只办得到 (a) —— 交叉编到
 # `aarch64-unknown-linux-gnu` 再用 qemu 执行，见 `.gitlab-ci.yml`。
 # 两份文件能验到的列不一样，这是其中一处。
@@ -83,7 +83,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: macos-14
+          # `macos-latest`，不钉版本：`macos-14` 被 GitHub 下线之后，这一格在每一次
+          # 运行里都是开跑 1 秒就被取消（"The configuration 'macos-14-arm64-us-default'
+          # is not supported"）—— 于是依赖它的 12 格矩阵永远是 skipped，而 skipped
+          # 在 Actions 的列表里不是红的。钉一个版本号的代价就是这个。`macos-latest`
+          # 是 Apple Silicon，所以这一格仍然是 `aarch64-apple-darwin`。
+          - os: macos-latest
             target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
