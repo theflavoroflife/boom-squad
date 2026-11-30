@@ -232,7 +232,10 @@ impl Controls {
             });
         }
 
-        for (i, k) in [Key::Key1, Key::Key2, Key::Key3].into_iter().enumerate() {
+        for (i, k) in [Key::Key1, Key::Key2, Key::Key3, Key::Key4]
+            .into_iter()
+            .enumerate()
+        {
             if w.is_key_pressed(k, KeyRepeat::No) {
                 out.push(InputFrame::select(0, slot, i as u16));
             }

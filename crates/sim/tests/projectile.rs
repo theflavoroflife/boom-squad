@@ -736,3 +736,39 @@ fn a_bouncing_weapon_without_a_fuse_explodes_on_contact() {
         ends[0].0
     );
 }
+
+/// 集束炸弹（槽 3）：母弹落地炸开，撒出 5 颗子弹（槽 4），每颗落地再炸一次。
+/// golden 场景里没有它 —— 这条路径只有这里在跑。
+#[test]
+fn a_cluster_bomb_scatters_five_bomblets_that_each_explode() {
+    let mut a = Arena::floored();
+    a.shoot(512, FLOOR_Y - 30, Fx::ZERO, Fx::from_int(3), 3, 0);
+    a.run_until_quiet(300);
+    let impacts = a.of(EventKind::Impact);
+    assert_eq!(impacts.len(), 6, "母弹 1 次 + 子弹 5 次");
+    let parent_tick = impacts[0].0;
+    assert!(
+        impacts[1..].iter().all(|(t, _)| *t > parent_tick),
+        "子弹该在母弹之后才炸"
+    );
+    // 左右对称的扇形：子弹的落点分在母弹两侧，而且不全在同一个像素上。
+    let (px, _) = impacts[0].1.pos.to_px();
+    let left = impacts[1..]
+        .iter()
+        .filter(|(_, e)| e.pos.to_px().0 < px)
+        .count();
+    let right = impacts[1..]
+        .iter()
+        .filter(|(_, e)| e.pos.to_px().0 > px)
+        .count();
+    assert_eq!((left, right), (2, 2), "两颗往左、两颗往右、一颗直上直下");
+    assert_eq!(a.st.proj_count, 0);
+}
+
+/// 子弹那把武器（槽 4）`max_power = 0`，所以它不能被直接发射。
+#[test]
+fn the_bomblet_cannot_be_selected_as_a_weapon() {
+    let t = WeaponTable::m2_default();
+    assert!(t.get(3).is_valid() && t.get(3).clusters());
+    assert!(!t.get(4).is_valid(), "子弹被当成一把可选的武器了");
+}

@@ -353,10 +353,34 @@ fn explode(
             s.worms[i].knock(wx - cx, wy - cy, d, dmg);
         }
     }
+
+    // 集束：撒子弹（`W_CLUSTER`）。子弹是下一个槽位那把武器。
+    if w.clusters() {
+        let child = s.projectiles[slot].kind + 1;
+        let cw = s.weapons.get(child);
+        // 从爆心往上抬 3 像素再撒：贴着地面撒的话，往下那一半子弹在
+        // 出生的那个子步里就撞地，看起来像"没撒出来"。
+        let origin = Vec2::new(pos.x, pos.y - Fx::from_int(3));
+        for &(vx, vy) in CLUSTER_FAN.iter() {
+            // 槽位耗尽 = 少撒几颗，静默（和 `spawn_projectile` 同一条规则）。
+            s.spawn_projectile(origin, Vec2::new(vx, vy), child, cw.fuse as u32);
+        }
+    }
 }
 
 /// 一次弹跳之后剩下多少速度。占位手感值，没调过。
 const BOUNCE_KEEP: Fx = Fx::ratio(1, 2);
+
+/// 集束炸弹撒出的子弹的初速度：一个朝上的扇形，左右对称。**常量，不抽随机**
+/// —— 随机要动 `State.rng`，而一个"撒得有多散"的手感值不值得多一次 rng 消耗
+/// （那会让所有之后的风向都变）。占位手感值，没调过。
+const CLUSTER_FAN: [(Fx, Fx); 5] = [
+    (Fx::ratio(-2, 1), Fx::ratio(-5, 2)),
+    (Fx::ratio(-1, 1), Fx::ratio(-3, 1)),
+    (Fx::ZERO, Fx::ratio(-16, 5)),
+    (Fx::ratio(1, 1), Fx::ratio(-3, 1)),
+    (Fx::ratio(2, 1), Fx::ratio(-5, 2)),
+];
 
 fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
     let gravity = s.gravity;

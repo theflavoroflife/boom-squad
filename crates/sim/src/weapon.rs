@@ -46,6 +46,14 @@ pub const W_WIND: u8 = 1 << 0;
 /// 撞到虫子仍然是一次 `Impact` —— 弹开的只有地形。
 pub const W_BOUNCE: u8 = 1 << 1;
 
+/// `flags` 的位：这把武器炸开时撒出一圈子弹（集束炸弹）。
+///
+/// 子弹用的是**下一个槽位**那把武器（`kind + 1`）—— 一条写下来的规则，
+/// 不是一个字段：武器表 16 字节已经满了，而"子弹是哪把"只有一个合理答案。
+/// 子弹那把武器的 `max_power` 是 0，于是它 `is_valid() == false`：玩家
+/// 选不了它、bot 搜不到它，它只能被母弹撒出来。
+pub const W_CLUSTER: u8 = 1 << 2;
+
 /// 一把武器的全部模拟参数。16 字节。
 ///
 /// **这里只有影响模拟的字段。** 名字、图标、音效、弹道拖尾全部不在
@@ -119,6 +127,12 @@ impl Weapon {
     #[inline]
     pub const fn bounces(&self) -> bool {
         self.flags & W_BOUNCE != 0
+    }
+
+    /// 炸开时撒子弹（见 [`W_CLUSTER`]）。
+    #[inline]
+    pub const fn clusters(&self) -> bool {
+        self.flags & W_CLUSTER != 0
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -258,6 +272,32 @@ impl WeaponTable {
             carve: 255,
             effects: 0,
             flags: W_WIND,
+            _pad: 0,
+        };
+        // 3 —— 集束炸弹（M6 第一刀）。母弹本身炸得小，撒出 5 颗子弹（槽 4）。
+        // 总伤害上限比火箭高，但要全中才有 —— 它奖励的是"打在人堆里"。
+        t.slots[3] = Weapon {
+            max_power: Fx::from_int(8),
+            blast_r: 12,
+            blast_core: 4,
+            damage: 15,
+            fuse: 0,
+            carve: 255,
+            effects: 0,
+            flags: W_WIND | W_CLUSTER,
+            _pad: 0,
+        };
+        // 4 —— 集束炸弹的子弹。`max_power = 0`：不能被选中、不能被直接发射
+        // （`is_valid` 为假），只能由槽 3 撒出来。碰到就炸，不受风。
+        t.slots[4] = Weapon {
+            max_power: Fx::ZERO,
+            blast_r: 10,
+            blast_core: 3,
+            damage: 12,
+            fuse: 0,
+            carve: 255,
+            effects: 0,
+            flags: 0,
             _pad: 0,
         };
         t

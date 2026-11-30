@@ -1,7 +1,7 @@
 //! `bot-seat` —— 一个坐在席位上的 bot，**一个真正的客户端进程**。
 //!
 //! ```text
-//! bot      welcome  seat=0 tick=0 turn_ticks=300 lead=60 grid=81 budget=81
+//! bot      welcome  seat=0 tick=0 turn_ticks=300 lead=60 grid=108 budget=108
 //! bot      seat=0 tick=1746 hash=0x3c1f… winner=0 turns=11 rejects=0 nodes=891 decisions=11 truncated=0
 //! bot      copy     531248 bytes x 11  max 38 us
 //! bot      lag      max 11 ticks

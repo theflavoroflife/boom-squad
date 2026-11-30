@@ -25,7 +25,7 @@ use sim::state::SimSpec;
 use sim::undo::UndoLog;
 use sim::{EventSink, InputFrame, Scratch, State};
 
-/// 闸里用的小网格：3 件武器 × 9 个角度 × 3 档力度 = 81 个候选。
+/// 闸里用的小网格：每件可选武器 × 9 个角度 × 3 档力度（[`grid`] 个候选）。
 ///
 /// 比默认网格（792）小一个数量级，而且**预算盖得住整个网格** ——
 /// 一个被预算截断的搜索只搜到左半边的角度，那样的 bot 打不过基线，
@@ -39,6 +39,17 @@ fn small(budget: u32) -> BotConfig {
         angle_step: 64,
         power_levels: 3,
     }
+}
+
+/// [`small`] 那张网格一共多少个候选 —— **数出来的，不是写死的**。
+///
+/// 原来这里到处写着 `small(grid())`（3 件武器 × 9 × 3）。加了第 4 件武器
+/// （集束炸弹）那天，"预算盖得住整个网格"这条闸红了 —— 它红得对，但
+/// 那个 81 本来就是一个手抄的、会过期的数。
+fn grid() -> u32 {
+    let mut st = bytemuck::zeroed_box::<State>();
+    st.weapons = sim::weapon::WeaponTable::m2_default();
+    bot::candidates(&st, &small(0)).len() as u32
 }
 
 /// 一局 bot 对战用的开局契约。
@@ -89,7 +100,7 @@ fn at_tick(tick: u32, p: Prefill) -> (Box<State>, Box<Scratch>, Box<EventSink>, 
 /// 那次 `rollback` 会把垃圾字节写进 `State` —— 那是这条闸最该抓到的东西。
 #[test]
 fn decide_leaves_state_byte_identical() {
-    let cfg = small(81);
+    let cfg = small(grid());
     let mut checked = 0;
     for p in PREFILLS {
         for tick in [0u32, 7, 120, 301, 455, 620, 880] {
@@ -197,7 +208,7 @@ fn a_leaky_rollout_really_does_change_the_bytes() {
     let mut out = Vec::new();
     let rep = {
         let mut arena = Arena::new(&mut st3, &mut sc3, &mut ev3, &mut undo3, 0);
-        decide(&mut arena, &small(81), &mut out)
+        decide(&mut arena, &small(grid()), &mut out)
     };
     assert!(rep.nodes > 0, "decide evaluated zero candidates");
     assert_eq!(rep.nodes, rep.candidates, "the budget truncated the grid");
@@ -229,7 +240,7 @@ fn a_leaky_rollout_really_does_change_the_bytes() {
 /// 三道校验走过来的。录像录的是 Intent，不是思考 —— 这一条就是那句话。
 #[test]
 fn a_bot_game_replays_exactly() {
-    let cfg = small(81);
+    let cfg = small(grid());
     let sp = spec(0x5EED_0001);
     let seats = [Seat::Bot(cfg), Seat::Bot(cfg)];
     let o = driver::play(&sp, MAPS[0], &seats, MAX_TICKS);
@@ -254,7 +265,7 @@ fn a_bot_game_replays_exactly() {
 #[test]
 fn nondeterministic_bots_still_replay_exactly() {
     let sp = spec(0x5EED_0001);
-    let mut cfgs = [small(81), small(81), small(81), small(40)];
+    let mut cfgs = [small(grid()), small(grid()), small(grid()), small(40)];
     cfgs[1].order = Order::Shuffled(0xC0FFEE);
     cfgs[2].noise = 6;
     cfgs[3].order = Order::Shuffled(0xBEEF);
@@ -398,7 +409,7 @@ fn decide_never_speaks_for_another_seat() {
 /// 一条贴着实测写的阈值会在每一次无害的改动上红，而那种红没有信息。
 #[test]
 fn the_bot_beats_a_fixed_angle_baseline() {
-    let cfg = small(81);
+    let cfg = small(grid());
     let sp = spec(0x5EED_0001);
     let mut bot_dealt = 0i64;
     let mut base_dealt = 0i64;
@@ -449,7 +460,7 @@ fn the_bot_beats_a_fixed_angle_baseline() {
 fn measure_search_cost() {
     use std::time::Instant;
 
-    for cfg in [small(81), BotConfig::default()] {
+    for cfg in [small(grid()), BotConfig::default()] {
         let (mut st, mut sc, mut ev, mut undo) = at_tick(7, Prefill::Zero);
         let mut out = Vec::new();
         let t0 = Instant::now();
@@ -465,7 +476,7 @@ fn measure_search_cost() {
     }
 
     let sp = spec(0x5EED_0001);
-    let cfg = small(81);
+    let cfg = small(grid());
     let mut bot_dealt = 0i64;
     let mut base_dealt = 0i64;
     for &map in MAPS.iter() {
