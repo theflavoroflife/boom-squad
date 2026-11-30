@@ -6,6 +6,7 @@
 #
 # 键：max_step max_fall fall_speed fall_safe fall_damage_div
 #     knock_per_hp knock_max bounce_keep water_y
+#     jump_vx jump_vy flip_vx flip_vy（跳跃 / 后空翻的初速度，像素/tick）
 
 # 低重力派对：摔不疼、炸得远。
 fall_safe = 48

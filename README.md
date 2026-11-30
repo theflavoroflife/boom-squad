@@ -19,7 +19,7 @@ cargo test                  # 157 个测试，4 秒（bot 那 7 条闸占 2.5 �
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（37 条：17 绿 + 20 必须红），4 分 35 秒
+./scripts/roomd-gates.sh    # 联机闸表（38 条：18 绿 + 20 必须红），约 4 分 40 秒
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
@@ -31,7 +31,8 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 | `← →` | 走（**持续状态**：按下发一帧 `Move(±1)`，松开发一帧 `Move(0)`） |
 | `↑ ↓` | 抬高 / 压低炮口（跟着朝向，和经典一致） |
 | `Z X` | 力度 ∓ |
-| `1 2 3 4` | 选武器（火箭 / 手雷（会弹） / 迫击炮 / 集束炸弹） |
+| `1 2 3 4 5` | 选武器（火箭 / 手雷（会弹） / 迫击炮 / 集束炸弹 / 空袭：力度条 = 落点横坐标） |
+| `J` / `B` | 往前跳 / 后空翻（只在瞄准时、站着的时候；不结束回合） |
 | `空格` | 开火 |
 | `Enter` | 主动结束回合 |
 | `Shift` | 加速 |
@@ -845,6 +846,26 @@ go run ./hosts/roomd -rules content/rules-example.txt -v
 还没做：武器表的文本格式（今天只能换规则表；武器表能经 `sim_content_set` 整块换，但没有
 人写得出那 256 个字节）、按地图 / 模式自动选内容（`matchd` 还不传 `-rules`）。在窗口里打几炮看看
 （`cargo run -p sim-dev`），太飘或太沉就改那一个常量 —— 改了会再改一次 golden 哈希。
+
+### 跳跃 + 空袭（M6 第二刀）
+
+- **跳**：新意图 `IntentKind::Jump = 6`（`x = 0` 往前、`x = 1` 后空翻）。只在瞄准相位、
+  当前虫子站在地上时生效；**不结束回合**。sim-dev 里 `J` / `B`
+- 跳和击退走同一个飞行机制（`Worm::fly`），差别在 `flying` 的值：`FLY_KNOCKED` 的落地
+  伤害从**顶点**算，`FLY_JUMP` 从**起跳点**算 —— 否则平地上跳一下、顶点高过 `fall_safe`，
+  落回原地也掉血。`tests/jump.rs` 在一个下坡上跳，断言伤害等于起跳点算法（9），不是
+  顶点算法（19）
+- 四个初速度（`jump_vx / jump_vy / flip_vx / flip_vy`）是规则表的内容，`Rules` 从
+  `_reserved` 里拿了 16 字节（布局大小不变）；规则文件里能改
+- **空袭**：武器槽 5，位 `W_AIRSTRIKE`。开火时力度条 = 落点横坐标（`power · WORLD_W`），
+  5 颗炸弹从 `y = 0` 落下，间隔 20 像素；受风（测试里整排被吹偏了 ~60 像素 —— 特性）。
+  sim-dev 里按 `5`（槽 4 是集束子弹，选不了）
+- 协议：Go 侧 `worms/msg.go` 的 `IntentJump = 6`、`intentMax` 跟着改。`SIM_VERSION` 没升：
+  旧客户端发不出 6，新意图只是**多出来**的合法值；内容指纹会挡住内容不同的两端
+- golden 哈希 → `0x53af3d71202b3caf`，内容指纹 → `0xd57e17b0870b62e6`。golden 时间线没变
+  （golden 场景不跳、不用空袭）
+- 待验证：bot 不会跳、也不会用空袭（搜索空间没加）；手感数值全是占位；sim-dev 里没画
+  空袭的落点标记
 
 ## 不许做的事
 

@@ -126,6 +126,18 @@ pub const KNOCK_PER_HP: Fx = Fx::ratio(1, 10);
 /// 击退初速度的上限（像素/tick）。
 pub const KNOCK_MAX: Fx = Fx::from_int(8);
 
+/// 往前跳的默认初速度（像素/tick）。顶点约 21 像素高、落点约 33 像素远（平地上）。
+pub const JUMP_VX: Fx = Fx::ONE;
+pub const JUMP_VY: Fx = Fx::ratio(5, 2);
+/// 后空翻的默认初速度：顶点约 41 像素高，往后约 23 像素。
+pub const FLIP_VX: Fx = Fx::ratio(1, 2);
+pub const FLIP_VY: Fx = Fx::ratio(7, 2);
+
+/// `Worm::flying` 的两种值：被炸飞（落地伤害从**最高点**算）和自己跳（从**起跳点**算
+/// —— 否则在平地上跳一下顶点高过 `fall_safe`，落回原地也掉血）。
+pub const FLY_KNOCKED: u8 = 1;
+pub const FLY_JUMP: u8 = 2;
+
 /// 飞行一 tick 最多走几个子步。和抛射物的子步闸同一个理由：一个算错的
 /// 速度不该让一 tick 跑成无限循环。速度被 [`KNOCK_MAX`] 和重力限住，
 /// 正常飞行一 tick 远小于这个数。
@@ -443,11 +455,27 @@ impl Worm {
                 mag.mul_int(dy).div_int(d) - mag.div_int(2),
             )
         };
-        self.flying = 1;
+        self.flying = FLY_KNOCKED;
         self.falling = 0;
         self.fly_pos = Vec2::new(Fx::from_int(self.x as i32), Fx::from_int(self.y as i32));
         self.fly_vel = Vec2::new(vx, vy);
         // 落地伤害从**飞行的最高点**算（`fly` 一路往上更新它）。
+        self.fall_from = self.y;
+    }
+
+    /// 自己跳：`flip == false` 往前跳（顺着朝向），`true` 后空翻（逆着朝向、更高）。
+    /// 走的是和击退同一个飞行机制（`fly`），差别只在落地伤害从起跳点算。
+    pub fn jump(&mut self, r: &Rules, flip: bool) {
+        let f = Fx::from_int(self.facing as i32);
+        let (vx, vy) = if flip {
+            (-(r.flip_vx * f), -r.flip_vy)
+        } else {
+            (r.jump_vx * f, -r.jump_vy)
+        };
+        self.flying = FLY_JUMP;
+        self.falling = 0;
+        self.fly_pos = Vec2::new(Fx::from_int(self.x as i32), Fx::from_int(self.y as i32));
+        self.fly_vel = Vec2::new(vx, vy);
         self.fall_from = self.y;
     }
 
@@ -475,7 +503,7 @@ impl Worm {
                 }
                 self.x = px as i16;
                 self.y = py as i16;
-                if self.y < self.fall_from {
+                if self.flying == FLY_KNOCKED && self.y < self.fall_from {
                     self.fall_from = self.y;
                 }
             }

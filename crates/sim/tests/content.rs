@@ -30,7 +30,7 @@ fn bad_content_is_refused_and_changes_nothing() {
     assert_eq!(st.set_content(&c), Err(ContentError::BadRule("fall_speed")));
 
     let mut c = Content::default_content();
-    c.rules._reserved[3] = 1;
+    c.rules._reserved[2] = 1;
     assert_eq!(st.set_content(&c), Err(ContentError::RulesReservedNotZero));
 
     let mut c = Content::default_content();

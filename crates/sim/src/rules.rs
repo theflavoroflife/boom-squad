@@ -11,8 +11,8 @@
 //!
 //! ## 为什么是定长、带保留位
 //!
-//! 和武器表同一条理由：它在 `State` 里，`State` 是 `Pod` 扁平内存。保留的 7 个
-//! `i32` 是下一个手感参数的位置 —— 用掉一个不改别的字段的偏移。
+//! 和武器表同一条理由：它在 `State` 里，`State` 是 `Pod` 扁平内存。保留的几个
+//! `i32` 是下一个手感参数的位置 —— 用掉一个不改别的字段的偏移（跳跃用掉了 4 个）。
 
 use crate::fx::Fx;
 use crate::worm;
@@ -41,7 +41,13 @@ pub struct Rules {
     /// 有水的图的水面（像素 y）。地图只说"有没有水"（`State::water`），
     /// 水面在哪由这里说 —— 于是装地图和装内容的先后顺序无关紧要。
     pub water_y: i32,
-    pub _reserved: [i32; 7],
+    /// 往前跳的初速度（像素/tick）：水平（顺着朝向）和向上。
+    pub jump_vx: Fx,
+    pub jump_vy: Fx,
+    /// 后空翻的初速度：水平（**逆着**朝向）和向上。比往前跳高、比往前跳近。
+    pub flip_vx: Fx,
+    pub flip_vy: Fx,
+    pub _reserved: [i32; 3],
 }
 
 const _: () = assert!(core::mem::size_of::<Rules>() == 64);
@@ -59,7 +65,11 @@ impl Rules {
             knock_max: worm::KNOCK_MAX,
             bounce_keep: crate::step::BOUNCE_KEEP,
             water_y: crate::terrain::ISLAND_WATER_Y,
-            _reserved: [0; 7],
+            jump_vx: worm::JUMP_VX,
+            jump_vy: worm::JUMP_VY,
+            flip_vx: worm::FLIP_VX,
+            flip_vy: worm::FLIP_VY,
+            _reserved: [0; 3],
         }
     }
 

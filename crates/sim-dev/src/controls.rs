@@ -232,13 +232,24 @@ impl Controls {
             });
         }
 
-        for (i, k) in [Key::Key1, Key::Key2, Key::Key3, Key::Key4]
-            .into_iter()
-            .enumerate()
-        {
+        // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）。
+        for (i, k) in [
+            (0, Key::Key1),
+            (1, Key::Key2),
+            (2, Key::Key3),
+            (3, Key::Key4),
+            (5, Key::Key5),
+        ] {
             if w.is_key_pressed(k, KeyRepeat::No) {
-                out.push(InputFrame::select(0, slot, i as u16));
+                out.push(InputFrame::select(0, slot, i));
             }
+        }
+        // J 往前跳，B 后空翻。
+        if w.is_key_pressed(Key::J, KeyRepeat::No) {
+            out.push(InputFrame::jump(0, slot, false));
+        }
+        if w.is_key_pressed(Key::B, KeyRepeat::No) {
+            out.push(InputFrame::jump(0, slot, true));
         }
         if w.is_key_pressed(Key::Space, KeyRepeat::No) {
             // 角度、力度、武器、炮口都**不在这条帧里**：它们已经在 `State`

@@ -54,6 +54,11 @@ pub const W_BOUNCE: u8 = 1 << 1;
 /// 选不了它、bot 搜不到它，它只能被母弹撒出来。
 pub const W_CLUSTER: u8 = 1 << 2;
 
+/// `flags` 的位：空袭。开火时不从炮口出弹 —— 力度条变成**目标的横坐标**
+/// （`power` 的 [0, 1) 映射到 [0, WORLD_W)），一排炸弹从地图顶上落下来。
+/// 角度没用。炸弹就是这把武器本身（一颗普通的、碰到就炸的弹）。
+pub const W_AIRSTRIKE: u8 = 1 << 3;
+
 /// 一把武器的全部模拟参数。16 字节。
 ///
 /// **这里只有影响模拟的字段。** 名字、图标、音效、弹道拖尾全部不在
@@ -133,6 +138,12 @@ impl Weapon {
     #[inline]
     pub const fn clusters(&self) -> bool {
         self.flags & W_CLUSTER != 0
+    }
+
+    /// 空袭（见 [`W_AIRSTRIKE`]）。
+    #[inline]
+    pub const fn airstrike(&self) -> bool {
+        self.flags & W_AIRSTRIKE != 0
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -285,6 +296,19 @@ impl WeaponTable {
             carve: 255,
             effects: 0,
             flags: W_WIND | W_CLUSTER,
+            _pad: 0,
+        };
+        // 5 —— 空袭（M6）。力度条选落点，5 颗炸弹从天上掉下来。`max_power` 只是让它
+        // `is_valid`（可选），空袭不用它算初速。受风 —— 从那么高掉下来，风是要算的。
+        t.slots[5] = Weapon {
+            max_power: Fx::ONE,
+            blast_r: 16,
+            blast_core: 6,
+            damage: 22,
+            fuse: 0,
+            carve: 255,
+            effects: 0,
+            flags: W_WIND | W_AIRSTRIKE,
             _pad: 0,
         };
         // 4 —— 集束炸弹的子弹。`max_power = 0`：不能被选中、不能被直接发射

@@ -44,7 +44,7 @@ const (
 	FxFracBits = 16
 )
 
-// 五种意图（`sim::IntentKind`）。**数值永不复用、永不重排** —— 录像里
+// 六种意图（`sim::IntentKind`）。**数值永不复用、永不重排** —— 录像里
 // 存着它们。
 const (
 	IntentMove    = 1
@@ -52,10 +52,12 @@ const (
 	IntentFire    = 3
 	IntentUseItem = 4
 	IntentEndTurn = 5
+	// IntentJump：`x == 0` 往前跳，`x == 1` 后空翻（M6）。
+	IntentJump = 6
 	// intentMin / intentMax 是意图校验的边界（§5.4：Pod 给你内存安全，
 	// 不给你业务正确性）。
 	intentMin = IntentMove
-	intentMax = IntentEndTurn
+	intentMax = IntentJump
 )
 
 // 事件 kind（`sim::EventKind`）。

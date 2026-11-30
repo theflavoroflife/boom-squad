@@ -117,6 +117,21 @@ fn apply_inputs(s: &mut State, inputs: &[InputFrame]) {
                 }
             }
             IntentKind::Fire => fire(s),
+            IntentKind::Jump => {
+                // 只在瞄准相位、站着的时候 —— 半空中不能再跳（那是飞行）。
+                let slot = s.turn.worm as usize;
+                if s.turn.phase() == Some(TurnPhase::Aiming)
+                    && slot < MAX_WORMS
+                    && s.worms[slot].alive != 0
+                    && s.worms[slot].falling == 0
+                    && s.worms[slot].flying == 0
+                    && s.worms[slot].supported(&s.terrain)
+                {
+                    let rules = s.rules;
+                    s.worms[slot].jump(&rules, inp.x == 1);
+                    s.turn.walk = 0;
+                }
+            }
             IntentKind::EndTurn => {
                 // 进 `Settling` 而不是直接换手：于是"回合结束"只有一条
                 // 路径（主动结束、超时、开火打完都经过它），而不是三条。
@@ -141,6 +156,22 @@ fn fire(s: &mut State) {
     if !w.is_valid() {
         // 武器表里没这把 → 打不出去。见 `Weapon::is_valid` 的注释：
         // 一个配置错误不该有能力造出一发永远不动的炮弹。
+        return;
+    }
+
+    if w.airstrike() {
+        // 力度条 = 落点横坐标。一排炸弹从地图顶上（y = 0）往下掉，以落点为中心
+        // 左右排开。槽位耗尽就少几颗（`spawn_projectile` 的规则），一颗都没有才
+        // 算没打出去。
+        let tx = (s.turn.power as i32) * WORLD_W / 65_536;
+        let mut any = false;
+        for dx in AIRSTRIKE_OFFSETS {
+            let pos = Vec2::new(Fx::from_int(tx + dx), Fx::ZERO);
+            any |= s.spawn_projectile(pos, AIRSTRIKE_VEL, s.turn.weapon as u16, w.fuse as u32);
+        }
+        if any {
+            s.turn.fired = 1;
+        }
         return;
     }
 
@@ -380,6 +411,10 @@ fn explode(
         }
     }
 }
+
+/// 空袭的炸弹：相对落点的横向偏移（像素）和初速度。占位手感值。
+const AIRSTRIKE_OFFSETS: [i32; 5] = [-40, -20, 0, 20, 40];
+const AIRSTRIKE_VEL: Vec2 = Vec2::new(Fx::ZERO, Fx::from_int(2));
 
 /// 一次弹跳之后剩下多少速度。占位手感值，没调过。
 pub const BOUNCE_KEEP: Fx = Fx::ratio(1, 2);

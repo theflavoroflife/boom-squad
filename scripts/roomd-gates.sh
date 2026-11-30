@@ -64,7 +64,7 @@ ROOM_CHECK=${ROOM_CHECK:-$ROOT/target/release/room-check}
 BOT_SEAT=${BOT_SEAT:-$ROOT/target/release/bot-seat}
 HZ=${HZ:-120}
 BOT_HZ=${BOT_HZ:-480}
-GOLDEN=0x447c27b92e1bef74
+GOLDEN=0x53af3d71202b3caf
 
 # bot 那两局打到有人赢，所以 tick 上限只是一道保险（实测 6,900–6,950）。
 # 它**不能**正好卡在实测值附近：那样一局跑得稍微久一点就不是"打完了"，

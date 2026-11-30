@@ -3,12 +3,12 @@
 //! 一个目标 × 三种 `scratch` 预填，跑同一份 golden 场景，打印哈希。
 //!
 //! ```text
-//! sim-check 2 0x447c27b92e1bef74  lang=en
+//! sim-check 2 0x53af3d71202b3caf  lang=en
 //! target   wasm32/wasi  endian=little
-//! cell     zero  0x447c27b92e1bef74  OK
-//! cell     ones  0x447c27b92e1bef74  OK
-//! cell     prng  0x447c27b92e1bef74  OK
-//! golden   m0    0x447c27b92e1bef74  OK
+//! cell     zero  0x53af3d71202b3caf  OK
+//! cell     ones  0x53af3d71202b3caf  OK
+//! cell     prng  0x53af3d71202b3caf  OK
+//! golden   m0    0x53af3d71202b3caf  OK
 //! segment  …
 //! RESULT   PASS
 //! ```

@@ -86,6 +86,11 @@ impl Content {
             "bounce_keep",
         )?;
         check((0..WORLD_H).contains(&r.water_y), "water_y")?;
+        let speed = |v: Fx| v >= Fx::ZERO && v <= Fx::from_int(8);
+        check(speed(r.jump_vx), "jump_vx")?;
+        check(speed(r.jump_vy), "jump_vy")?;
+        check(speed(r.flip_vx), "flip_vx")?;
+        check(speed(r.flip_vy), "flip_vy")?;
         if r._reserved.iter().any(|&x| x != 0) {
             return Err(ContentError::RulesReservedNotZero);
         }
@@ -153,6 +158,10 @@ pub fn apply_rules_text(r: &mut Rules, text: &str) -> Result<(), usize> {
             "knock_per_hp" => r.knock_per_hp = fx(v).ok_or(bad)?,
             "knock_max" => r.knock_max = fx(v).ok_or(bad)?,
             "bounce_keep" => r.bounce_keep = fx(v).ok_or(bad)?,
+            "jump_vx" => r.jump_vx = fx(v).ok_or(bad)?,
+            "jump_vy" => r.jump_vy = fx(v).ok_or(bad)?,
+            "flip_vx" => r.flip_vx = fx(v).ok_or(bad)?,
+            "flip_vy" => r.flip_vy = fx(v).ok_or(bad)?,
             _ => return Err(bad),
         }
     }

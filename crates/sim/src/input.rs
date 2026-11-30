@@ -19,6 +19,8 @@ pub enum IntentKind {
     Fire = 3,
     UseItem = 4,
     EndTurn = 5,
+    /// 跳。`x == 0` 往前跳，`x == 1` 后空翻（高、往后）。只在瞄准相位、站着的时候。
+    Jump = 6,
 }
 
 impl IntentKind {
@@ -33,6 +35,7 @@ impl IntentKind {
             3 => Some(IntentKind::Fire),
             4 => Some(IntentKind::UseItem),
             5 => Some(IntentKind::EndTurn),
+            6 => Some(IntentKind::Jump),
             _ => None,
         }
     }
@@ -130,6 +133,13 @@ impl InputFrame {
     pub const fn select(tick: u32, slot: u8, weapon: u16) -> InputFrame {
         let mut f = InputFrame::of(tick, slot, IntentKind::UseItem);
         f.weapon = weapon;
+        f
+    }
+
+    /// 跳。`flip == false` 往前跳，`true` 后空翻。参数塞进 `x`，和 `walk` 同一个位置。
+    pub const fn jump(tick: u32, slot: u8, flip: bool) -> InputFrame {
+        let mut f = InputFrame::of(tick, slot, IntentKind::Jump);
+        f.x = flip as i16;
         f
     }
 
