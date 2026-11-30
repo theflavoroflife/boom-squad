@@ -136,6 +136,8 @@ pub const MAX_FLY_SUBSTEPS: i32 = 32;
 pub const DEATH_BLAST: i32 = 1;
 pub const DEATH_FALL: i32 = 2;
 pub const DEATH_VOID: i32 = 3;
+/// 淹死：脚底到了水面（`State::water_y`）。
+pub const DEATH_WATER: i32 = 4;
 
 /// 一只虫子。32 字节。
 #[repr(C)]

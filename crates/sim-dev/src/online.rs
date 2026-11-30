@@ -130,7 +130,7 @@ fn play(
     let mut canvas = Canvas::new();
     // 开局把整张地形铺进背景层。**全程唯一一次全图重画**，之后只有爆炸
     // 矩形（§4.6）。
-    canvas.paint_terrain(&cl.state().terrain, Rect::WHOLE);
+    canvas.paint_terrain(&cl.state().terrain, cl.state().water_y, Rect::WHOLE);
     let mut view = Box::<RenderView>::default();
     let mut controls = Controls::new();
     let mut pending: Vec<InputFrame> = Vec::new();
@@ -184,7 +184,7 @@ fn play(
             absorb(lang, &n, &mut turns_ok, &mut trouble);
         }
         let dirty = absorb_events(cl.tick(), cl.events());
-        canvas.paint_terrain(&cl.state().terrain, dirty);
+        canvas.paint_terrain(&cl.state().terrain, cl.state().water_y, dirty);
         if cl.events_dropped() != 0 {
             // 丢了事件 = 可能漏了一次地形重画，于是画面和 `State` 从此
             // 不一致。它该是看得见的，而不是一个"地形看起来有点怪"。

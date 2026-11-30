@@ -136,10 +136,18 @@ struct Harness {
     /// 全部历史输入。重放校验用的就是它 ——
     /// **输入日志便宜，重放便宜，快照贵**（§7.3）。
     log: Vec<InputFrame>,
+    /// 这一局的地图种子。`reset` 和 `L`（重放校验）**必须**用同一个 ——
+    /// 否则重放在另一张图上跑，哈希对不上，而那不是 sim 的错。
+    map_seed: u64,
+}
+
+/// 开一局：golden 的开局契约 + 这张图。经典图（golden 那张）就是 `golden::setup`。
+fn setup(s: &mut State, map_seed: u64) {
+    sim::replay::open(s, &golden::spec(), map_seed);
 }
 
 impl Harness {
-    fn new() -> Harness {
+    fn new(map_seed: u64) -> Harness {
         let mut h = Harness {
             // `zeroed_box` 而不是 `Box::new(State::…)`：后者先在栈上造一份
             // 530 KB 的临时量再搬进堆里。
@@ -150,6 +158,7 @@ impl Harness {
             view: Box::<RenderView>::default(),
             pending: Vec::new(),
             log: Vec::new(),
+            map_seed,
         };
         h.reset();
         h
@@ -158,7 +167,7 @@ impl Harness {
     fn reset(&mut self) {
         // 一份实现，矩阵和窗口共用（`golden::setup` = `init` + 铺同一张图
         // + 同一张武器表 + 摆虫子）。
-        golden::setup(&mut self.state);
+        setup(&mut self.state, self.map_seed);
         self.events.clear();
         self.pending.clear();
         self.log.clear();
@@ -198,7 +207,7 @@ impl Harness {
     /// 这里只有 1 次，但它在**每次手动改参数之后立刻可用**。
     fn verify_replay(&self) -> (u64, u64, u32) {
         let mut s = bytemuck::zeroed_box::<State>();
-        golden::setup(&mut s);
+        setup(&mut s, self.map_seed);
         // 预填 0xFF 而不是 0：如果 sim 读了自己未写入的 scratch 字节，
         // 这里就会和实时跑出来的哈希不一样（scratch.rs 的不变量）。
         let mut scratch = bytemuck::zeroed_box::<Scratch>();
@@ -236,6 +245,8 @@ struct Args {
     /// `--name`：在 `--gate` 以 dev 平台登录，带会话排队（账号模式）。
     name: Option<String>,
     gate: String,
+    /// `--islands`：热座用岛屿地图（有水）。
+    islands: bool,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -266,6 +277,7 @@ fn parse_args() -> Args {
         account: 0,
         name: None,
         gate: "http://127.0.0.1:7900".to_string(),
+        islands: false,
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -291,6 +303,7 @@ fn parse_args() -> Args {
             "account" => a.account = num(lang, &value, &name),
             "name" => a.name = Some(value),
             "gate" => a.gate = value,
+            "islands" => a.islands = true,
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
@@ -352,16 +365,23 @@ fn main() -> ExitCode {
         // 联机。退出码有意义（和 `room-check` 同一套），所以 `main` 返回
         // `ExitCode` 而不是 `()`：一局以分叉结束的对战必须让 shell 知道。
         Some(addr) => online::run(a.lang, addr, a.room, a.seat, None),
-        None => hot_seat(a.lang),
+        None => hot_seat(a.lang, a.islands),
     }
 }
 
-fn hot_seat(lang: Lang) -> ExitCode {
-    let mut h = Harness::new();
+fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
+    // `--islands`：同一个种子的岛屿版（海峡 + 水）。不带它就是 golden 那张图 ——
+    // 和 12 格矩阵是同一张，`L` 校验的意义才完整。
+    let map_seed = if islands {
+        sim::terrain::MapKind::Islands.seed(golden::M0_MAP_SEED)
+    } else {
+        golden::M0_MAP_SEED
+    };
+    let mut h = Harness::new(map_seed);
     let mut canvas = Canvas::new();
     // 开局把整张地形铺进背景层。**这是全程唯一一次全图重画**，
     // 之后只有爆炸矩形。`Rect` 是左闭右开，所以整图就是 `[0,TW) × [0,TH)`。
-    canvas.paint_terrain(&h.state.terrain, Rect::WHOLE);
+    canvas.paint_terrain(&h.state.terrain, h.state.water_y, Rect::WHOLE);
 
     // 热座的开局契约就是本机那一份。联机时它来自 `Welcome`。
     let spec = golden::spec();
@@ -416,7 +436,7 @@ fn hot_seat(lang: Lang) -> ExitCode {
         }
         if window.is_key_pressed(Key::R, KeyRepeat::No) {
             h.reset();
-            canvas.paint_terrain(&h.state.terrain, Rect::WHOLE);
+            canvas.paint_terrain(&h.state.terrain, h.state.water_y, Rect::WHOLE);
             title_hash = hash::hash_state(&h.state);
             println!("{}", fmt1(Msg::DevReset.get(lang), &format!("{SEED:#x}")));
         }
@@ -453,7 +473,7 @@ fn hot_seat(lang: Lang) -> ExitCode {
                 );
             }
             // 地表塌了之后虫子自己会掉下来（§4.4），宿主不用管。
-            canvas.paint_terrain(&h.state.terrain, dirty);
+            canvas.paint_terrain(&h.state.terrain, h.state.water_y, dirty);
             if h.state.tick.is_multiple_of(HASH_EVERY) {
                 title_hash = hash::hash_state(&h.state);
             }

@@ -46,7 +46,7 @@ pub const SEGMENT_NAMES: [&str; SEGMENTS] = [
     "weapons",
     "worms",
     "projectiles",
-    "reserved",
+    "water+reserved",
     "terrain",
 ];
 
@@ -57,7 +57,9 @@ const WEAPONS_END: usize = TURN_END + core::mem::size_of::<WeaponTable>();
 const WORMS_END: usize = WEAPONS_END + core::mem::size_of::<Worm>() * MAX_WORMS;
 const PROJ_END: usize =
     WORMS_END + core::mem::size_of::<crate::state::Projectile>() * MAX_PROJECTILES;
-const RESERVED_END: usize = PROJ_END + RESERVED_BYTES;
+// `water_y`（4 字节）+ `reserved`：一段。没有水的图这里全是 0，和这一段以前
+// （252 字节的 `reserved`）字节完全相同 —— 于是加水面不改 golden 哈希。
+const RESERVED_END: usize = PROJ_END + 4 + RESERVED_BYTES;
 
 /// 分段的字节边界。**这是唯一的一份** —— [`hash_segments`] 也读它。
 ///

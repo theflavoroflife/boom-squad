@@ -39,6 +39,8 @@ pub const H: usize = WORLD_H as usize;
 
 // ── 调色板（§9.6：地形低饱和、角色高饱和，可读性第一） ─────────────
 const C_SKY: u32 = 0x1E_2A_38;
+/// 水面以下的空气格。只有有水的图（岛屿图）才画得出来。
+const C_WATER: u32 = 0x1F_4E_7A;
 const C_TERRAIN: u32 = 0x6B_7A_5E;
 const C_TERRAIN_EDGE: u32 = 0x8E_9E_7A;
 /// 有密度但**不实体**（`0 < d <= SOLID`）：抛射物穿得过去。
@@ -107,7 +109,10 @@ impl Canvas {
     ///
     /// 走 `Terrain::blit`（= `sim_terrain_blit` 的函数体），不直接读
     /// `terrain.cells` —— 理由见模块头。
-    pub fn paint_terrain(&mut self, t: &Terrain, r: Rect) {
+    ///
+    /// `water_y` 是 `State::water_y`（0 = 没有水）：水面以下的**空气**画成水 ——
+    /// 实心的格子照样画成土，和 sim 的判定一致（水只淹没空气）。
+    pub fn paint_terrain(&mut self, t: &Terrain, water_y: i32, r: Rect) {
         if r.is_empty() {
             return;
         }
@@ -122,8 +127,13 @@ impl Canvas {
         for (row, y) in (r.y0 as usize..r.y1 as usize).enumerate() {
             let dst = &mut self.bg[y * W + r.x0 as usize..y * W + r.x1 as usize];
             let src = &self.tile[row * stride..(row + 1) * stride];
+            let wet = water_y > 0 && y as i32 >= water_y;
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                *d = density_colour(s);
+                *d = if s == 0 && wet {
+                    C_WATER
+                } else {
+                    density_colour(s)
+                };
             }
         }
     }

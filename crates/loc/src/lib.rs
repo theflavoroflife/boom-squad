@@ -207,7 +207,7 @@ impl Msg {
                  都必须给出同一个哈希。",
             ],
             Msg::DevUsage => [
-                "usage: sim-dev [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
+                "usage: sim-dev [--islands] [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
                  \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
@@ -224,7 +224,7 @@ impl Msg {
                  says and sends intents. Your own crosshair is drawn from the aim you\n\
                  have already requested, not from the confirmed state, so it tracks\n\
                  the keyboard; everything else is one confirmation window behind.",
-                "用法：sim-dev [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
+                "用法：sim-dev [--islands] [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
                  \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\

@@ -72,6 +72,7 @@ type launcher struct {
 	hz        int
 	ticks     uint
 	abandon   time.Duration
+	mapSeed   string
 	workDir   string
 	nextPort  atomic.Int64
 	// service 是向 gated 要 **bot** 票的凭据（账号模式）。nil = `-dev` 模式：
@@ -102,6 +103,9 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 		"-bot-seat", l.botSeat}
 	if l.wasm != "" {
 		args = append(args, "-wasm", l.wasm)
+	}
+	if l.mapSeed != "" {
+		args = append(args, "-map-seed", l.mapSeed)
 	}
 	if l.abandon > 0 {
 		args = append(args, "-abandon-after", l.abandon.String())
@@ -263,6 +267,8 @@ func main() {
 	abandon := flag.Duration("abandon-after", 15*time.Second,
 		"rooms hand a seat to a bot once it has been disconnected this long (0 = never)")
 	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
+	mapSeed := flag.String("map-seed", "",
+		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map")
 	dev := flag.Bool("dev", false,
 		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
 			"queueing needs a session and bot tickets need -service-token")
@@ -284,7 +290,7 @@ func main() {
 
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
 		botSeat: *botSeat, seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
-		workDir: work}
+		mapSeed: *mapSeed, workDir: work}
 	l.nextPort.Store(int64(*portBase))
 	if !*dev {
 		if *serviceTok == "" {

@@ -37,7 +37,7 @@ use crate::trig::{self, Angle};
 use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
-use crate::worm::{Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
+use crate::worm::{Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, MAX_WORMS};
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
 /// 所有速度的单位都是 px/tick，重力是 px/tick²。
@@ -213,6 +213,17 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
 
         if s.worms[i].supported(&s.terrain) {
             land(s, i, out);
+        }
+    }
+
+    // 水：脚底到了水面就淹死。放在全部移动之后、一处判 —— 飞、掉、走三条
+    // 路都可能把虫子送进水里，各判一次就是三份实现。
+    if s.water_y > 0 {
+        for i in 0..MAX_WORMS {
+            if s.worms[i].alive != 0 && s.worms[i].y as i32 >= s.water_y {
+                let hp = s.worms[i].hp;
+                damage_worm(s, i, hp, DEATH_WATER, out);
+            }
         }
     }
 
@@ -472,6 +483,15 @@ fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
                     break;
                 }
                 terminate(s, i, EventKind::Impact, next, 0, out, undo);
+                hit = true;
+                break;
+            }
+
+            // 水：沉掉，不炸（`OutOfBounds`，`param = 1` 表示"落水"，0 是出界）。
+            // 在地形之后判：水面以下还是实心的格子（经典图没有水，岛屿图的岛脚）
+            // 照样是一次撞地。
+            if s.water_y > 0 && py >= s.water_y {
+                terminate(s, i, EventKind::OutOfBounds, next, 1, out, undo);
                 hit = true;
                 break;
             }

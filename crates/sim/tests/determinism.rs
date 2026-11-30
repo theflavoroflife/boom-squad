@@ -555,6 +555,8 @@ fn state_has_no_implicit_padding() {
             + std::mem::size_of::<sim::weapon::WeaponTable>()
             + std::mem::size_of::<sim::worm::Worm>() * sim::worm::MAX_WORMS
             + std::mem::size_of::<sim::state::Projectile>() * sim::state::MAX_PROJECTILES
+            // water_y
+            + 4
             + sim::state::RESERVED_BYTES
             + std::mem::size_of::<sim::Terrain>()
     );

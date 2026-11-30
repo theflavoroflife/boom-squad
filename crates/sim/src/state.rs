@@ -52,10 +52,14 @@ pub const MAX_SUBSTEPS: u32 = 64;
 ///
 /// 和 `Worm::status`、`Turn::_reserved` 一样，它从第一天就**在哈希里**，
 /// 于是真正用上它的那天，12 格矩阵和分段哈希一行都不用改。
-pub const RESERVED_BYTES: usize = 252;
+pub const RESERVED_BYTES: usize = 248;
 
 /// 摆虫子时在目标列两侧最多找多远（像素）。
-pub const PLACE_SEARCH_PX: i32 = 16;
+///
+/// 16 → 160（岛屿地图那天）：等分点落在两座岛之间的海面上时，16 像素找不到地，
+/// 而找不到的后果是**这只虫子不上场**（`alive` 留 0）。放宽它不改变任何一张
+/// 已经找得到地的图：搜索在第一个成功的位置就停。
+pub const PLACE_SEARCH_PX: i32 = 160;
 
 #[repr(C)]
 #[derive(Copy, Clone, Default, Debug, Pod, Zeroable)]
@@ -111,6 +115,16 @@ pub struct State {
     /// 虫子。槽位是交错排的：队伍 = `slot % MAX_TEAMS`（`worm::team_of`）。
     pub worms: [Worm; MAX_WORMS],
     pub projectiles: [Projectile; MAX_PROJECTILES],
+    /// 水面（像素 y）。0 = 这张图没有水。由 [`State::load_map`] 按地图种子写，
+    /// 一局之内不变。
+    ///
+    /// 脚底到了这一行的虫子淹死（`DEATH_WATER`），飞到这一行的抛射物沉掉
+    /// （`OutOfBounds`，`param = 1`）。经典那张图没有水 —— 它的地面一直实心到
+    /// 世界底边，掉下去的走 `DEATH_VOID`。
+    ///
+    /// 它是从 [`RESERVED_BYTES`] 里拿的 4 个字节，紧挨在 `reserved` 前面：
+    /// 没有水的图在这里是 0，于是那一段字节和以前一模一样，golden 哈希不动。
+    pub water_y: i32,
     /// 见 [`RESERVED_BYTES`]。恒为 0。
     pub reserved: [u8; RESERVED_BYTES],
     /// 地形密度场 —— 唯一真相（§4.1）。512 KB，占 `State` 的 98.7%。
@@ -134,6 +148,7 @@ const _: () = assert!(
             + core::mem::size_of::<WeaponTable>()
             + core::mem::size_of::<Worm>() * MAX_WORMS
             + core::mem::size_of::<Projectile>() * MAX_PROJECTILES
+            + 4
             + RESERVED_BYTES
             + core::mem::size_of::<Terrain>()
 );
@@ -184,6 +199,7 @@ impl State {
         for p in self.projectiles.iter_mut() {
             *p = Projectile::default();
         }
+        self.water_y = 0;
         self.reserved = [0; RESERVED_BYTES];
         // 清成空气，不是铺一张地图：地形生成在确定性边界之外（§4.8），
         // `sim_init` 不生成地形。场景或宿主负责铺图。
@@ -207,6 +223,13 @@ impl State {
     /// 一个很难调试的耦合。经典游戏确实是随机摆位，那是以后的事；
     /// 真要做的时候它该走一个独立的 `Rng`（`Rng::new(spec.seed ^ K)`），
     /// 不该动主序列。
+    /// 铺一张图（地形 + 水面）。地图的种类在种子的最高字节里
+    /// （[`crate::terrain::MapKind`]），于是 `map_seed` 仍然完整地决定一张图，
+    /// 开局契约和录像头一个字节都不用改。
+    pub fn load_map(&mut self, seed: u64) {
+        self.water_y = self.terrain.fill_map(seed);
+    }
+
     pub fn place_worms(&mut self, spec: &SimSpec) -> u32 {
         let teams = (spec.teams as usize).min(MAX_TEAMS);
         let per_team = (spec.worms_per_team as usize).min(WORMS_PER_TEAM);

@@ -399,7 +399,7 @@ impl ReplayHeader {
 /// 录像现在就放不出来，而不是等到有了上传接口才开始挡。
 pub fn open(state: &mut State, spec: &SimSpec, map_seed: u64) -> u32 {
     state.init(spec);
-    state.terrain.fill_test_map(map_seed);
+    state.load_map(map_seed);
     state.weapons = WeaponTable::m2_default();
     state.place_worms(spec)
 }

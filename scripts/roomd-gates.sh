@@ -204,6 +204,22 @@ field() { # field <file> <key>
 	grep -oE "(^|[[:space:]])$2=[^[:space:]]+" "$1" | tail -1 | cut -d= -f2
 }
 
+# wait_http <gate> <url>：等一个 HTTP 服务真的在听。
+#
+# 不睡一个固定的 1 秒：机器一忙，服务起得比 1 秒慢，第一个请求就撞上一次
+# "连接被拒绝" —— 那条红和被测的东西毫无关系（实测过一次：岛屿地图那一刀的
+# 整表重跑里 match-pair 红在这上面）。roomd 不用它：房间的客户端自己会重试拨号；
+# 而 curl 和排队请求不重试。curl 不带 -f：404 也说明它在听。
+wait_http() {
+	local i
+	for i in $(seq 1 100); do
+		curl -s -o /dev/null "$2/" && return 0
+		sleep 0.1
+	done
+	no "$1" "nothing started listening on $2"
+	return 1
+}
+
 echo "roomd-gates: $WASM at ${HZ} Hz"
 echo "roomd-gates: $ROOM_CHECK (native client)"
 echo "roomd-gates: $BOT_SEAT (bot client, ${BOT_HZ} Hz)"
@@ -865,7 +881,7 @@ GATED_PORT=$P
 "$GATED" -dev -key "$WORK/gate.key" -listen "127.0.0.1:$GATED_PORT" \
 	>"$WORK/gated.log" 2>&1 &
 GATED_PID=$!
-sleep 1
+wait_http gated "http://127.0.0.1:$GATED_PORT"
 
 # ticket <out> <account> <seat> [<更多查询参数，以 & 开头>]
 ticket() {
@@ -1098,7 +1114,7 @@ start_matchd() {
 		-room-ports $((PORT + 1)) "$@" >"$WORK/$name.match" 2>&1 &
 	MATCHD_PID=$!
 	PORT=$((PORT + 10))
-	sleep 1
+	wait_http matchd "$MATCH"
 }
 stop_matchd() {
 	# 等它开的房间自己收场（roomd 退出之后 matchd 会打一行 `closed`），
@@ -1302,7 +1318,7 @@ ACCT_GATE=http://127.0.0.1:$P
 "$GATED" -db "$GATED_DB" -allow-dev-signin -service-token "$WORK/svc" -key "$WORK/gate.key" \
 	-listen "127.0.0.1:$P" >"$WORK/acct.gated" 2>&1 &
 ACCT_PID=$!
-sleep 1
+wait_http acct-gated "$ACCT_GATE"
 echo "roomd-gates: account store = ${GATED_DB%%://*}"
 
 # code <curl 参数...>：只要状态码。

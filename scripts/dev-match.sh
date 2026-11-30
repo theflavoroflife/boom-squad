@@ -15,6 +15,7 @@
 # 环境变量（都可选）：
 #   FILL_AFTER     等多久填 bot（默认 10s，0 = 永远不填）
 #   ABANDON_AFTER  掉线多久交给 bot（默认 15s，0 = 永远不交）
+#   MAP            classic（默认，golden 那张图）或 islands（岛屿 + 水）
 #
 # **这是一个开发工具，不是部署方式**：账号存在内存里（Ctrl-C 就没了），
 # dev 平台谁报什么名字就是谁，钥匙和服务凭据放在 target/dev-match/ 里。
@@ -24,6 +25,8 @@ cd "$(dirname "$0")/.." || exit 2
 
 FILL_AFTER=${FILL_AFTER:-10s}
 ABANDON_AFTER=${ABANDON_AFTER:-15s}
+MAP_SEED=
+[ "${MAP:-classic}" = islands ] && MAP_SEED=0x01000000a17e0001
 DIR=target/dev-match
 mkdir -p "$DIR"
 
@@ -48,7 +51,8 @@ GATED=$!
 "$DIR/matchd$EXE" -listen 127.0.0.1:7950 -gate http://127.0.0.1:7900 \
 	-service-token "$DIR/service.token" \
 	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" \
-	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" &
+	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" \
+	${MAP_SEED:+-map-seed "$MAP_SEED"} &
 MATCHD=$!
 trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
 

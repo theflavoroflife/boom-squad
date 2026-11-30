@@ -203,6 +203,35 @@ impl core::fmt::Debug for Terrain {
     }
 }
 
+/// 地图种类：地图种子的最高字节（见 [`Terrain::fill_map`]）。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum MapKind {
+    Classic,
+    Islands,
+}
+
+impl MapKind {
+    pub const fn of(seed: u64) -> MapKind {
+        match seed >> 56 {
+            1 => MapKind::Islands,
+            _ => MapKind::Classic,
+        }
+    }
+
+    /// 这个种类、这个低位种子的完整地图种子。
+    pub const fn seed(self, low: u64) -> u64 {
+        let k = match self {
+            MapKind::Classic => 0,
+            MapKind::Islands => 1,
+        };
+        (k << 56) | (low & 0x00FF_FFFF_FFFF_FFFF)
+    }
+}
+
+/// 岛屿地图的水面（像素 y）。地表在 276..428 之间起伏，所以水面在所有岛的
+/// 地表之下 —— 站在岛上的虫子不会湿脚。
+pub const ISLAND_WATER_Y: i32 = TH as i32 - 40;
+
 impl Terrain {
     #[inline]
     const fn idx(x: i32, y: i32) -> usize {
@@ -393,6 +422,53 @@ impl Terrain {
             dst[row * w..row * w + w].copy_from_slice(&self.cells[src..src + w]);
         }
         n
+    }
+
+    /// 按种子铺一张图，返回水面（0 = 没有水）。**种子的最高字节是地图种类**
+    /// （[`MapKind`]）：
+    ///
+    /// | 最高字节 | 地图 |
+    /// |---|---|
+    /// | `0x00` | [`Terrain::fill_test_map`]：起伏的地表、实心到底，没有水（golden 那张） |
+    /// | `0x01` | [`Terrain::fill_island_map`]：同一条地表被海峡切成几座岛，底下是水 |
+    ///
+    /// 不认识的种类当成 `0x00` —— 一个坏字节换来一张能打的图，不是一次崩溃。
+    pub fn fill_map(&mut self, seed: u64) -> i32 {
+        match MapKind::of(seed) {
+            MapKind::Islands => {
+                self.fill_island_map(seed);
+                ISLAND_WATER_Y
+            }
+            MapKind::Classic => {
+                self.fill_test_map(seed);
+                0
+            }
+        }
+    }
+
+    /// 岛屿地图：先铺经典那条地表，再用一条低频的波把几段整列挖空成海峡。
+    ///
+    /// 海峡是**整列**挖空（从天到底），于是岛的两侧是峭壁、海峡底下什么都没有 ——
+    /// 掉进去就是掉进水里。挖哪几段由种子决定（独立的 `Rng`，`seed ^ K`），
+    /// 和地表的相位不共用随机数。
+    pub fn fill_island_map(&mut self, seed: u64) {
+        self.fill_test_map(seed);
+        let mut rng = Rng::new(seed ^ 0x15_1A_4D_5E_A5_1A_4D_5E);
+        let p1 = rng.next_u32() & (ANGLE_STEPS - 1);
+        let p2 = rng.next_u32() & (ANGLE_STEPS - 1);
+        for x in 0..TW as i32 {
+            // 两个周期的大波决定"大概哪里是海"，五个周期的小波把海峡边缘弄得不规则。
+            let a1 =
+                Angle::from_steps((x as u32 * 2 * ANGLE_STEPS / TW as u32).wrapping_add(p1) as i32);
+            let a2 =
+                Angle::from_steps((x as u32 * 5 * ANGLE_STEPS / TW as u32).wrapping_add(p2) as i32);
+            let g = trig::sin(a1).mul_int(100) + trig::sin(a2).mul_int(30);
+            if g < Fx::from_int(-55) {
+                for y in 0..TH as i32 {
+                    self.cells[Self::idx(x, y)] = 0;
+                }
+            }
+        }
     }
 
     /// 内建测试地图：一条起伏的地表，下面全是实体。

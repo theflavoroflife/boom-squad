@@ -220,7 +220,7 @@ pub unsafe extern "C" fn sim_load_test_map(state: *mut u8, seed: u64) -> i32 {
     if state.is_null() {
         return ERR_NULL;
     }
-    (*(state as *mut State)).terrain.fill_test_map(seed);
+    (*(state as *mut State)).load_map(seed);
     OK
 }
 
