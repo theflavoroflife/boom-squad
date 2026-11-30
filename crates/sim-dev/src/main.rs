@@ -381,7 +381,7 @@ fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
     let mut canvas = Canvas::new();
     // 开局把整张地形铺进背景层。**这是全程唯一一次全图重画**，
     // 之后只有爆炸矩形。`Rect` 是左闭右开，所以整图就是 `[0,TW) × [0,TH)`。
-    canvas.paint_terrain(&h.state.terrain, h.state.water_y, Rect::WHOLE);
+    canvas.paint_terrain(&h.state.terrain, h.state.water_level(), Rect::WHOLE);
 
     // 热座的开局契约就是本机那一份。联机时它来自 `Welcome`。
     let spec = golden::spec();
@@ -436,7 +436,7 @@ fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
         }
         if window.is_key_pressed(Key::R, KeyRepeat::No) {
             h.reset();
-            canvas.paint_terrain(&h.state.terrain, h.state.water_y, Rect::WHOLE);
+            canvas.paint_terrain(&h.state.terrain, h.state.water_level(), Rect::WHOLE);
             title_hash = hash::hash_state(&h.state);
             println!("{}", fmt1(Msg::DevReset.get(lang), &format!("{SEED:#x}")));
         }
@@ -473,7 +473,7 @@ fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
                 );
             }
             // 地表塌了之后虫子自己会掉下来（§4.4），宿主不用管。
-            canvas.paint_terrain(&h.state.terrain, h.state.water_y, dirty);
+            canvas.paint_terrain(&h.state.terrain, h.state.water_level(), dirty);
             if h.state.tick.is_multiple_of(HASH_EVERY) {
                 title_hash = hash::hash_state(&h.state);
             }

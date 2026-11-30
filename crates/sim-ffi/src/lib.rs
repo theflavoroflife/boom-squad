@@ -25,7 +25,7 @@
 use sim::fx::Vec2;
 use sim::trig::Angle;
 use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
-use sim::weapon::{WeaponTable, MAX_WEAPONS};
+use sim::weapon::MAX_WEAPONS;
 use sim::worm::{MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
 use sim::{
     golden, hash, render_view, sim_step, sim_step_speculative, Event, EventSink, InputFrame, Rect,
@@ -243,7 +243,9 @@ pub unsafe extern "C" fn sim_load_default_weapons(state: *mut u8) -> i32 {
     if state.is_null() {
         return ERR_NULL;
     }
-    (*(state as *mut State)).weapons = WeaponTable::m2_default();
+    // 武器表 + 规则表，一步（`State::load_default_content`）。名字留着是因为
+    // 宿主（Go）按名字导入它；它装的早就不只是武器了。
+    (*(state as *mut State)).load_default_content();
     OK
 }
 

@@ -26,10 +26,14 @@ fn island_state() -> Box<State> {
 fn only_the_island_map_has_water() {
     let mut st = bytemuck::zeroed_box::<State>();
     sim::replay::open(&mut st, &golden::spec(), golden::M0_MAP_SEED);
-    assert_eq!(st.water_y, 0, "golden 那张图有了水 —— 那会改 golden 哈希");
+    assert_eq!(
+        st.water_level(),
+        0,
+        "golden 那张图有了水 —— 那会改 golden 哈希"
+    );
 
     let st = island_state();
-    assert_eq!(st.water_y, ISLAND_WATER_Y);
+    assert_eq!(st.water_level(), ISLAND_WATER_Y);
 }
 
 /// 岛屿图真的被切开了：至少有一段整列都是空气的海峡，而且至少两座岛。
@@ -66,7 +70,7 @@ fn every_worm_finds_an_island() {
         "有虫子没上场 —— 它的等分点落在海面上、又没找到岛"
     );
     for w in alive {
-        assert!((w.y as i32) < st.water_y, "一只虫子一开局就在水里");
+        assert!((w.y as i32) < st.water_level(), "一只虫子一开局就在水里");
     }
 }
 

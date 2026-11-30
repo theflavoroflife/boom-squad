@@ -69,7 +69,7 @@ impl Harness {
         let mut h = Harness::new();
         h.st.init(spec);
         fill_floor(&mut h.st.terrain, floor_y);
-        h.st.weapons = WeaponTable::m2_default();
+        h.st.load_default_content();
         h.st.place_worms(spec);
         h
     }
@@ -569,7 +569,7 @@ fn standing(floor_y: i32) -> (Box<Terrain>, Worm) {
     let mut t = bytemuck::zeroed_box::<Terrain>();
     fill_floor(&mut t, floor_y);
     let mut w = Worm::default();
-    assert!(w.place(&t, 100, 100));
+    assert!(w.place(&t, &sim::rules::Rules::m6_default(), 100, 100));
     (t, w)
 }
 
@@ -591,7 +591,7 @@ fn walk_climbs_up_to_max_step_and_no_further() {
         let moved = {
             let mut n = 0;
             for _ in 0..20 {
-                if w.walk(&t, 1) {
+                if w.walk(&t, &sim::rules::Rules::m6_default(), 1) {
                     n += 1;
                 }
             }
@@ -622,10 +622,10 @@ fn walk_follows_the_ground_down_and_steps_off_a_cliff() {
         }
     }
     let mut w = Worm::default();
-    assert!(w.place(&t, 100, 100));
+    assert!(w.place(&t, &sim::rules::Rules::m6_default(), 100, 100));
     let y0 = w.y;
     for _ in 0..15 {
-        w.walk(&t, 1);
+        w.walk(&t, &sim::rules::Rules::m6_default(), 1);
     }
     assert_eq!(w.y, y0 + 3, "应该顺着台阶走下去，而不是悬在空中");
     assert!(w.supported(&t));
@@ -638,9 +638,9 @@ fn walk_follows_the_ground_down_and_steps_off_a_cliff() {
         }
     }
     let mut w = Worm::default();
-    assert!(w.place(&t, 100, 100));
+    assert!(w.place(&t, &sim::rules::Rules::m6_default(), 100, 100));
     for _ in 0..30 {
-        w.walk(&t, 1);
+        w.walk(&t, &sim::rules::Rules::m6_default(), 1);
     }
     assert!(w.x as i32 > 110, "走出悬崖边之后 x 应该继续增加");
     assert!(
@@ -660,7 +660,7 @@ fn facing_updates_even_when_blocked() {
     }
     w.facing = -1;
     for _ in 0..10 {
-        w.walk(&t, 1);
+        w.walk(&t, &sim::rules::Rules::m6_default(), 1);
     }
     assert_eq!(w.facing, 1, "被挡住也要朝向按键方向");
     assert_eq!(w.x, 100);

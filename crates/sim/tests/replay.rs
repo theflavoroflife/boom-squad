@@ -377,12 +377,12 @@ fn the_file_layout_is_the_header_plus_the_frames() {
 
 /// 两个分段下标真的指向它们名字说的那一段。
 ///
-/// 它们是 `const fn segment("weapons")` 算出来的，所以这条用例其实在
+/// 它们是 `const fn segment("content")` 算出来的，所以这条用例其实在
 /// 验那个按名字查的 `const fn` —— 它写错的症状是 `content_hash` 里
 /// 装着地形的哈希，两边都是合法的 u64，每条检查都通过，只有诊断是反的。
 #[test]
 fn the_segment_indices_point_at_what_their_names_say() {
-    assert_eq!(hash::SEGMENT_NAMES[replay::SEG_CONTENT], "weapons");
+    assert_eq!(hash::SEGMENT_NAMES[replay::SEG_CONTENT], "content");
     assert_eq!(hash::SEGMENT_NAMES[replay::SEG_TERRAIN], "terrain");
     assert_ne!(replay::SEG_CONTENT, replay::SEG_TERRAIN);
 }

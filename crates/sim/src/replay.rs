@@ -52,7 +52,6 @@ use crate::input::InputFrame;
 use crate::scratch::Scratch;
 use crate::state::{SimSpec, State};
 use crate::step::sim_step;
-use crate::weapon::WeaponTable;
 
 /// 文件头四个字节。`WRPL` = **W**orms **R**e**PL**ay。
 pub const MAGIC: [u8; 4] = *b"WRPL";
@@ -168,7 +167,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
 }
 
 /// 内容指纹取自哪一段。
-pub const SEG_CONTENT: usize = segment("weapons");
+pub const SEG_CONTENT: usize = segment("content");
 /// 地形指纹取自哪一段。
 pub const SEG_TERRAIN: usize = segment("terrain");
 
@@ -400,7 +399,7 @@ impl ReplayHeader {
 pub fn open(state: &mut State, spec: &SimSpec, map_seed: u64) -> u32 {
     state.init(spec);
     state.load_map(map_seed);
-    state.weapons = WeaponTable::m2_default();
+    state.load_default_content();
     state.place_worms(spec)
 }
 

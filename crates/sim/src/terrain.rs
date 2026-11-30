@@ -228,7 +228,7 @@ impl MapKind {
     }
 }
 
-/// 岛屿地图的水面（像素 y）。地表在 276..428 之间起伏，所以水面在所有岛的
+/// 岛屿地图的水面（像素 y）—— `Rules::m6_default` 的 `water_y` 从这里来。地表在 276..428 之间起伏，所以水面在所有岛的
 /// 地表之下 —— 站在岛上的虫子不会湿脚。
 pub const ISLAND_WATER_Y: i32 = TH as i32 - 40;
 
@@ -424,7 +424,8 @@ impl Terrain {
         n
     }
 
-    /// 按种子铺一张图，返回水面（0 = 没有水）。**种子的最高字节是地图种类**
+    /// 按种子铺一张图，返回这张图有没有水。水面**在哪**是规则表的事
+    /// （`Rules::water_y`），不是地图的事。**种子的最高字节是地图种类**
     /// （[`MapKind`]）：
     ///
     /// | 最高字节 | 地图 |
@@ -433,15 +434,15 @@ impl Terrain {
     /// | `0x01` | [`Terrain::fill_island_map`]：同一条地表被海峡切成几座岛，底下是水 |
     ///
     /// 不认识的种类当成 `0x00` —— 一个坏字节换来一张能打的图，不是一次崩溃。
-    pub fn fill_map(&mut self, seed: u64) -> i32 {
+    pub fn fill_map(&mut self, seed: u64) -> bool {
         match MapKind::of(seed) {
             MapKind::Islands => {
                 self.fill_island_map(seed);
-                ISLAND_WATER_Y
+                true
             }
             MapKind::Classic => {
                 self.fill_test_map(seed);
-                0
+                false
             }
         }
     }

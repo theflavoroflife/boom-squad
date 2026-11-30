@@ -37,6 +37,7 @@ pub mod input;
 pub mod isqrt;
 pub mod replay;
 pub mod rng;
+pub mod rules;
 pub mod scratch;
 pub mod state;
 pub mod step;

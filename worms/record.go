@@ -39,7 +39,7 @@ const (
 // 下标会让 `content_hash` 开始装着地形的哈希 —— 两边都是合法的 u64，
 // 每条检查都通过，只有诊断是反的。
 const (
-	SegContent = "weapons"
+	SegContent = "content"
 	SegTerrain = "terrain"
 )
 

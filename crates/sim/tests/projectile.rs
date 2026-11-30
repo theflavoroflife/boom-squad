@@ -76,7 +76,7 @@ impl Arena {
             log: Vec::new(),
         };
         a.st.init(&spec());
-        a.st.weapons = WeaponTable::m2_default();
+        a.st.load_default_content();
         a
     }
 
@@ -579,7 +579,7 @@ fn a_direct_hit_terminates_at_the_worm_not_the_terrain() {
     // 手摆一只，不走 `place_worms`：这个文件的 spec 里一只虫子都没有，
     // 而这一条需要**恰好一只**，位置还得是算得出来的。
     let mut w = Worm::default();
-    assert!(w.place(&a.st.terrain, 600, 100));
+    assert!(w.place(&a.st.terrain, &sim::rules::Rules::m6_default(), 600, 100));
     a.st.worms[0] = w;
 
     let (x0, _, y0, y1) = sim::worm::body_box(600, a.st.worms[0].y as i32);

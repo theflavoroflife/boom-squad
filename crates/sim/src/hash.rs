@@ -43,7 +43,7 @@ pub const SEGMENTS: usize = 7;
 pub const SEGMENT_NAMES: [&str; SEGMENTS] = [
     "rng+tick+params",
     "turn",
-    "weapons",
+    "content",
     "worms",
     "projectiles",
     "water+reserved",
@@ -53,7 +53,10 @@ pub const SEGMENT_NAMES: [&str; SEGMENTS] = [
 // rng(8) + tick(4) + proj_count(4) + gravity(4) + wind(4) + wind_max(4) + turn_ticks(4)
 const HEAD_END: usize = 32;
 const TURN_END: usize = HEAD_END + core::mem::size_of::<Turn>();
-const WEAPONS_END: usize = TURN_END + core::mem::size_of::<WeaponTable>();
+// `content` = 武器表 + 规则表：两张都是内容，一起构成这一局的内容指纹（录像头的
+// `content_hash`）。
+const WEAPONS_END: usize =
+    TURN_END + core::mem::size_of::<WeaponTable>() + core::mem::size_of::<crate::rules::Rules>();
 const WORMS_END: usize = WEAPONS_END + core::mem::size_of::<Worm>() * MAX_WORMS;
 const PROJ_END: usize =
     WORMS_END + core::mem::size_of::<crate::state::Projectile>() * MAX_PROJECTILES;

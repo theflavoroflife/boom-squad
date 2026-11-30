@@ -11,6 +11,7 @@
 
 use crate::fx::{Fx, Vec2};
 use crate::rng::Rng;
+use crate::rules::Rules;
 use crate::terrain::Terrain;
 use crate::turn::{Turn, TurnPhase, SETTLE_TICKS};
 use crate::weapon::WeaponTable;
@@ -52,7 +53,7 @@ pub const MAX_SUBSTEPS: u32 = 64;
 ///
 /// 和 `Worm::status`、`Turn::_reserved` 一样，它从第一天就**在哈希里**，
 /// 于是真正用上它的那天，12 格矩阵和分段哈希一行都不用改。
-pub const RESERVED_BYTES: usize = 248;
+pub const RESERVED_BYTES: usize = 184;
 
 /// 摆虫子时在目标列两侧最多找多远（像素）。
 ///
@@ -112,11 +113,15 @@ pub struct State {
     /// 武器内容表。**在 `State` 里因此在哈希里** —— 理由见 `weapon.rs` 头注释
     /// （§11 的"静默分叉"因此变成第 0 tick 的响亮失败）。
     pub weapons: WeaponTable,
+    /// 规则内容块（`crate::rules`）：全局手感参数。和武器表一起由
+    /// [`State::load_default_content`] 写，在哈希里（`content` 那一段）。
+    pub rules: Rules,
     /// 虫子。槽位是交错排的：队伍 = `slot % MAX_TEAMS`（`worm::team_of`）。
     pub worms: [Worm; MAX_WORMS],
     pub projectiles: [Projectile; MAX_PROJECTILES],
-    /// 水面（像素 y）。0 = 这张图没有水。由 [`State::load_map`] 按地图种子写，
-    /// 一局之内不变。
+    /// 这张图有没有水（0 / 1）。由 [`State::load_map`] 按地图种子写，一局之内不变。
+    /// 水面在哪是规则表的事（`Rules::water_y`），见 [`State::water_level`] ——
+    /// 于是"先装地图还是先装内容"不影响结果（宿主的顺序是先图后内容）。
     ///
     /// 脚底到了这一行的虫子淹死（`DEATH_WATER`），飞到这一行的抛射物沉掉
     /// （`OutOfBounds`，`param = 1`）。经典那张图没有水 —— 它的地面一直实心到
@@ -124,7 +129,7 @@ pub struct State {
     ///
     /// 它是从 [`RESERVED_BYTES`] 里拿的 4 个字节，紧挨在 `reserved` 前面：
     /// 没有水的图在这里是 0，于是那一段字节和以前一模一样，golden 哈希不动。
-    pub water_y: i32,
+    pub water: i32,
     /// 见 [`RESERVED_BYTES`]。恒为 0。
     pub reserved: [u8; RESERVED_BYTES],
     /// 地形密度场 —— 唯一真相（§4.1）。512 KB，占 `State` 的 98.7%。
@@ -146,6 +151,7 @@ const _: () = assert!(
             + 4 * 6
             + core::mem::size_of::<Turn>()
             + core::mem::size_of::<WeaponTable>()
+            + core::mem::size_of::<Rules>()
             + core::mem::size_of::<Worm>() * MAX_WORMS
             + core::mem::size_of::<Projectile>() * MAX_PROJECTILES
             + 4
@@ -199,7 +205,8 @@ impl State {
         for p in self.projectiles.iter_mut() {
             *p = Projectile::default();
         }
-        self.water_y = 0;
+        self.water = 0;
+        self.rules = Rules::zeroed();
         self.reserved = [0; RESERVED_BYTES];
         // 清成空气，不是铺一张地图：地形生成在确定性边界之外（§4.8），
         // `sim_init` 不生成地形。场景或宿主负责铺图。
@@ -227,7 +234,23 @@ impl State {
     /// （[`crate::terrain::MapKind`]），于是 `map_seed` 仍然完整地决定一张图，
     /// 开局契约和录像头一个字节都不用改。
     pub fn load_map(&mut self, seed: u64) {
-        self.water_y = self.terrain.fill_map(seed);
+        self.water = self.terrain.fill_map(seed) as i32;
+    }
+
+    /// 装默认内容：武器表 + 规则表。宿主的 `sim_load_default_weapons` 走的就是它
+    /// —— "装内容"是一步，不是两步，于是不存在"装了武器忘了装规则"的那种开局。
+    pub fn load_default_content(&mut self) {
+        self.weapons = WeaponTable::m2_default();
+        self.rules = Rules::m6_default();
+    }
+
+    /// 水面（像素 y），0 = 没有水。
+    pub fn water_level(&self) -> i32 {
+        if self.water != 0 {
+            self.rules.water_y
+        } else {
+            0
+        }
     }
 
     pub fn place_worms(&mut self, spec: &SimSpec) -> u32 {
@@ -257,8 +280,8 @@ impl State {
             // 两只虫子重叠会让"打中谁"变成一个和槽位顺序耦合的谜。
             let mut dx = 0;
             while dx <= PLACE_SEARCH_PX && self.worms[slot].alive == 0 {
-                if !self.worms[slot].place(&self.terrain, x0 - dx, hp) {
-                    self.worms[slot].place(&self.terrain, x0 + dx, hp);
+                if !self.worms[slot].place(&self.terrain, &self.rules, x0 - dx, hp) {
+                    self.worms[slot].place(&self.terrain, &self.rules, x0 + dx, hp);
                 }
                 dx += 1;
             }

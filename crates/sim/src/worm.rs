@@ -35,6 +35,7 @@
 //! —— 于是"走一步"这条规则可以被单独测，不需要造一个 `State`。
 
 use crate::fx::{Fx, Vec2};
+use crate::rules::Rules;
 use crate::state::{WORLD_H, WORLD_W};
 use crate::terrain::Terrain;
 use bytemuck::{Pod, Zeroable};
@@ -312,7 +313,7 @@ impl Worm {
     ///
     /// **放置属于场景，不属于 `State::init`** —— 它要读地形，而 `init`
     /// 之后地形是全空气（§4.8：地形生成在确定性边界之外）。
-    pub fn place(&mut self, t: &Terrain, x: i32, hp: u16) -> bool {
+    pub fn place(&mut self, t: &Terrain, r: &Rules, x: i32, hp: u16) -> bool {
         let surface = match t.surface_y(x) {
             Some(y) => y,
             // 整列空气：这一列放不了虫子。调用方负责换一列，
@@ -322,7 +323,7 @@ impl Worm {
 
         let mut lift = 0;
         let y = loop {
-            if lift > MAX_STEP {
+            if lift > r.max_step {
                 return false;
             }
             let y = surface - 1 - lift;
@@ -352,7 +353,7 @@ impl Worm {
     ///
     /// `dir` 只看符号。朝向**总是**跟着更新，哪怕被挡住 ——
     /// 顶着墙按方向键时虫子该转身，这是经典行为。
-    pub fn walk(&mut self, t: &Terrain, dir: i32) -> bool {
+    pub fn walk(&mut self, t: &Terrain, r: &Rules, dir: i32) -> bool {
         if dir == 0 {
             return false;
         }
@@ -365,7 +366,7 @@ impl Worm {
         if fits_at(t, nx, y) {
             // 目标位置是空的 → 向下探 ≤ MAX_FALL 找地面。
             let mut d = 0;
-            while d <= MAX_FALL {
+            while d <= r.max_fall {
                 let ny = y + d;
                 if fits_at(t, nx, ny) && supported_at(t, nx, ny) {
                     self.x = nx as i16;
@@ -381,7 +382,7 @@ impl Worm {
         } else {
             // 目标位置被占 → 向上探 ≤ MAX_STEP 找空位。
             let mut d = 1;
-            while d <= MAX_STEP {
+            while d <= r.max_step {
                 let ny = y - d;
                 if fits_at(t, nx, ny) {
                     self.x = nx as i16;
@@ -407,9 +408,9 @@ impl Worm {
     /// 和抛射物的子步进是同一条理由（§4.3）。
     ///
     /// 返回落到世界外面去了没有。
-    pub fn fall(&mut self, t: &Terrain) -> bool {
+    pub fn fall(&mut self, t: &Terrain, r: &Rules) -> bool {
         let mut n = 0;
-        while n < FALL_SPEED {
+        while n < r.fall_speed {
             if supported_at(t, self.x as i32, self.y as i32) {
                 return false;
             }
@@ -428,11 +429,11 @@ impl Worm {
     /// 方向：背离爆心，再加一个向上的分量（速度的一半）—— 贴地爆炸
     /// 的方向几乎是水平的，没有这一抬虫子只会被推着贴地滑。
     /// 正下方爆炸（`d == 0`）直接向上。
-    pub fn knock(&mut self, dx: i32, dy: i32, d: u32, dmg: u16) {
+    pub fn knock(&mut self, r: &Rules, dx: i32, dy: i32, d: u32, dmg: u16) {
         if dmg == 0 {
             return;
         }
-        let mag = KNOCK_PER_HP.mul_int(dmg as i32).min(KNOCK_MAX);
+        let mag = r.knock_per_hp.mul_int(dmg as i32).min(r.knock_max);
         let d = d as i32;
         let (vx, vy) = if d == 0 {
             (Fx::ZERO, -mag)
@@ -485,12 +486,13 @@ impl Worm {
 
     /// 这次下落该掉多少血。
     #[inline]
-    pub fn fall_damage(&self) -> u16 {
+    pub fn fall_damage(&self, r: &Rules) -> u16 {
         let drop = self.y as i32 - self.fall_from as i32;
-        if drop <= FALL_SAFE {
+        if drop <= r.fall_safe {
             0
         } else {
-            ((drop - FALL_SAFE) / FALL_DAMAGE_DIV) as u16
+            // `max(1)`：一张没装的规则表（全零）不该让 sim 除零 panic。
+            ((drop - r.fall_safe) / r.fall_damage_div.max(1)) as u16
         }
     }
 }

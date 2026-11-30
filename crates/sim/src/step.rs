@@ -201,7 +201,7 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
             s.worms[i].fall_from = s.worms[i].y;
         }
 
-        if s.worms[i].fall(&s.terrain) {
+        if s.worms[i].fall(&s.terrain, &s.rules) {
             // 掉出世界底边 = 死，和抛射物的 `OutOfBounds` 同一条边界。
             // 扣满血而不是直接置 `alive = 0`：死亡只有一条路径
             // （`damage_worm`），于是 `WormDamaged` → `WormDied` 的
@@ -218,9 +218,10 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
 
     // 水：脚底到了水面就淹死。放在全部移动之后、一处判 —— 飞、掉、走三条
     // 路都可能把虫子送进水里，各判一次就是三份实现。
-    if s.water_y > 0 {
+    let water = s.water_level();
+    if water > 0 {
         for i in 0..MAX_WORMS {
-            if s.worms[i].alive != 0 && s.worms[i].y as i32 >= s.water_y {
+            if s.worms[i].alive != 0 && s.worms[i].y as i32 >= water {
                 let hp = s.worms[i].hp;
                 damage_worm(s, i, hp, DEATH_WATER, out);
             }
@@ -240,14 +241,14 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
         && s.worms[slot].flying == 0
     {
         let dir = s.turn.walk as i32;
-        s.worms[slot].walk(&s.terrain, dir);
+        s.worms[slot].walk(&s.terrain, &s.rules, dir);
     }
 }
 
 /// 落地。只在"上一 tick 在掉、这一 tick 站住了"的那一刻调一次。
 fn land(s: &mut State, i: usize, out: &mut EventSink) {
     s.worms[i].falling = 0;
-    let dmg = s.worms[i].fall_damage();
+    let dmg = s.worms[i].fall_damage(&s.rules);
     if dmg > 0 {
         damage_worm(s, i, dmg, DEATH_FALL, out);
     }
@@ -361,7 +362,8 @@ fn explode(
         // 击退：活下来的才飞。伤害先结算、再飞 —— 死于这次爆炸的虫子
         // 不会在死后还被推一把（死虫的位置是墓碑的位置）。
         if s.worms[i].alive != 0 {
-            s.worms[i].knock(wx - cx, wy - cy, d, dmg);
+            let rules = s.rules;
+            s.worms[i].knock(&rules, wx - cx, wy - cy, d, dmg);
         }
     }
 
@@ -380,7 +382,7 @@ fn explode(
 }
 
 /// 一次弹跳之后剩下多少速度。占位手感值，没调过。
-const BOUNCE_KEEP: Fx = Fx::ratio(1, 2);
+pub const BOUNCE_KEEP: Fx = Fx::ratio(1, 2);
 
 /// 集束炸弹撒出的子弹的初速度：一个朝上的扇形，左右对称。**常量，不抽随机**
 /// —— 随机要动 `State.rng`，而一个"撒得有多散"的手感值不值得多一次 rng 消耗
@@ -479,7 +481,7 @@ fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
                     let dot = v.x * n.x + v.y * n.y;
                     let refl =
                         Vec2::new(v.x - (dot * n.x).mul_int(2), v.y - (dot * n.y).mul_int(2));
-                    s.projectiles[i].vel = refl.scale(BOUNCE_KEEP);
+                    s.projectiles[i].vel = refl.scale(s.rules.bounce_keep);
                     break;
                 }
                 terminate(s, i, EventKind::Impact, next, 0, out, undo);
@@ -490,7 +492,8 @@ fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
             // 水：沉掉，不炸（`OutOfBounds`，`param = 1` 表示"落水"，0 是出界）。
             // 在地形之后判：水面以下还是实心的格子（经典图没有水，岛屿图的岛脚）
             // 照样是一次撞地。
-            if s.water_y > 0 && py >= s.water_y {
+            let water = s.water_level();
+            if water > 0 && py >= water {
                 terminate(s, i, EventKind::OutOfBounds, next, 1, out, undo);
                 hit = true;
                 break;
