@@ -94,5 +94,9 @@ func (e *Econ) Settle(ctx context.Context, o Outcome) (settled bool, err error) 
 			return false, err
 		}
 	}
+	// 等级分和战绩：同一个事务（§17.9 第 5 步）。
+	if err := rate(ctx, tx, o.BattleID, ids, o.WinnerSeat); err != nil {
+		return false, err
+	}
 	return true, tx.Commit(ctx)
 }

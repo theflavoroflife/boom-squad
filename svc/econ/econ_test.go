@@ -217,3 +217,58 @@ func TestBuyCosmetic(t *testing.T) {
 		t.Fatalf("reconcile: %v %+v", err, bad)
 	}
 }
+
+// 不要 PG：Elo 的几条性质。
+func TestElo(t *testing.T) {
+	got := Elo([]int{1000, 1000}, 0)
+	if got[0] != 1016 || got[1] != 984 {
+		t.Errorf("even 1v1, seat 0 wins: %v, want [1016 984]", got)
+	}
+	if d := Elo([]int{1000, 1000}, -1); d[0] != 1000 || d[1] != 1000 {
+		t.Errorf("even draw moved ratings: %v", d)
+	}
+	// 爆冷：低分赢高分，挪得比平分对局多。
+	up := Elo([]int{800, 1200}, 0)
+	if up[0]-800 <= 16 {
+		t.Errorf("an upset win moved only %d points", up[0]-800)
+	}
+	// 两人局总分守恒。
+	for _, c := range [][]int{{1000, 1000}, {1234, 987}, {1500, 900}} {
+		for w := -1; w < 2; w++ {
+			r := Elo(c, w)
+			if r[0]+r[1] != c[0]+c[1] {
+				t.Errorf("Elo(%v, %d) = %v: the total moved", c, w, r)
+			}
+		}
+	}
+}
+
+// TestSettleRates：真人对真人的局动 MMR、记战绩；有 bot 的局只记战绩不动 MMR。
+func TestSettleRates(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b := newPlayer(0), newPlayer(0)
+	pvp := fmt.Sprintf("%s-pvp-%d", t.Name(), a)
+	if err := e.StartBattle(ctx, pvp, []uint64{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Settle(ctx, Outcome{BattleID: pvp, WinnerSeat: 0}); err != nil {
+		t.Fatal(err)
+	}
+	pa, _ := e.Profile(ctx, a)
+	pb, _ := e.Profile(ctx, b)
+	if pa.MMR != 1016 || pb.MMR != 984 || pa.Wins != 1 || pb.Games != 1 {
+		t.Fatalf("after a rated win: a=%+v b=%+v", pa, pb)
+	}
+	bot := fmt.Sprintf("%s-bot-%d", t.Name(), a)
+	if err := e.StartBattle(ctx, bot, []uint64{a, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Settle(ctx, Outcome{BattleID: bot, WinnerSeat: 0}); err != nil {
+		t.Fatal(err)
+	}
+	pa2, _ := e.Profile(ctx, a)
+	if pa2.MMR != pa.MMR || pa2.Games != 2 || pa2.Wins != 2 {
+		t.Fatalf("a win against a bot moved MMR or skipped the stats: %+v → %+v", pa, pa2)
+	}
+}

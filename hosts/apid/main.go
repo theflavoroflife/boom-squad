@@ -109,9 +109,24 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/purchase", s.purchase)
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
 	mux.HandleFunc("/v1/cosmetics", s.cosmetics)
+	mux.HandleFunc("/v1/profile", s.profile)
 	mux.HandleFunc("/v1/cosmetic/buy", s.buyCosmetic)
 	mux.HandleFunc("/v1/battle/start", s.battleStart)
 	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
+}
+
+// profile 是 `GET /v1/profile`：等级分和战绩。
+func (s *server) profile(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	pr, err := s.econ.Profile(r.Context(), p)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	fmt.Fprintf(w, "mmr %d\ngames %d\nwins %d\n", pr.MMR, pr.Games, pr.Wins)
 }
 
 // cosmetics 是 `GET /v1/cosmetics`：拥有的装饰物 id，一行一个。

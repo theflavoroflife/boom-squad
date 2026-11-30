@@ -676,12 +676,17 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 `UPDATE battle_record SET status = 'settled' WHERE status = 'running'` —— 只会成功一次，
 所以重试安全；发金币（赢 30、输 / 平 10、bot 不拿）和写流水在同一个事务里。
 §17.9 的房间 → 结算是一条 Redis Stream，这里是 roomd 直接 POST —— 替身。
-MMR 和逐人战绩还没做。
+**等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
+`player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
+**只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
+照样记（`rated = false`）。`GET /v1/profile` 返回 `mmr` / `games` / `wins`。读分用
+`FOR UPDATE`：同一个人的两局同时结算时，后一局读到的是前一局之后的分。
 
 ### 待验证（"先快速开发、验证靠后"欠下的）
 
 - [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
       2026-11-30 在 GitHub Actions 上第一次跑，绿（run 46422454543）
+- [ ] 等级分：`TestSettleRates` 只在 CI 跑（`TestElo` 本机能跑）
 - [ ] 对局结算：`TestSettleOnce` 还没在 CI 跑过；matchd → apid → roomd → apid 这条
       端到端的链路没有任何测试（本机没有 PG，跑不起 apid）
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
