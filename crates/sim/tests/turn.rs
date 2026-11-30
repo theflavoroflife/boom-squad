@@ -239,6 +239,8 @@ fn golden_timeline_is_what_the_comment_claims() {
             // 回合 2：近距离平射 → 自伤 26（核心外、外半径内）
             (184, Impact, 0, 24),
             (184, WormDamaged, 1, 26),
+            // 击退：那 26 点把它炸飞了，30 tick 后落地，落差过了 FALL_SAFE → 3 点
+            (214, WormDamaged, 1, 3),
             (244, TurnEnded, 1, 2),
             (244, TurnBegan, 4, 3),
             // 回合 3：手雷引信到点 → 空爆
@@ -329,8 +331,14 @@ fn golden_covers_every_turn_exit_and_every_projectile_fate() {
     );
 
     // 自伤：有虫子掉血，而且掉的是衰减后的血（不是核心全额）。
+    // 第二次掉血是击退的落地伤害（同一只虫子，飞起来又摔下来）—— 落地
+    // 伤害那条路径于是也被这个场景覆盖了。
     let dmg = h.of(EventKind::WormDamaged);
-    assert_eq!(dmg.len(), 1);
+    assert_eq!(dmg.len(), 2);
+    assert_eq!(
+        dmg[0].1.slot, dmg[1].1.slot,
+        "两次掉血是同一只虫子：先被炸、再摔"
+    );
     let rocket = WeaponTable::m2_default().get(0);
     assert!(
         dmg[0].1.param > 0 && dmg[0].1.param < rocket.damage as i32,

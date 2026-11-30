@@ -39,6 +39,13 @@ pub const MAX_WEAPONS: usize = 16;
 /// 而这块内存会被宿主填、被网络传。
 pub const W_WIND: u8 = 1 << 0;
 
+/// `flags` 的位：这把武器撞到地形会弹开，而不是爆炸（手雷）。
+///
+/// 只在**引信还在走**的时候弹：没有引信的武器带着这一位会永远弹下去，
+/// 而一个永远不终结的抛射物永远占着一个槽位、回合永远等不到结束。
+/// 撞到虫子仍然是一次 `Impact` —— 弹开的只有地形。
+pub const W_BOUNCE: u8 = 1 << 1;
+
 /// 一把武器的全部模拟参数。16 字节。
 ///
 /// **这里只有影响模拟的字段。** 名字、图标、音效、弹道拖尾全部不在
@@ -106,6 +113,12 @@ impl Weapon {
     #[inline]
     pub const fn wind_affected(&self) -> bool {
         self.flags & W_WIND != 0
+    }
+
+    /// 撞地形会弹（见 [`W_BOUNCE`]）。
+    #[inline]
+    pub const fn bounces(&self) -> bool {
+        self.flags & W_BOUNCE != 0
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -229,7 +242,9 @@ impl WeaponTable {
             fuse: 60,
             carve: 255,
             effects: 0,
-            flags: 0,
+            // 手雷会弹（M6 第一刀）。M2 的手雷靠引信空爆就够验回合状态机了，
+            // 那时刻意没做。
+            flags: W_BOUNCE,
             _pad: 0,
         };
         // 2 —— 迫击炮。更远、坑更小、伤害更低：挖通道和远程骚扰用。

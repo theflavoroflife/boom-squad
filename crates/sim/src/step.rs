@@ -37,7 +37,7 @@ use crate::trig::{self, Angle};
 use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
-use crate::worm::{DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
+use crate::worm::{Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, MAX_WORMS};
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
 /// 所有速度的单位都是 px/tick，重力是 px/tick²。
@@ -169,6 +169,26 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
             continue;
         }
 
+        // 被炸飞的虫子先飞。飞行结束（撞上东西）的那一 tick 就交给下落
+        // 规则：脚下有地就落地（伤害按飞行最高点算），没有就从这里开始掉。
+        if s.worms[i].flying != 0 {
+            match s.worms[i].fly(&s.terrain, s.gravity) {
+                Flight::Flying => continue,
+                Flight::OutOfWorld => {
+                    let hp = s.worms[i].hp;
+                    damage_worm(s, i, hp, DEATH_VOID, out);
+                    continue;
+                }
+                Flight::Stopped => {
+                    s.worms[i].falling = 1;
+                    if s.worms[i].supported(&s.terrain) {
+                        land(s, i, out);
+                    }
+                    continue;
+                }
+            }
+        }
+
         if s.worms[i].supported(&s.terrain) {
             if s.worms[i].falling != 0 {
                 land(s, i, out);
@@ -206,6 +226,7 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
         && slot < MAX_WORMS
         && s.worms[slot].alive != 0
         && s.worms[slot].falling == 0
+        && s.worms[slot].flying == 0
     {
         let dir = s.turn.walk as i32;
         s.worms[slot].walk(&s.terrain, dir);
@@ -326,8 +347,16 @@ fn explode(
         let d = dist_px(wx - cx, wy - cy);
         let dmg = w.damage_at(d);
         damage_worm(s, i, dmg, DEATH_BLAST, out);
+        // 击退：活下来的才飞。伤害先结算、再飞 —— 死于这次爆炸的虫子
+        // 不会在死后还被推一把（死虫的位置是墓碑的位置）。
+        if s.worms[i].alive != 0 {
+            s.worms[i].knock(wx - cx, wy - cy, d, dmg);
+        }
     }
 }
+
+/// 一次弹跳之后剩下多少速度。占位手感值，没调过。
+const BOUNCE_KEEP: Fx = Fx::ratio(1, 2);
 
 fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
     let gravity = s.gravity;
@@ -404,6 +433,20 @@ fn step_projectiles(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
 
             // py < 0 不算出界：炮弹可以飞到画面上方再掉回来（经典行为）。
             if py >= 0 && s.terrain.is_solid(px, py) {
+                let proj = s.projectiles[i];
+                if s.weapons.get(proj.kind).bounces() && proj.fuse > 0 {
+                    // 弹开：速度沿表面法线反射，再衰减。位置**不动**（停在最后
+                    // 一个空的像素上），这一 tick 剩下的子步不走了 —— 新速度
+                    // 从下一 tick 开始生效，于是一次弹跳在一 tick 里只算一次，
+                    // 不会在同一个坑里来回撞。
+                    let n = s.terrain.normal_at(px, py);
+                    let v = proj.vel;
+                    let dot = v.x * n.x + v.y * n.y;
+                    let refl =
+                        Vec2::new(v.x - (dot * n.x).mul_int(2), v.y - (dot * n.y).mul_int(2));
+                    s.projectiles[i].vel = refl.scale(BOUNCE_KEEP);
+                    break;
+                }
                 terminate(s, i, EventKind::Impact, next, 0, out, undo);
                 hit = true;
                 break;

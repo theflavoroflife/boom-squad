@@ -688,3 +688,51 @@ fn slot_allocation_order_is_part_of_the_contract() {
         "槽位编号最大到了 {max}，空位没有被复用"
     );
 }
+
+/// 手雷会弹（`W_BOUNCE`）：引信还在走的时候撞地不爆，弹起来，直到引信到点
+/// 才空爆。golden 场景里那一颗手雷是高抛空爆、根本没碰地 —— 这条路径只有
+/// 这里在跑。
+#[test]
+fn a_grenade_bounces_until_its_fuse_runs_out() {
+    let mut a = Arena::floored();
+    // 槽 1 是手雷。离地板 20 像素、直直往下砸，引信 60 tick。
+    a.shoot(512, FLOOR_Y - 20, Fx::ZERO, Fx::from_int(4), 1, 60);
+    let mut went_up = false;
+    for _ in 0..59 {
+        a.step();
+        if a.st.projectiles[0].alive != 0 && a.st.projectiles[0].vel.y < Fx::ZERO {
+            went_up = true;
+        }
+    }
+    assert!(
+        a.ends().is_empty(),
+        "引信到点之前它不该终结 —— 撞地应该是一次弹跳"
+    );
+    assert!(
+        went_up,
+        "撞地之后速度该朝上（被法线反射），否则它只是贴在地上"
+    );
+    a.run_until_quiet(10);
+    let ends = a.ends();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(EventKind::from_u8(ends[0].1.kind), Some(EventKind::Impact));
+    // tick 从 0 数起，引信每 tick 减一 —— 和 `a_fuse_ends_a_flight_that_hits_nothing` 同一个约定。
+    assert_eq!(ends[0].0, 59, "它该在引信到点的那一 tick（第 59 tick）空爆");
+}
+
+/// 同一把会弹的武器，引信是 0 的时候撞地就爆 —— 没有引信的弹跳会永远
+/// 弹下去，而那个抛射物永远占着槽位、回合永远等不到结束。
+#[test]
+fn a_bouncing_weapon_without_a_fuse_explodes_on_contact() {
+    let mut a = Arena::floored();
+    a.shoot(512, FLOOR_Y - 20, Fx::ZERO, Fx::from_int(4), 1, 0);
+    a.run_until_quiet(100);
+    let ends = a.ends();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(EventKind::from_u8(ends[0].1.kind), Some(EventKind::Impact));
+    assert!(
+        ends[0].0 < 10,
+        "没有引信：第一次碰地就该爆，它在第 {} tick 才爆",
+        ends[0].0
+    );
+}

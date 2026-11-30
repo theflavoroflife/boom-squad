@@ -90,7 +90,7 @@ const _: () = assert!(TILE_COUNT == 128);
 /// 它自己跟着走。
 pub const HEAD_BYTES: usize = core::mem::size_of::<State>() - core::mem::size_of::<Terrain>();
 
-const _: () = assert!(HEAD_BYTES == 6_960);
+const _: () = assert!(HEAD_BYTES == 7_216);
 
 /// 投机期间的撤销日志。**宿主分配，sim 不持有**（见模块头注释）。
 ///
@@ -122,7 +122,7 @@ pub struct UndoLog {
 
 const _: () = assert!(core::mem::size_of::<UndoLog>() == TILE_WORDS * 8 + 8 + HEAD_BYTES + TW * TH);
 /// 531,272 字节 —— 比 `State` 多 24（位图 + 两个计数器）。
-const _: () = assert!(core::mem::size_of::<UndoLog>() == 531_272);
+const _: () = assert!(core::mem::size_of::<UndoLog>() == 531_528);
 
 impl core::fmt::Debug for UndoLog {
     /// 手写而不是 derive：derive 会打印 531 KB。

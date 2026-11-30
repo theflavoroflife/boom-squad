@@ -19,7 +19,14 @@
 //! 合法，而第一个往 `pos.x` 上加 `Fx` 的人不会收到任何警告。类型是这条
 //! 设计约束唯一的执法者（§0 总纲 ①：不靠纪律）。
 //!
-//! 副作用是 [`Worm`] 只有 16 字节，16 只虫子一共 256 字节。
+//! ## 例外：被炸飞
+//!
+//! 被爆炸击飞是唯一一种**物理**运动（击退，M6 第一刀）。它是一个显式的
+//! 状态（[`Worm::flying`]），带自己的定点位置和速度 —— 不是让下落悄悄变成
+//! 物理。飞行碰到任何东西就结束，交回给上面那三条规则和下落规则。
+//!
+//! 副作用是 [`Worm`] 有 32 字节（其中 16 字节只在飞行时有意义），
+//! 16 只虫子一共 512 字节。
 //!
 //! ## 这里没有事件，也没有 `State`
 //!
@@ -108,6 +115,21 @@ pub const MUZZLE_DIST: i32 = 10;
 /// 超出 [`FALL_SAFE`] 的每几像素掉 1 点血。
 pub const FALL_DAMAGE_DIV: i32 = 2;
 
+/// 击退：每掉 1 点血换来多少初速度（像素/tick）。
+///
+/// 和伤害成正比，所以"炸得多疼"和"飞得多远"是同一件事 —— 不用给每把
+/// 武器再加一个击退参数（那会改武器表的布局）。这是一个**占位手感值**，
+/// 不是调过的数。
+pub const KNOCK_PER_HP: Fx = Fx::ratio(1, 10);
+
+/// 击退初速度的上限（像素/tick）。
+pub const KNOCK_MAX: Fx = Fx::from_int(8);
+
+/// 飞行一 tick 最多走几个子步。和抛射物的子步闸同一个理由：一个算错的
+/// 速度不该让一 tick 跑成无限循环。速度被 [`KNOCK_MAX`] 和重力限住，
+/// 正常飞行一 tick 远小于这个数。
+pub const MAX_FLY_SUBSTEPS: i32 = 32;
+
 /// 死亡原因，进 `WormDied` 事件的 `param`。
 ///
 /// **数值永不复用、永不重排** —— 录像里存着它们（和 `EventKind` 同一条规矩）。
@@ -115,7 +137,7 @@ pub const DEATH_BLAST: i32 = 1;
 pub const DEATH_FALL: i32 = 2;
 pub const DEATH_VOID: i32 = 3;
 
-/// 一只虫子。16 字节。
+/// 一只虫子。32 字节。
 #[repr(C)]
 #[derive(Copy, Clone, Default, Debug, Pod, Zeroable)]
 pub struct Worm {
@@ -149,10 +171,32 @@ pub struct Worm {
     pub falling: u8,
     /// 朝向：`+1` 右、`-1` 左。走路时跟着更新，表现层画镜像用。
     pub facing: i8,
-    pub _pad: u8,
+    /// 正在被炸飞（击退）。飞行时 `falling == 0`，两者互斥。
+    ///
+    /// 原来这个字节是 `_pad`。它在 `State` 里、在哈希里，所以把它用掉
+    /// 不改变任何别的字段的偏移。
+    pub flying: u8,
+    /// 飞行中的**脚底**位置（定点）。`flying == 0` 时无意义。
+    ///
+    /// `x` / `y` 在飞行时也每个子步更新（取 floor），于是渲染、命中、
+    /// 视图都不需要知道虫子在飞 —— 它们照旧读整数像素。
+    pub fly_pos: Vec2,
+    /// 飞行速度（像素/tick，定点）。`flying == 0` 时无意义。
+    pub fly_vel: Vec2,
 }
 
-const _: () = assert!(core::mem::size_of::<Worm>() == 16);
+const _: () = assert!(core::mem::size_of::<Worm>() == 32);
+
+/// 一 tick 的飞行之后发生了什么。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Flight {
+    /// 还在飞。
+    Flying,
+    /// 撞上了东西，飞行结束 —— 从这一刻起归下落规则管。
+    Stopped,
+    /// 飞出了世界底边。
+    OutOfWorld,
+}
 
 /// 身体盒子：`(x0, x1, y0, y1)`，**四条边都闭**。
 ///
@@ -295,7 +339,9 @@ impl Worm {
             alive: 1,
             falling: 0,
             facing: 1,
-            _pad: 0,
+            flying: 0,
+            fly_pos: Vec2::new(Fx::ZERO, Fx::ZERO),
+            fly_vel: Vec2::new(Fx::ZERO, Fx::ZERO),
         };
         true
     }
@@ -372,6 +418,67 @@ impl Worm {
             n += 1;
         }
         false
+    }
+
+    /// 被一次爆炸击飞。`(dx, dy)` 是爆心到身体中心的像素位移，`d` 是它的
+    /// 长度（`dist_px`），`dmg` 是这次实际掉的血。
+    ///
+    /// 方向：背离爆心，再加一个向上的分量（速度的一半）—— 贴地爆炸
+    /// 的方向几乎是水平的，没有这一抬虫子只会被推着贴地滑。
+    /// 正下方爆炸（`d == 0`）直接向上。
+    pub fn knock(&mut self, dx: i32, dy: i32, d: u32, dmg: u16) {
+        if dmg == 0 {
+            return;
+        }
+        let mag = KNOCK_PER_HP.mul_int(dmg as i32).min(KNOCK_MAX);
+        let d = d as i32;
+        let (vx, vy) = if d == 0 {
+            (Fx::ZERO, -mag)
+        } else {
+            (
+                mag.mul_int(dx).div_int(d),
+                mag.mul_int(dy).div_int(d) - mag.div_int(2),
+            )
+        };
+        self.flying = 1;
+        self.falling = 0;
+        self.fly_pos = Vec2::new(Fx::from_int(self.x as i32), Fx::from_int(self.y as i32));
+        self.fly_vel = Vec2::new(vx, vy);
+        // 落地伤害从**飞行的最高点**算（`fly` 一路往上更新它）。
+        self.fall_from = self.y;
+    }
+
+    /// 飞一 tick：重力进速度，然后一像素一探地移动（子步进，§4.3）。
+    ///
+    /// 撞上东西（下一个像素放不下身体）就结束飞行，停在最后一个放得下的
+    /// 位置 —— 不反弹、不滑行。之后的事交给下落规则：脚下有地就落地，
+    /// 没有就继续掉，落地伤害按飞行最高点算。
+    pub fn fly(&mut self, t: &Terrain, gravity: Fx) -> Flight {
+        self.fly_vel.y += gravity;
+        let vel = self.fly_vel;
+        let span = vel.x.abs().max(vel.y.abs());
+        let steps = (span.floor_int() + 1).clamp(1, MAX_FLY_SUBSTEPS);
+        let dp = vel.div_int(steps);
+        for _ in 0..steps {
+            let next = self.fly_pos + dp;
+            let (px, py) = next.to_px();
+            if py >= WORLD_H {
+                return Flight::OutOfWorld;
+            }
+            if (px, py) != (self.x as i32, self.y as i32) {
+                if !fits_at(t, px, py) {
+                    self.flying = 0;
+                    return Flight::Stopped;
+                }
+                self.x = px as i16;
+                self.y = py as i16;
+                if self.y < self.fall_from {
+                    self.fall_from = self.y;
+                }
+            }
+            self.fly_pos = next;
+        }
+        Flight::Flying
     }
 
     /// 这次下落该掉多少血。

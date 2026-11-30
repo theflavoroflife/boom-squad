@@ -138,7 +138,7 @@ const _: () = assert!(
             + core::mem::size_of::<Terrain>()
 );
 const _: () = assert!(core::mem::size_of::<Projectile>() == 24);
-const _: () = assert!(core::mem::size_of::<State>() == 531_248);
+const _: () = assert!(core::mem::size_of::<State>() == 531_504);
 
 impl State {
     /// **就地**从开局契约初始化。纯函数：同样的 spec 永远得到同样的字节。

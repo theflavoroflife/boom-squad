@@ -326,7 +326,10 @@ pub fn step_turn(s: &mut State, out: &mut EventSink) {
             // 那条不变量的依据。
             let settled = s.turn.phase_ticks >= SETTLE_TICKS
                 && s.proj_count == 0
-                && !s.worms.iter().any(|w| w.alive != 0 && w.falling != 0);
+                && !s
+                    .worms
+                    .iter()
+                    .any(|w| w.alive != 0 && (w.falling != 0 || w.flying != 0));
             if settled {
                 advance_turn(s, out);
             }
