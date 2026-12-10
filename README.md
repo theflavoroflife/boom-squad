@@ -36,7 +36,11 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 | `空格` | 开火 |
 | `Enter` | 主动结束回合 |
 | `Shift` | 加速 |
-| `P` 暂停 ・ `.` 单步 ・ `R` 重开 ・ `L` **重放校验** ・ `Esc` 退出 |
+| `P` | 暂停 |
+| `.` | 单步 |
+| `R` | 重开 |
+| `L` | **重放校验** |
+| `Esc` | 退出 |
 
 `L` 用输入日志从头跑一遍再比对哈希 —— 窗口里那一局和矩阵里那一格
 必须是同一个东西。
@@ -402,11 +406,12 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 不是假装它被测过，是让它**变得可达的那天有人看见**：闸 2 钉了
 `Report::unknown == 0`。等哪天来了一件子母弹武器，那一行会红。
 
-`bot-match` 是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」的第一块地基 ——
-它在 `native:linux` 那一列里跑，把胜场 / 伤害 / `nodes` / `tiles_peak` 打进
-日志，于是改了评估函数之后能和上一次比。**arm64 那一列不跑它**：bot 在
-确定性边界之外，换指令集本来就不要求同一个结果，而那一列整套测试跑在 qemu
-里，慢一个数量级。
+`bot-match` 是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」的第一块地基：一条命令、
+一堆种子、几个数字（胜场 / 伤害 / `nodes` / `tiles_peak`），改了评估函数之后能和上一次比。
+**现在用的 GitHub Actions 不跑它** —— 只有老的 `.gitlab-ci.yml` 在 `native:linux` 那一列
+跑 `--seeds 8 -v`（arm64 那一列不加：bot 在确定性边界之外，换指令集本来就不要求同一个
+结果，而那一列整套测试跑在 qemu 里，慢一个数量级）。把它接进 GitHub Actions 是欠着的
+一件事。
 
 ### 要目标列的武器（空袭、传送）怎么搜
 
@@ -532,7 +537,8 @@ cargo run --release -p bot --bin bot-match -- \
 - **两条新闸没有做变异验证**（`only_worms_that_drowned_are_counted_as_drowned`、
   `raising_the_water_leaves_the_worms_where_they_were`）；挪过水面的开局只验了"把同一
   份日志从同一个开局再放一遍"，没有走录像头部那三道校验。
-- **`bot-match --foe-position-weight` / `--islands` 还没有接进 CI**：上面那张表是手跑的。
+- **`bot-match` 没有接进 GitHub Actions**（连不带开关的 `--seeds 8` 也没有；只有老的
+  GitLab CI 跑它）：上面那张表是手跑的。
 - **`bot-seat --preludes` 在 qemu / CI runner 上的耗时**（闸表第 39 条在 CI 上还没跑过；
   一次决策 988 次推演，本机 release 量是 38 ms，联机实测想完那一刻落后服务端 17 个 tick）。
 
