@@ -39,6 +39,8 @@ fn small(budget: u32) -> BotConfig {
         angle_step: 64,
         power_levels: 3,
         target_columns: 8,
+        preludes: true,
+        position_weight: 2,
     }
 }
 

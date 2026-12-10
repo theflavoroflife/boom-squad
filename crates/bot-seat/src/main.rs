@@ -265,6 +265,8 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
+        preludes: true,
+        position_weight: 2,
     };
     let grid = bot::candidates(c.state(), &cfg).len();
 

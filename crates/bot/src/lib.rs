@@ -89,6 +89,13 @@ const KILL_BONUS: i32 = 100;
 /// 自己的虫子，而一个宁可空放一炮的 bot 比一个会算账的 bot 更难看。
 const SELF_PENALTY: i32 = 2;
 
+/// [`BotConfig::position_weight`] 的默认值：λ = 2 / 16 = 1/8。
+///
+/// 位置价值那一项的原始单位是"像素"，伤害是血。1/8 的意思是：离水远 32 像素
+/// ≈ 4 点血 —— 够让一个没事可做的回合走开，不够让它为这点好处放弃一发
+/// 打得中的炮。这个数还没有量过：新 bot 对旧 bot 的那一跑之后要重看。
+const POSITION_WEIGHT: u16 = 2;
+
 // ── 分数 ────────────────────────────────────────────────────────
 
 /// 一次推演的结果。
@@ -337,6 +344,11 @@ pub struct BotConfig {
     /// 角度 × 力度那张网格 —— 走那张的话每把都是 33 × 8 个候选、其中 32 / 33
     /// 是重复的，而真正有用的落点只有 8 个。
     pub target_columns: u16,
+    /// 开火之前先动一步（跳、后空翻、走），见 [`Prelude`]。`false` = 只搜
+    /// "站着就打"，也就是加这一项之前的 bot。
+    pub preludes: bool,
+    /// 位置价值的权重：λ = `position_weight / 16`。`0` = 分数只看伤害差。
+    pub position_weight: u16,
 }
 
 impl Default for BotConfig {
@@ -364,16 +376,51 @@ impl Default for BotConfig {
             angle_step: 16,
             power_levels: 8,
             target_columns: 32,
+            preludes: true,
+            position_weight: POSITION_WEIGHT,
         }
     }
 }
 
-/// 一个候选着法。走位不在里面，见 [`candidates`]。
+/// 一个候选着法：先 [`Prelude`]（也许不动），再开这一发。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Candidate {
+    pub prelude: Prelude,
     pub weapon: u16,
     pub angle: u16,
     pub power: u16,
+}
+
+// ── 前奏：开火之前先动一步 ──────────────────────────────────────
+
+/// 开火之前先做的那个动作。**一个回合最多一个** —— 这条记在 [`BotMemory`] 里，
+/// 不在 `State` 里（那是 bot 的私事，进了 `State` 就改了哈希）。
+///
+/// 三种都只经 `InputFrame`：跳是意图 `Jump`，走是意图 `Move`，和玩家按的是
+/// 同一扇门（原则一，见模块头注释）。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Prelude {
+    /// 不动，直接开火。
+    None,
+    /// 跳一下。`flip == false`：顺着朝向往前跳（顶点约 21 像素高、落点约 33 像素远）；
+    /// `flip == true`：后空翻（逆着朝向，顶点约 41 像素高、往后约 23 像素）。
+    Jump { flip: bool },
+    /// 朝 `dir`（`-1` / `1`）走 `ticks` 个 tick —— 平地上每 tick 一像素。
+    Walk { dir: i8, ticks: u16 },
+}
+
+/// bot 的私事：**这个回合我已经动过了。**
+///
+/// 没有它，[`decide`] 落稳之后重新想一次，会再想"跳一下更好"，于是一直跳到
+/// 回合超时。它住在 bot 身上而不是 `State` 里 —— 原则二（bot 在确定性边界之外）
+/// 允许 bot 有记忆，条件是它吐出的意图流照样放得回原样。
+///
+/// 回合的身份是"这个瞄准相位从哪个 tick 开始"加上"轮到哪只虫子"：`State` 里
+/// 没有回合计数，而这两个数是只读就能得到的。
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct BotMemory {
+    turn: Option<(u32, u8)>,
+    used: bool,
 }
 
 /// 搜了多少、花了多少、挑到了什么。
@@ -511,6 +558,7 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
             // 力度 = 目标横坐标。每一列取它那一段的中点，角度无所谓（填 0）。
             for i in 0..cols {
                 out.push(Candidate {
+                    prelude: Prelude::None,
                     weapon: w,
                     angle: 0,
                     power: ((2 * i + 1) * 65_536 / (2 * cols)) as u16,
@@ -522,6 +570,7 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
         while a <= ANGLE_STEPS {
             for i in 1..=levels {
                 out.push(Candidate {
+                    prelude: Prelude::None,
                     weapon: w,
                     // 1024 ≡ 0（正右）。取模而不是把上界写成 1023，
                     // 是为了端点"正右"真的在网格里。
@@ -576,6 +625,7 @@ fn apply_noise(c: Candidate, state: &State, noise: u16) -> Candidate {
     // 两个旋钮就要先有一张说得清它们关系的表。
     let dp = r.range(-n, n) * 64;
     Candidate {
+        prelude: c.prelude,
         weapon: c.weapon,
         angle: (i32::from(c.angle) + da).rem_euclid(ANGLE_STEPS as i32) as u16,
         power: (i32::from(c.power) + dp).clamp(0, 65_535) as u16,

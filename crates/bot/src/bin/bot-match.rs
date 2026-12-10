@@ -108,6 +108,8 @@ fn main() {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
+        preludes: true,
+        position_weight: 2,
     };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
