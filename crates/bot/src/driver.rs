@@ -15,6 +15,11 @@
 //! 打 tick 这一步在驱动里，不在 [`crate::decide`] 里：bot 不猜 tick
 //! （见 `decide` 的注释），而本机驱动知道此刻是哪个 tick。联机下这件事
 //! 归服务端（§5.2）。
+//!
+//! 一个着法可以是两步的（先跳 / 走，落稳之后再开火，见 [`crate::Prelude`]）：
+//! 每一步都是一次 [`crate::decide`]，各自打上它那一刻的 tick。走路那一步带一帧
+//! "将来才生效"的松开 —— 它进日志，但等它的 tick 到了才喂给 sim（和
+//! [`sim::replay::drive`] 同一条规则）。
 
 use bytemuck::zeroed_box;
 
@@ -26,7 +31,7 @@ use sim::undo::UndoLog;
 use sim::worm::MAX_TEAMS;
 use sim::{replay, sim_step, EventSink, Scratch, State};
 
-use crate::{baseline_intents, decide, Arena, BotConfig};
+use crate::{baseline_intents, decide, is_prelude_start, Arena, BotConfig, BotMemory};
 
 /// 一个席位由谁来打。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -57,6 +62,8 @@ pub struct Outcome {
     pub nodes: u32,
     pub unknown: u32,
     pub tiles_peak: u32,
+    /// bot 一共先动了几步（发出前奏帧的决策次数，按席位合计）。
+    pub preludes: u32,
 }
 
 /// 把一局打完。
@@ -66,11 +73,19 @@ pub struct Outcome {
 /// 默认栈只有 1 MB）。这是宿主侧代码，不在确定性边界里。
 pub fn play(spec: &SimSpec, map_seed: u64, seats: &[Seat], max_ticks: u32) -> Outcome {
     let mut state = zeroed_box::<State>();
+    replay::open(&mut state, spec, map_seed);
+    play_from(state, seats, max_ticks)
+}
+
+/// 从一个**已经摆好的局面**开打（手搭的场景走这里，[`play`] 最后也走这里）。
+///
+/// 调用方交出这个局面的所有权；想留一份开局的，自己再搭一份 —— `State`
+/// 是 531 KB，这里不替调用方拷贝。
+pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
+    let mut state = state;
     let mut scratch = zeroed_box::<Scratch>();
     let mut events = zeroed_box::<EventSink>();
     let mut undo = zeroed_box::<UndoLog>();
-
-    replay::open(&mut state, spec, map_seed);
 
     let mut out = Outcome {
         log: Vec::new(),
@@ -82,45 +97,71 @@ pub fn play(spec: &SimSpec, map_seed: u64, seats: &[Seat], max_ticks: u32) -> Ou
         nodes: 0,
         unknown: 0,
         tiles_peak: 0,
+        preludes: 0,
     };
 
-    // 一个回合只想一次。想一次就够：第一次 `decide` 要么开了火
-    // （相位离开 `Aiming`），要么这个局面它打不出去 —— 后者再想 1800 遍
-    // 也是同一个答案，而每遍都是几百次推演。
-    let mut decided: Option<u32> = None;
+    // 一个回合的"最后一步"（开火，或者保底着法）发出去了没有。它发出去了
+    // 这个回合就不再想：想一次就够 —— 要么开了火（相位离开 `Aiming`），
+    // 要么这个局面它打不出去，后者再想 1800 遍也是同一个答案，而每遍都是
+    // 几百次推演。
+    //
+    // **前奏不算最后一步**：发完它虫子还在飞，落稳之后要再想一次才开火。
+    // 中间那几十个 tick `decide` 照样每 tick 被调用，它自己认得"还在前奏里"
+    // 并且一帧不发（见 [`crate::mid_prelude`]）。
+    let mut final_sent: Option<u32> = None;
+    let mut mem = [BotMemory::default(); MAX_TEAMS];
     let mut frames: Vec<InputFrame> = Vec::new();
+    // 这一个 tick 真正要喂给 sim 的那几帧。
+    let mut now: Vec<InputFrame> = Vec::new();
+    // 已经打进日志、但 tick 还没到的帧（走路"松开"那一帧）。**记进日志不等于喂过**：
+    // 它得留在这里等，不然到了 tick 31 没有人记得它，虫子就一直走下去。
+    let mut pending: Vec<InputFrame> = Vec::new();
     let mut over = false;
 
     while state.tick < max_ticks && !over {
         frames.clear();
         let turn_index = state.turn.index;
-        if decided != Some(turn_index) {
+        if final_sent != Some(turn_index) {
             if let Some(seat) = (0..seats.len() as u8).find(|&s| state.turn.accepts_from(s)) {
+                let mut prelude = false;
                 match seats[seat as usize] {
                     Seat::Bot(cfg) => {
                         let mut arena =
                             Arena::new(&mut state, &mut scratch, &mut events, &mut undo, seat);
-                        let rep = decide(&mut arena, &cfg, &mut frames);
+                        let rep = decide(&mut arena, &cfg, &mut mem[seat as usize], &mut frames);
                         out.nodes += rep.nodes;
                         out.unknown += rep.unknown;
                         out.tiles_peak = out.tiles_peak.max(rep.tiles_peak);
+                        prelude = rep.prelude;
+                        out.preludes += u32::from(prelude);
                     }
                     Seat::Baseline => baseline_intents(&state, seat, &mut frames),
                 }
-                if !frames.is_empty() {
-                    decided = Some(turn_index);
-                }
-                // 打上此刻的 tick，然后同一批字节既进日志又进 sim ——
+                // `decide` 吐出来的帧 `tick` 是**相对此刻的偏移**：0 = 现在，
+                // 走路"松开"那一帧是 k（它不猜 tick，和以前一样）。这里把它
+                // 变成绝对的 tick，然后同一批字节既进日志又进 sim ——
                 // 一份数据两个消费者，于是日志不可能和真跑的那一局不同。
                 for f in frames.iter_mut() {
-                    f.tick = state.tick;
+                    f.tick += state.tick;
                 }
                 out.log.extend_from_slice(&frames);
+                if !frames.is_empty() && !prelude {
+                    final_sent = Some(turn_index);
+                }
+                pending.extend_from_slice(&frames);
             }
         }
 
         events.clear();
-        sim_step(&mut state, &mut scratch, &frames, &mut events);
+        // **只把 tick 等于此刻的帧喂给 sim**，其余的留着 —— 和录像重放
+        // （`replay::drive`）是同一条规则，于是带前奏的日志放回来还是同一局。
+        // 帧是按 tick 递增攒下来的：走路期间 bot 不决策（`mid_prelude`），
+        // 所以后一批不可能比前一批更早。
+        let n = pending.iter().take_while(|f| f.tick == state.tick).count();
+        now.extend_from_slice(&pending[..n]);
+        pending.drain(..n);
+        sim_step(&mut state, &mut scratch, &now, &mut events);
+        now.clear();
 
         for e in events.as_slice() {
             match EventKind::from_u8(e.kind) {
@@ -144,6 +185,39 @@ pub fn play(spec: &SimSpec, map_seed: u64, seats: &[Seat], max_ticks: u32) -> Ou
     out.ticks = state.tick;
     out.hash = hash_state(&state);
     out
+}
+
+/// 把一局的日志从头放一遍，数**每个回合**里 bot 动了几次（下标 = 回合号，
+/// 和 `State::turn.index` 同一个编号）。
+///
+/// "动了一次" = [`is_prelude_start`]：一帧 `Jump`，或者按下方向键。松开那一帧
+/// 不算。这是"一个回合最多动一次"那条闸的量具 —— 数的是**真的喂进 sim 的
+/// 那一份日志**，不是 bot 自己说它发了什么。
+pub fn preludes_per_turn(start: &State, out: &Outcome) -> Vec<u32> {
+    let mut state = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *state).copy_from_slice(bytemuck::bytes_of(start));
+    let mut scratch = zeroed_box::<Scratch>();
+    let mut events = zeroed_box::<EventSink>();
+    let mut counts: Vec<u32> = Vec::new();
+    let mut cursor = 0;
+
+    while state.tick < out.ticks {
+        // 回合号和帧都取**走这一步之前**的：一帧属于它被喂进去的那一刻。
+        let t = state.tick;
+        let turn = state.turn.index as usize;
+        // 喂法照 `replay::drive`：一个 tick 一个 tick 地推进，只认 tick 对得上的帧。
+        replay::drive(&mut state, &mut scratch, &mut events, &out.log, t + 1);
+        while cursor < out.log.len() && out.log[cursor].tick == t {
+            if is_prelude_start(&out.log[cursor]) {
+                if counts.len() <= turn {
+                    counts.resize(turn + 1, 0);
+                }
+                counts[turn] += 1;
+            }
+            cursor += 1;
+        }
+    }
+    counts
 }
 
 /// 把 [`play`] 吐出的日志原样放回来，返回终局哈希。

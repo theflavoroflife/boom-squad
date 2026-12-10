@@ -1,11 +1,14 @@
 //! # bot —— 用 rollout 搜索下一步
 //!
 //! ```text
-//! 候选（武器 × 角度 × 力度）
-//!   └─ Arena::rollout ── begin ── 喂 select/aim/fire ── 步进到落地 ── rollback
+//! 候选（前奏 × 武器 × 角度 × 力度）
+//!   └─ Arena::rollout ── begin ── [先跳 / 先走，等落稳] ── 喂 select/aim/fire ── 步进到落地 ── rollback
 //!        └─ 从 EventSink 折出一个分数
-//! 留最好的那个 → 吐出三条 InputFrame
+//! 留最好的那个 → 吐出它的帧：三条（直接开火），或者一两帧前奏
 //! ```
+//!
+//! 一个着法可以是两步的（先动、落稳、再开火）：[`decide`] 每次只发下一步，
+//! 中间那几十个 tick 它一帧不发。见 [`Prelude`] 和 [`BotMemory`]。
 //!
 //! ## 为什么是 rollout 搜索，而不是解弹道
 //!
@@ -66,7 +69,7 @@
 
 use std::time::Instant;
 
-use sim::input::InputFrame;
+use sim::input::{InputFrame, IntentKind};
 use sim::trig::ANGLE_STEPS;
 use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
 use sim::undo::UndoLog;
@@ -376,7 +379,10 @@ impl Default for BotConfig {
             angle_step: 16,
             power_levels: 8,
             target_columns: 32,
-            preludes: true,
+            // **默认先不开**：今天的前奏搜索是一层的（每个前奏各跑一遍整张网格），
+            // 开了它一次决策是 9 倍的推演，而上面那个预算只盖得住站着打的那一层。
+            // 两层搜索（每个前奏先跑粗网格）量过代价之后，这里再打开。
+            preludes: false,
             position_weight: POSITION_WEIGHT,
         }
     }
@@ -409,18 +415,95 @@ pub enum Prelude {
     Walk { dir: i8, ticks: u16 },
 }
 
+/// 搜哪几步前奏。**没有"走 0 个 tick"** —— 那就是 [`Prelude::None`]。
+///
+/// 走的长度三档：15 像素约两个身位，够把炮口让过脚边的一个小包；60 是上限，
+/// 因为联机时"松开"那一帧和"按下"那一帧一起发，而提前量装得下的差不多就是
+/// 这么多（`bot-seat` 的 `LEAD_TICKS`）。
+const PRELUDES: [Prelude; 8] = [
+    Prelude::Jump { flip: false },
+    Prelude::Jump { flip: true },
+    Prelude::Walk { dir: 1, ticks: 15 },
+    Prelude::Walk { dir: 1, ticks: 30 },
+    Prelude::Walk { dir: 1, ticks: 60 },
+    Prelude::Walk { dir: -1, ticks: 15 },
+    Prelude::Walk { dir: -1, ticks: 30 },
+    Prelude::Walk { dir: -1, ticks: 60 },
+];
+
+impl Prelude {
+    /// 这一步要发的帧：`(现在这一帧, 也许 k 个 tick 之后还有一帧)`。
+    /// [`Prelude::None`] 没有帧。
+    ///
+    /// **推演里喂的和真发出去的是这同一个函数产的两帧** —— "搜的时候走 15 个
+    /// tick、发出去只走了 10 个"这种分叉于是没有地方可以发生。
+    ///
+    /// `tick` 是相对偏移（0 和 k），宿主加上此刻的 tick（见 [`decide`]）。
+    fn frames(self, seat: u8) -> Option<(InputFrame, Option<(u32, InputFrame)>)> {
+        match self {
+            Prelude::None => None,
+            Prelude::Jump { flip } => Some((InputFrame::jump(0, seat, flip), None)),
+            Prelude::Walk { dir, ticks } => {
+                let k = u32::from(ticks);
+                Some((
+                    InputFrame::walk(0, seat, dir),
+                    Some((k, InputFrame::walk(k, seat, 0))),
+                ))
+            }
+        }
+    }
+}
+
 /// bot 的私事：**这个回合我已经动过了。**
 ///
 /// 没有它，[`decide`] 落稳之后重新想一次，会再想"跳一下更好"，于是一直跳到
 /// 回合超时。它住在 bot 身上而不是 `State` 里 —— 原则二（bot 在确定性边界之外）
 /// 允许 bot 有记忆，条件是它吐出的意图流照样放得回原样。
 ///
-/// 回合的身份是"这个瞄准相位从哪个 tick 开始"加上"轮到哪只虫子"：`State` 里
-/// 没有回合计数，而这两个数是只读就能得到的。
+/// 回合的身份是 `State::turn.index`（第几个回合），只读。**一局用一份**：
+/// 上一局留下的记忆碰巧停在同一个回合号上的话，新一局的那个回合会被当成
+/// "已经动过了"。
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct BotMemory {
-    turn: Option<(u32, u8)>,
+    /// 上次认下的回合号。0 = 还没认过（第一个真正的回合是 1）。
+    turn: u32,
+    /// 这个回合的前奏已经发出去了。
     used: bool,
+}
+
+impl BotMemory {
+    /// 换了回合就把"已经动过"清掉。
+    fn begin_turn(&mut self, turn: u32) {
+        if self.turn != turn {
+            self.turn = turn;
+            self.used = false;
+        }
+    }
+}
+
+/// 当前虫子还在动吗 —— 在飞、在掉、或者按着方向键。
+///
+/// 前奏发出之后、落稳之前，[`decide`] 一帧也不发：开火要等它站稳。宿主也可以
+/// 用它省掉一次没必要的搜索（和 `bot-seat` 里那次 531 KB 的拷贝）。
+#[inline]
+pub fn mid_prelude(state: &State) -> bool {
+    state.turn.walk != 0
+        || state
+            .worms
+            .get(state.turn.worm as usize)
+            .is_some_and(|w| w.flying != 0 || w.falling != 0)
+}
+
+/// 这一帧是一次前奏的开始吗（`Jump`，或者按下方向键）。
+///
+/// 松开方向键那一帧（`Move(0)`）不算 —— 它是同一次前奏的后半，而"一个回合
+/// 最多动一次"数的是开始（`driver::preludes_per_turn`）。
+pub fn is_prelude_start(f: &InputFrame) -> bool {
+    match f.kind() {
+        Some(IntentKind::Jump) => true,
+        Some(IntentKind::Move) => f.x != 0,
+        _ => false,
+    }
 }
 
 /// 搜了多少、花了多少、挑到了什么。
@@ -439,24 +522,35 @@ pub struct Report {
     pub tiles_peak: u32,
     pub best: Option<i32>,
     pub chosen: Option<Candidate>,
+    /// 这一次发出去的是**前奏**，不是开火。开火要等虫子落稳、下一次调用
+    /// （那时前奏只允许 `None`，见 [`BotMemory`]）。
+    pub prelude: bool,
     pub budget_exhausted: bool,
     pub millis: u32,
 }
 
 // ── 入口 ────────────────────────────────────────────────────────
 
-/// 替 `arena.seat()` 想下一步，把意图追加到 `out`。
+/// 替 `arena.seat()` 想**下一步**，把意图追加到 `out`。
 ///
 /// 返回时 `arena.view()` 的 531,248 字节和进来时**逐字节相同**
 /// （`tests/bot.rs::decide_leaves_state_byte_identical`）。
 ///
-/// 帧的 `tick` 一律是 0，和 `sim-dev/src/controls.rs` 同一个约定：
-/// 本机驱动填成此刻，联机下 0 就是协议里的"尽快"（服务端定序，§5.2）。
-/// **这里不猜 tick** —— 多一个猜 tick 的地方就多一处会和权威日志漂移。
+/// 帧的 `tick` 是**相对此刻的偏移**：0 = 现在，和 `sim-dev/src/controls.rs`
+/// 同一个约定；走路那一步的"松开"落在 k（它不猜 k tick 之后是哪个 tick）。
+/// 宿主把偏移加上此刻的 tick —— 本机驱动加的就是现在，联机下加的是提前量
+/// （服务端定序，§5.2）。**这里不猜 tick** —— 多一个猜 tick 的地方就多一处
+/// 会和权威日志漂移。
 ///
-/// 轮不到 `seat` 时**一帧也不发**（`out` 不变）。托管路径会在任何一个
-/// tick 调它，包括 `Resolving` / `Settling` / `GameOver`。
-pub fn decide(arena: &mut Arena<'_>, cfg: &BotConfig, out: &mut Vec<InputFrame>) -> Report {
+/// 轮不到 `seat`、或者当前虫子还在前奏里（[`mid_prelude`]）时**一帧也不发**
+/// （`out` 不变）。托管路径会在任何一个 tick 调它，包括 `Resolving` /
+/// `Settling` / `GameOver`。
+pub fn decide(
+    arena: &mut Arena<'_>,
+    cfg: &BotConfig,
+    mem: &mut BotMemory,
+    out: &mut Vec<InputFrame>,
+) -> Report {
     let t0 = Instant::now();
     let seat = arena.seat();
     let mut rep = Report::default();
@@ -464,27 +558,44 @@ pub fn decide(arena: &mut Arena<'_>, cfg: &BotConfig, out: &mut Vec<InputFrame>)
     if !arena.view().turn.accepts_from(seat) {
         return rep;
     }
+    mem.begin_turn(arena.view().turn.index);
+    if mid_prelude(arena.view()) {
+        return rep;
+    }
+
+    // 这一次允许的前奏。`None` 永远在；别的要配置开着，**而且这个回合还没动过**
+    // （[`BotMemory`]）—— 落稳之后重新想的那一次只剩 `None`，否则它会再想
+    // "跳一下更好"，一直跳到回合超时。
+    let mut groups = vec![Prelude::None];
+    if cfg.preludes && !mem.used {
+        groups.extend(PRELUDES);
+    }
 
     let mut grid = candidates(arena.view(), cfg);
-    rep.candidates = grid.len() as u32;
+    rep.candidates = grid.len() as u32 * groups.len() as u32;
     if let Order::Shuffled(seed) = cfg.order {
         shuffle(&mut grid, seed);
     }
 
     let mut best: Option<(i32, Candidate)> = None;
-    for c in grid {
-        // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
-        // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
-        if exhausted(cfg.budget, rep.nodes, t0) {
-            rep.budget_exhausted = true;
-            break;
-        }
-        rep.nodes += 1;
-        match evaluate(arena, c, cfg) {
-            Score::Unknown => rep.unknown += 1,
-            Score::Known(v) => {
-                if best.is_none_or(|(b, _)| v > b) {
-                    best = Some((v, c));
+    'search: for prelude in groups {
+        for g in grid.iter() {
+            // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
+            // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
+            if exhausted(cfg.budget, rep.nodes, t0) {
+                rep.budget_exhausted = true;
+                break 'search;
+            }
+            rep.nodes += 1;
+            let c = Candidate { prelude, ..*g };
+            match evaluate(arena, c, cfg) {
+                Score::Unknown => rep.unknown += 1,
+                Score::Known(v) => {
+                    // 严格大于才换：分数一样时留着先看过的那个 —— `None` 排在
+                    // 最前，于是"站着就打得一样好"的时候 bot 不动。
+                    if best.is_none_or(|(b, _)| v > b) {
+                        best = Some((v, c));
+                    }
                 }
             }
         }
@@ -494,6 +605,20 @@ pub fn decide(arena: &mut Arena<'_>, cfg: &BotConfig, out: &mut Vec<InputFrame>)
     rep.millis = t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
 
     match best {
+        Some((v, c)) if c.prelude != Prelude::None => {
+            rep.best = Some(v);
+            rep.chosen = Some(c);
+            // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
+            // 推演里的落点）上重新搜一遍，于是推演和真跑之间差的那几个像素
+            // 不会变成一发打偏的炮。
+            let (press, release) = c.prelude.frames(seat).expect("a prelude has frames");
+            out.push(press);
+            if let Some((_, up)) = release {
+                out.push(up);
+            }
+            mem.used = true;
+            rep.prelude = true;
+        }
         Some((v, c)) => {
             rep.best = Some(v);
             let c = apply_noise(c, arena.view(), cfg.noise);
@@ -541,9 +666,9 @@ const ANGLE_LO: u32 = ANGLE_STEPS / 2;
 /// 角度只扫**上半周**（左 → 上 → 右）。下半周不是不合法，是一定打到脚下
 /// ——把预算花在那儿等于少搜一半有用的角度。
 ///
-/// **v0 不搜走位。** 走位的推演形状完全不同（每 tick 一条 `Move`、
-/// 地平线长一个数量级），混进来会让"瞄准搜索到底好不好"这件事变得
-/// 测不出来：两个旋钮一起动，闸红了也不知道是哪个的。
+/// **这张网格里没有走位。** 先动一步（[`Prelude`]）是盖在它外面的另一层
+/// （[`decide`]）：每个前奏各跑一遍这张网格。两样东西不混进同一个旋钮 ——
+/// "瞄准搜索到底好不好"和"先动一步值不值"要能分开量。
 pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
     let astep = cfg.angle_step.max(1) as u32;
     let levels = cfg.power_levels.max(1) as u32;
@@ -584,18 +709,43 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
     out
 }
 
-/// 推演一个候选：喂 `select` / `aim` / `fire`，步进到落地，读分数。
+/// 推演一个候选：先走前奏（如果有）、等它落稳，再喂 `select` / `aim` / `fire`，
+/// 步进到落地，读分数。
+///
+/// **前奏和开火在同一段推演里从头跑**，粗网格的每个候选都把前奏重跑一遍
+/// （`BOT-POSITION.md` §3.1 的方案 (b)：`UndoLog` 不能嵌套，所以"在落点上开
+/// 一段新的推演"做不到）。慢几倍，换来的是 `Arena` 一行不用改。
 fn evaluate(arena: &mut Arena<'_>, c: Candidate, cfg: &BotConfig) -> Score {
     let seat = arena.seat();
-    let cap = cfg.max_rollout_ticks.max(1);
+    // 这一段推演还能走多少 tick。前奏算在里面 —— `max_rollout_ticks` 是
+    // "一个候选一共多少"，不是"开火之后多少"。
+    let mut left = cfg.max_rollout_ticks.max(1);
     arena.rollout(|r| {
+        if let Some((press, release)) = c.prelude.frames(seat) {
+            tick(&mut left, r, &[press]);
+            if let Some((k, up)) = release {
+                for _ in 1..k.min(left) {
+                    tick(&mut left, r, &[]);
+                }
+                tick(&mut left, r, &[up]);
+            }
+            // 等它落稳：不在飞、不在掉、没按着方向键。
+            while left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
+                tick(&mut left, r, &[]);
+            }
+            // 走到这儿还在动，或者回合已经没了（超时、掉进水里、摔出世界）：
+            // 这一步没有炮可开，到此为止的账就是它的分数。
+            if !r.view().turn.accepts_from(seat) || mid_prelude(r.view()) {
+                return r.score();
+            }
+        }
         let open = [
             InputFrame::select(0, seat, c.weapon),
             InputFrame::aim(0, seat, c.angle, c.power),
             InputFrame::fire(0, seat),
         ];
-        r.step(&open);
-        for _ in 1..cap {
+        tick(&mut left, r, &open);
+        while left > 0 {
             // 回到 `Aiming` = 换手了，这一发的账已经算完（含 `Settling`
             // 里的坠落伤害）。`GameOver` 同理。继续步进只会把下一个回合
             // 的事件折进这一发的分数。
@@ -603,10 +753,16 @@ fn evaluate(arena: &mut Arena<'_>, c: Candidate, cfg: &BotConfig) -> Score {
                 Some(TurnPhase::Aiming) | Some(TurnPhase::GameOver) => break,
                 _ => {}
             }
-            r.step(&[]);
+            tick(&mut left, r, &[]);
         }
         r.score()
     })
+}
+
+/// 推演里走一个 tick，并从这一段的预算里扣掉一个。
+fn tick(left: &mut u32, r: &mut Rollout<'_>, inputs: &[InputFrame]) {
+    r.step(inputs);
+    *left -= 1;
 }
 
 /// 给挑出来的那一步加一点手抖。

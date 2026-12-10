@@ -5,6 +5,7 @@
 //! bot      seat=0 tick=1746 hash=0x3c1f… winner=0 turns=11 rejects=0 nodes=891 decisions=11 truncated=0
 //! bot      copy     531248 bytes x 11  max 38 us
 //! bot      lag      max 11 ticks
+//! bot      preludes 0 of 11 decisions
 //! bot      replay   1746 ticks from the authoritative log  OK
 //! bot      seat 0  11 turns  OK
 //! ```
@@ -26,7 +27,8 @@
 //!
 //! [`bot::decide`] 要一个 `&mut State`（它要 `rollout` / `rollback`）。
 //! 所以这里每个回合把 `c.state()` 拷进自己的 531 KB 场地再搜。
-//! **一个回合一次**，不是一个 tick 一次、更不是一个候选一次 ——
+//! **一步一次**（站着就打的回合一次；先跳 / 先走、落稳再开火的回合两次），
+//! 不是一个 tick 一次、更不是一个候选一次 ——
 //! 那个代价被量出来打在 `copy` 那一行上，而不是写在注释里。
 //!
 //! ## 为什么它的输出不走 `loc`
@@ -50,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::zeroed_box;
 
-use bot::{decide, Arena, BotConfig, Budget, Order};
+use bot::{decide, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order};
 use roomnet::client::{Client, Config, Notice};
 use roomnet::wire::NetError;
 use sim::undo::UndoLog;
@@ -219,6 +221,8 @@ struct Meter {
     copy_us_total: u128,
     tiles_peak: u32,
     think_ms_max: u32,
+    /// 有几个回合是"先动一步"的（发出前奏帧的决策次数）。
+    preludes: u32,
     lag_max: i64,
     /// 想完那一刻落后多少。和上一个分开量：那一个量的是 step 跟不跟得上，
     /// 这一个量的是一次搜索吃掉了多少提前量。
@@ -265,7 +269,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
-        preludes: true,
+        // 和 `BotConfig::default()` 同一条，而且这里多一条理由：一次决策的
+        // 墙上时间直接吃掉 `LEAD_TICKS` 的余量（见那里的注释），9 倍的推演
+        // 在 qemu 里比一个回合还长。等两层搜索量过代价再开。
+        preludes: false,
         position_weight: 2,
     };
     let grid = bot::candidates(c.state(), &cfg).len();
@@ -310,10 +317,19 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
     // ── 主循环 ──────────────────────────────────────────────────
     let mut fails: Vec<String> = Vec::new();
     let mut m = Meter::default();
-    // 一个回合只想一次。想一次就够：第一次 `decide` 要么开了火，要么这个
-    // 局面它打不出去 —— 后者再想一遍也是同一个答案，而每遍是几百次推演。
-    // （和 `bot::driver::play` 同一条，同一句理由。）
-    let mut decided: Option<u32> = None;
+    // 一个回合的"最后一步"（开火）想过了没有。想一次就够：那一次 `decide`
+    // 要么开了火，要么这个局面它打不出去 —— 后者再想一遍也是同一个答案，
+    // 而每遍是几百次推演。（和 `bot::driver::play_from` 同一条，同一句理由。）
+    //
+    // **前奏不算最后一步**：发完它虫子还在飞，落稳之后要再想一次才开火。
+    let mut final_sent: Option<u32> = None;
+    // 这个回合的前奏记忆（"已经动过了"）。一个进程只坐一个席位、只打一局，
+    // 所以它不需要按回合之外的东西来分。
+    let mut mem = BotMemory::default();
+    // 前奏帧盖的那个 tick。**在它生效之前局面上看不见虫子在动**（帧要等
+    // `LEAD_TICKS` 才落地）—— 这段时间里重新想一次，bot 会以为前奏被拒绝了，
+    // 站在原地就把这一炮打出去。
+    let mut prelude_at: Option<u32> = None;
     let mut last_progress = Instant::now();
 
     while !c.done() {
@@ -330,11 +346,17 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
         // ── 想 ──────────────────────────────────────────────────
         let turn_index = c.state().turn.index;
-        if c.state().turn.accepts_from(a.seat) && decided != Some(turn_index) {
+        // 帧盖在 `stamp`，在走出 `stamp + 1` 那一步时才生效。
+        let prelude_pending = prelude_at.is_some_and(|t| c.tick() <= t);
+        if c.state().turn.accepts_from(a.seat)
+            && final_sent != Some(turn_index)
+            && !prelude_pending
+            && !mid_prelude(c.state())
+        {
             // **搜索跑在拷贝上，不是跑在 `c.state()` 上。** 一次 531 KB 的
-            // memcpy，一个回合一次。换来的是 `roomnet` 不需要一个
-            // `state_mut()`：那个方法不存在，于是"bot 不许改权威副本"
-            // 是编译器管的，不是纪律管的。
+            // memcpy，一个回合一次（动了的那两回合是两次）。换来的是
+            // `roomnet` 不需要一个 `state_mut()`：那个方法不存在，于是
+            // "bot 不许改权威副本"是编译器管的，不是纪律管的。
             let t0 = Instant::now();
             *arena_state = *c.state();
             let us = t0.elapsed().as_micros();
@@ -350,7 +372,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
                     &mut undo,
                     a.seat,
                 );
-                decide(&mut arena, &cfg, &mut frames)
+                decide(&mut arena, &cfg, &mut mem, &mut frames)
             };
             m.decisions += 1;
             m.nodes += rep.nodes;
@@ -362,7 +384,8 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             }
 
             // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
-            // 的帧 `tick` 一律是 0 —— 它不猜 tick，而这里知道此刻是哪个。
+            // 的帧 `tick` 是相对此刻的偏移（0 = 现在）—— 它不猜 tick，而这里
+            // 知道此刻是哪个。
             //
             // "此刻"是**想完之后**的此刻，不是想之前的。想的这段时间里服务端
             // 一直在走，而 `c.tick()` 停在想之前：一次 100 ms 的搜索在 480 Hz
@@ -379,19 +402,25 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             m.think_lag_max = m.think_lag_max.max(behind);
             let stamp = c.tick() + behind as u32 + LEAD_TICKS;
             for f in frames.iter_mut() {
-                f.tick = stamp;
+                f.tick += stamp;
                 c.send_intent(*f)?;
+            }
+            if rep.prelude {
+                m.preludes += 1;
+                prelude_at = Some(stamp);
+            } else {
+                final_sent = Some(turn_index);
             }
             if a.verbose {
                 note(&format!(
-                    "think    turn={turn_index} tick={} stamp={stamp} nodes={} best={:?} {} ms",
+                    "think    turn={turn_index} tick={} stamp={stamp} nodes={} best={:?} {} ms{}",
                     c.tick(),
                     rep.nodes,
                     rep.best,
-                    rep.millis
+                    rep.millis,
+                    if rep.prelude { "  prelude" } else { "" }
                 ));
             }
-            decided = Some(turn_index);
             idle = false;
         }
 
@@ -451,6 +480,11 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
     println!(
         "bot      lag      max {} ticks, {} right after thinking",
         m.lag_max, m.think_lag_max
+    );
+    // 先动一步的那些回合。没有判定词：它是"要量的数"，判据在上面那几行里。
+    println!(
+        "bot      preludes {} of {} decisions",
+        m.preludes, m.decisions
     );
 
     fails.extend(c.finish_checks());

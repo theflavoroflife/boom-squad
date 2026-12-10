@@ -18,12 +18,14 @@
 //! 候选的闸，红了也不知道是谁的错。
 
 use bot::driver::{self, Seat};
-use bot::{baseline_intents, decide, Arena, BotConfig, Budget, Order};
+use bot::{baseline_intents, decide, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order};
 use bytemuck::zeroed_box;
 use sim::golden::{self, Prefill, PREFILLS};
 use sim::state::SimSpec;
+use sim::terrain::{Terrain, TH, TW};
 use sim::undo::UndoLog;
-use sim::{EventSink, InputFrame, Scratch, State};
+use sim::weapon::{Weapon, WeaponTable};
+use sim::{EventSink, Fx, InputFrame, Scratch, State};
 
 /// 闸里用的小网格：每件可选武器 × 9 个角度 × 3 档力度（[`grid`] 个候选）。
 ///
@@ -139,12 +141,16 @@ fn at_tick(tick: u32, p: Prefill) -> (Box<State>, Box<Scratch>, Box<EventSink>, 
 /// `UndoLog` 还额外喂一遍**敌意预填**：它是宿主的缓冲，可以带着上一局的
 /// 残留。一个 `active != 0` 的垃圾日志会让第一次 `begin` 被拒，而紧接着
 /// 那次 `rollback` 会把垃圾字节写进 `State` —— 那是这条闸最该抓到的东西。
+///
+/// 取样的 tick 里 `7` 是**正在走路**的那一个（golden 的回合 1 在走）：
+/// 那时 `decide` 一帧都不发，于是下面这个比较对它来说恒等得很轻松 ——
+/// 所以另外几个 tick 必须是"轮得到、而且站着"的，那些才是真的在搜索。
 #[test]
 fn decide_leaves_state_byte_identical() {
     let cfg = small(grid());
     let mut checked = 0;
     for p in PREFILLS {
-        for tick in [0u32, 7, 120, 301, 455, 620, 880] {
+        for tick in [0u32, 7, 23, 120, 301, 455, 620, 880] {
             for hostile in [0u8, 0xFF] {
                 let (mut st, mut sc, mut ev, mut undo) = at_tick(tick, p);
                 bytemuck::bytes_of_mut(&mut *undo).fill(hostile);
@@ -153,7 +159,7 @@ fn decide_leaves_state_byte_identical() {
                 let mut out = Vec::new();
                 {
                     let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
-                    decide(&mut arena, &cfg, &mut out);
+                    decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out);
                 }
                 let after = bytemuck::bytes_of(&*st);
                 assert_eq!(
@@ -172,7 +178,7 @@ fn decide_leaves_state_byte_identical() {
             }
         }
     }
-    assert_eq!(checked, PREFILLS.len() * 7 * 2);
+    assert_eq!(checked, PREFILLS.len() * 8 * 2);
 }
 
 // ── ② 非空性：搜索真的写过，也真的退回来了 ──────────────────────
@@ -245,11 +251,18 @@ fn a_leaky_rollout_really_does_change_the_bytes() {
     // 第三半：那条字节恒等的闸真的跑过一个**在搜索的** bot。
     // `nodes == 0`（预算 0）或 `tiles_peak == 0`（一发都没落地）的话，
     // 它恒等得很轻松，而那种绿是假的。
-    let (mut st3, mut sc3, mut ev3, mut undo3) = at_tick(7, Prefill::Zero);
+    // 这里的预算要盖住**整个搜索**（网格 × 前奏），否则下面那句"预算没有截断"是假的。
+    // tick 取 23：golden 的回合 1 在 tick 1–20 里走路，那期间 `decide` 不搜。
+    let (mut st3, mut sc3, mut ev3, mut undo3) = at_tick(23, Prefill::Zero);
     let mut out = Vec::new();
     let rep = {
         let mut arena = Arena::new(&mut st3, &mut sc3, &mut ev3, &mut undo3, 0);
-        decide(&mut arena, &small(grid()), &mut out)
+        decide(
+            &mut arena,
+            &small(u32::MAX),
+            &mut BotMemory::default(),
+            &mut out,
+        )
     };
     assert!(rep.nodes > 0, "decide evaluated zero candidates");
     assert_eq!(rep.nodes, rep.candidates, "the budget truncated the grid");
@@ -354,14 +367,18 @@ fn nondeterministic_bots_still_replay_exactly() {
 fn budget_zero_still_returns_a_legal_intent() {
     for nodes in [0u32, 1, 2] {
         let cfg = small(nodes);
-        let (mut st, mut sc, mut ev, mut undo) = at_tick(7, Prefill::Zero);
+        let (mut st, mut sc, mut ev, mut undo) = at_tick(23, Prefill::Zero);
         let seat = sim::worm::team_of(st.turn.worm as usize);
         assert!(st.turn.accepts_from(seat));
+        assert!(
+            !mid_prelude(&st),
+            "tick 23 was supposed to be standing still"
+        );
 
         let mut out = Vec::new();
         let rep = {
             let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, seat);
-            decide(&mut arena, &cfg, &mut out)
+            decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out)
         };
         assert!(!out.is_empty(), "budget {nodes} produced no intent at all");
         assert!(
@@ -390,26 +407,34 @@ fn budget_zero_still_returns_a_legal_intent() {
 /// 这是服务端那条 `-spoof-seat` 必须红的闸，在 bot 这一侧的对应物。
 /// golden 那一局只有 2 队，所以席位 2/3 永远轮不到 —— 那两个正好是
 /// "闭嘴"那一半的样本。
+///
+/// "该说话"的判据是**轮得到、而且虫子站着**：当前虫子还在飞 / 在掉 / 按着
+/// 方向键的时候（[`mid_prelude`]）`decide` 刻意不说话 —— 开火要等它站稳。
+///
+/// 取样从 tick 7 开始（之后每 37 个 tick 一个）：那一刻 golden 的虫子正在走路
+/// （tick 1–20），于是"轮得到、但在动、所以不说话"这一半**真的被走到过**。
 #[test]
 fn decide_never_speaks_for_another_seat() {
     let cfg = small(6);
     let mut spoke = 0;
     let mut stayed_quiet = 0;
-    let mut t = 0;
+    let mut busy = 0;
+    let mut t = 7;
     while t < golden::M0_TICKS {
         for seat in 0..4u8 {
             let (mut st, mut sc, mut ev, mut undo) = at_tick(t, Prefill::Zero);
             let accepts = st.turn.accepts_from(seat);
+            let moving = mid_prelude(&st);
             let mut out = Vec::new();
             {
                 let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, seat);
-                decide(&mut arena, &cfg, &mut out);
+                decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out);
             }
             assert!(
                 out.iter().all(|f| f.slot == seat),
                 "decide(seat {seat}) emitted a frame for another seat at tick {t}"
             );
-            if accepts {
+            if accepts && !moving {
                 assert!(
                     !out.is_empty(),
                     "seat {seat} accepts at tick {t} but said nothing"
@@ -423,11 +448,17 @@ fn decide_never_speaks_for_another_seat() {
                 );
                 stayed_quiet += 1;
             }
+            if accepts && moving {
+                busy += 1;
+            }
         }
         t += 37;
     }
     // 两半都必须真的发生过 —— 只走到一半的闸是半条闸。
     assert!(spoke > 0 && stayed_quiet > 0, "{spoke} / {stayed_quiet}");
+    // "轮得到但在动，所以不说话"那一半也要真的走到过，否则上面那条判据里
+    // 的 `!moving` 是一句没被执行过的话。
+    assert!(busy > 0, "no sampled tick found the golden worm mid-move");
 }
 
 // ── ⑥ 它在下棋 ─────────────────────────────────────────────────
@@ -488,6 +519,332 @@ fn the_bot_beats_a_fixed_angle_baseline() {
     );
 }
 
+// ── ⑦ 先动一步 ─────────────────────────────────────────────────
+
+/// 把地形的 `[x0, x1] × [y0, y1]`（四条边都闭）填成实心。
+fn fill_rect(t: &mut Terrain, x0: i32, x1: i32, y0: i32, y1: i32) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            t.cells[(y * TW as i32 + x) as usize] = 255;
+        }
+    }
+}
+
+/// "墙后"场景里，坑左边那条上去的路。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum WayUp {
+    /// 一整块 30 行高的台阶：后空翻（往后约 23 像素、顶点约 41 像素）上得去。
+    Ledge,
+    /// 一段楼梯，每往左 1 像素高 4 行，10 像素走完 40 行，顶上是一个平台。
+    ///
+    /// 后空翻往后飞的时候撞在楼梯的侧面上，只落到半截 —— 从半截看不见墙后
+    /// （见 [`a_walk_prelude_is_released_on_its_later_tick`]）。**走**才到得了顶。
+    Stairs,
+}
+
+/// 手搭的"墙后"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///        ┌──────┐
+///        │ 台阶 │                顶在 y = 370、高 30 行：后空翻（顶点约 41 像素）上得去
+///        └──────┘      ┌─────────────────────┐
+///   A →                │  墙：顶在 y = 371    │                        ← 敌人 B
+/// ═════════════════════│                     │═══════════════════════════════
+/// ```
+///
+/// A 站在坑底。右手边的墙贴着它（`x ≥ 304`）、高 30 行：炮口最多探到身体上方
+/// 14 行、旁边 10 像素，于是打得出去的几发要么在墙里炸（伤到自己），要么陡得
+/// 越过墙顶却飞不到敌人那么远（B 故意站得远）。往右跳、往右走都被墙挡住。
+/// **唯一的出路是往左上去** —— 那里比墙顶高，从那里往右视线是开的。
+/// 上去的那条路有两种（[`WayUp`]）：跳上去的，和只能走上去的。
+///
+/// 武器表取 `m2_default`，但**摘掉空袭和传送**：这两把不看视线，留着的话敌人
+/// 从坑底也打得着，这个场景就什么都没验。
+fn wall_scene(way_up: WayUp) -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let (w, h) = (TW as i32 - 1, TH as i32 - 1);
+    fill_rect(&mut st.terrain, 0, w, 401, h); // 平地
+    fill_rect(&mut st.terrain, 304, 380, 371, 400); // 墙
+    match way_up {
+        WayUp::Ledge => fill_rect(&mut st.terrain, 240, 289, 370, 400),
+        WayUp::Stairs => {
+            // 平台：`x ∈ [200, 269]`，顶在 y = 361，比墙顶高 10 行。
+            fill_rect(&mut st.terrain, 200, 269, 361, 400);
+            // 楼梯：`x = 279` 高 4 行，往左每 1 像素再高 4 行，到 `x = 270` 接上平台
+            // （4 行正好是走路上得去的最高一步，`sim::worm::MAX_STEP`）。
+            for x in 270..=279 {
+                let top = 397 - 4 * (279 - x);
+                fill_rect(&mut st.terrain, x, x, top, 400);
+            }
+        }
+    }
+    st.load_default_content();
+    st.weapons = WeaponTable::m2_default();
+    st.weapons.slots[5] = Weapon::DUD;
+    st.weapons.slots[6] = Weapon::DUD;
+    assert!(st.worms[0].place(&st.terrain, &st.rules, 300, 100));
+    st.worms[0].facing = 1;
+    assert!(st.worms[1].place(&st.terrain, &st.rules, 620, 100));
+    st.worms[1].facing = -1;
+
+    // 开局那一步：从 `init` 留下的 `Settling` 落进换手，轮到槽 0 ——
+    // 和真开局是同一条路，不是一个特例。
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    sim::sim_step(&mut st, &mut sc, &[], &mut ev);
+    assert_eq!(st.turn.index, 1);
+    assert!(st.turn.accepts_from(0) && !mid_prelude(&st));
+    st
+}
+
+/// "墙后"那一局只打这么久：第一个回合最晚在第 301 个 tick 超时，再加 60 个
+/// tick 的收尾。再往后是对面的事，和这条闸无关。
+const WALL_TICKS: u32 = 400;
+
+/// 打一局"墙后"场景：席位 0 是 bot（前奏开或关），席位 1 是基线。
+fn wall_game(preludes: bool, way_up: WayUp) -> (Box<State>, driver::Outcome) {
+    let mut cfg = small(u32::MAX);
+    cfg.preludes = preludes;
+    let start = wall_scene(way_up);
+    let o = driver::play_from(
+        wall_scene(way_up),
+        &[Seat::Bot(cfg), Seat::Baseline],
+        WALL_TICKS,
+    );
+    (start, o)
+}
+
+/// 把一局的日志从 `start` 开头放一遍，返回终局哈希。
+///
+/// 手搭的场景没有地图种子，走不了 [`sim::replay::replay`] 那条带着头部三道
+/// 校验的路；但喂帧的是同一个 [`sim::replay::drive`] —— 将来才生效的帧
+/// （走路松开那一帧）在这里也是等它的 tick 到了才喂。
+fn replayed_hash(start: &State, o: &driver::Outcome) -> u64 {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, o.ticks);
+    sim::hash::hash_state(&st)
+}
+
+/// 把一局的日志放一遍，数第 `turn` 个回合里 `team` 挨了多少伤害。
+///
+/// `Outcome::damage_taken` 是整局的合计，而"墙后"那条闸只该看 bot 的那一个
+/// 回合 —— 对面在**它自己的**回合里被自己那一炮溅到，不是 bot 的功劳。
+fn damage_in_turn(start: &State, o: &driver::Outcome, turn: u32, team: u8) -> i32 {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    let mut sum = 0;
+    while st.tick < o.ticks {
+        let mine = st.turn.index == turn;
+        let next = st.tick + 1;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, next);
+        if mine {
+            for e in ev.as_slice() {
+                let slot = e.slot as usize;
+                if e.kind == sim::EventKind::WormDamaged as u8
+                    && slot < sim::worm::MAX_WORMS
+                    && sim::worm::team_of(slot) == team
+                {
+                    sum += e.param;
+                }
+            }
+        }
+    }
+    sum
+}
+
+/// **墙后的敌人**：站着打不到，先动一步才打得到。
+///
+/// 判据分两半，缺一半这条闸就什么都没验：
+///
+/// 1. **前提**：关掉前奏（`preludes: false`），敌人一点血都不掉 —— 也就是说这个
+///    场景真的只有"先动"才解得开。前提不成立的话（比如有人把敌人挪近了，
+///    或者哪件新武器能越过那堵墙），下面那一半会在 bot 根本没动的情况下变绿。
+/// 2. 开着前奏：第一个回合里 bot **恰好动了一次**（数的是喂进 sim 的那份日志），
+///    而且**就在那一个回合里**敌人掉了血。
+///
+/// 它不断言动的是哪一步 —— 那是 bot 的选择（见本文件头注释）。
+#[test]
+fn a_prelude_reaches_the_enemy_behind_the_wall() {
+    let (start, still) = wall_game(false, WayUp::Ledge);
+    assert_eq!(still.preludes, 0);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy can be hit without moving, \
+         so this gate would prove nothing"
+    );
+
+    let (start, moved) = wall_game(true, WayUp::Ledge);
+    let per_turn = driver::preludes_per_turn(&start, &moved);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&1),
+        "the bot did not move exactly once before firing (per turn: {per_turn:?})"
+    );
+    assert!(
+        damage_in_turn(&start, &moved, 1, 1) > 0,
+        "the bot moved, but the enemy took no damage in that turn"
+    );
+    assert_eq!(
+        replayed_hash(&start, &moved),
+        moved.hash,
+        "the log of a game with a jump prelude does not replay to the same state"
+    );
+}
+
+/// **走上去才打得到**：同一个"墙后"的局面，但左边是一段楼梯（[`WayUp::Stairs`]）。
+///
+/// 后空翻往后飞的时候撞在楼梯侧面，只落到半截，从半截看不见墙后；走到顶要
+/// 30 tick。于是这里解得开的前奏只有**走**，而走和跳不一样 —— 它是两帧：
+/// 按下方向键，和 30 tick 之后的松开。这一条盯的就是走路特有的那一半。
+///
+/// 判据：
+///
+/// 1. 前提同"墙后"：关掉前奏，敌人不掉血。
+/// 2. 开着前奏：bot 按下一次方向键（`Move`，`x != 0`），在**更晚的一个 tick**
+///    松开（`Move`，`x == 0`），中间没有别的帧，然后才开火，而且敌人掉了血。
+///    松开那一帧丢了，虫子一直走过头、掉下平台，这一炮永远打不出去；来早了，
+///    它走不到顶。两种结果都是这一条红。
+/// 3. 这一局的日志从开局放一遍，哈希和 live 跑出来的相同 —— 一帧"将来才生效"
+///    的意图，在录像里也是等到它的 tick 才喂。
+#[test]
+fn a_walk_prelude_is_released_on_its_later_tick() {
+    let (start, still) = wall_game(false, WayUp::Stairs);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy can be hit without moving, \
+         so this gate would prove nothing"
+    );
+
+    let (start, moved) = wall_game(true, WayUp::Stairs);
+    let per_turn = driver::preludes_per_turn(&start, &moved);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&1),
+        "the bot did not move exactly once before firing (per turn: {per_turn:?})"
+    );
+
+    // bot（槽 0）这一局吐出来的帧。`decide` 按发出来的顺序给，驱动照 tick 喂，
+    // 所以这里既是"按下 → 松开 → 开火"的顺序，也是它们的 tick 的顺序。
+    let is_move =
+        |f: &InputFrame, held: bool| f.kind == sim::IntentKind::Move as u8 && (f.x != 0) == held;
+    let mine: Vec<InputFrame> = moved.log.iter().copied().filter(|f| f.slot == 0).collect();
+    let press = mine
+        .iter()
+        .position(|f| is_move(f, true))
+        .expect("the bot never pressed a direction key");
+    let release = mine
+        .iter()
+        .enumerate()
+        .find(|(i, f)| *i > press && is_move(f, false))
+        .map(|(i, _)| i)
+        .expect("the direction key was pressed and never released");
+    assert!(
+        mine[release].tick > mine[press].tick,
+        "the release was stamped in the same tick as the press: {:?}",
+        &mine[..=release]
+    );
+    assert_eq!(
+        release,
+        press + 1,
+        "something was sent between pressing and releasing: {:?}",
+        &mine[press..=release]
+    );
+    let fire = mine
+        .iter()
+        .position(|f| f.kind == sim::IntentKind::Fire as u8)
+        .expect("the bot never fired");
+    assert!(
+        mine[fire].tick > mine[release].tick,
+        "the shot was stamped before the key was released: {:?}",
+        &mine[press..=fire]
+    );
+    assert!(
+        damage_in_turn(&start, &moved, 1, 1) > 0,
+        "the bot walked, but the enemy took no damage in that turn"
+    );
+    assert_eq!(
+        replayed_hash(&start, &moved),
+        moved.hash,
+        "the log of a game with a walk prelude does not replay to the same state"
+    );
+}
+
+/// **只动一次**：一个回合里 bot 最多动一步，动完那一步接下来必须是开火。
+///
+/// 上半句数整局的日志（生成地图、两边都是 bot）：每个回合的前奏帧 ≤ 1。
+/// 下半句盯着一个**动是有好处**的局面（墙后那个场景）：第一步落地之后再调一次
+/// [`decide`]，它不许再动 —— 没有 `BotMemory` 里那句"这个回合已经动过了"，
+/// 落稳之后重新想一次会再想"再跳一下更好"，于是一直跳到回合超时，一炮不打。
+///
+/// 现在的分数只看伤害，所以生成地图上"站着就打得中"的回合 bot 不动 —— 整局
+/// 那一半要等位置价值（λ > 0）进来才真的有东西可数；在此之前它只保证
+/// "没有哪个回合动过两次"。
+#[test]
+fn a_turn_moves_at_most_once() {
+    let cfg = small(u32::MAX);
+    let sp = spec(0x5EED_0001);
+    let open = || {
+        let mut st = zeroed_box::<State>();
+        sim::replay::open(&mut st, &sp, MAPS[0]);
+        st
+    };
+    let seats = [Seat::Bot(cfg), Seat::Bot(cfg)];
+    let o = driver::play_from(open(), &seats, MAX_TICKS);
+    assert!(o.turns >= 2, "only {} turns happened", o.turns);
+    let per_turn = driver::preludes_per_turn(&open(), &o);
+    let twice = per_turn.iter().filter(|&&n| n > 1).count();
+    assert_eq!(twice, 0, "{twice} turns moved more than once: {per_turn:?}");
+
+    // 下半句：墙后那个场景里，动过一步之后的那次决策。
+    let (mut st, mut sc, mut ev, mut undo) =
+        (wall_scene(WayUp::Ledge), bufs().1, bufs().2, bufs().3);
+    let (mut mem, mut out) = (BotMemory::default(), Vec::new());
+    let first = {
+        let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
+        decide(&mut arena, &cfg, &mut mem, &mut out)
+    };
+    assert!(first.prelude, "the bot did not move in the wall scene");
+
+    // 把这一步真的走出来。帧的 tick 是相对偏移：照驱动的规矩，只喂"此刻"的。
+    let base = st.tick;
+    let mut guard = 0;
+    while (st.tick == base || mid_prelude(&st)) && st.turn.accepts_from(0) {
+        let n = out.iter().take_while(|f| f.tick + base <= st.tick).count();
+        ev.clear();
+        sim::sim_step(&mut st, &mut sc, &out[..n], &mut ev);
+        out.drain(..n);
+        guard += 1;
+        assert!(guard < WALL_TICKS, "the prelude never settled");
+    }
+    assert!(
+        st.turn.accepts_from(0) && !mid_prelude(&st),
+        "the turn ended before the bot could fire"
+    );
+
+    out.clear();
+    let second = {
+        let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
+        decide(&mut arena, &cfg, &mut mem, &mut out)
+    };
+    assert!(
+        !second.prelude,
+        "the bot tried to move a second time in the same turn (chose {:?})",
+        second.chosen
+    );
+    assert!(
+        out.iter().any(|f| f.kind == sim::IntentKind::Fire as u8),
+        "after moving once the bot did not fire: {out:?}"
+    );
+}
+
 // ── 不是闸：那几个数的来源 ──────────────────────────────────────
 
 /// 「要量的数」的来源。**不是闸** —— 没量过的数不写进判据，而量出来的数
@@ -502,12 +859,12 @@ fn measure_search_cost() {
     use std::time::Instant;
 
     for cfg in [small(grid()), BotConfig::default()] {
-        let (mut st, mut sc, mut ev, mut undo) = at_tick(7, Prefill::Zero);
+        let (mut st, mut sc, mut ev, mut undo) = at_tick(23, Prefill::Zero);
         let mut out = Vec::new();
         let t0 = Instant::now();
         let rep = {
             let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
-            decide(&mut arena, &cfg, &mut out)
+            decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out)
         };
         let dt = t0.elapsed();
         println!(

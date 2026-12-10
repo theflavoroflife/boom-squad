@@ -108,7 +108,9 @@ fn main() {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
-        preludes: true,
+        // 和 `BotConfig::default()` 同一条：一层的前奏搜索是 9 倍的推演，
+        // 等两层搜索量过代价再开。开了之后这里的数字要重新量。
+        preludes: false,
         position_weight: 2,
     };
     let grid = {
