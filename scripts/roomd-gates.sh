@@ -3,7 +3,7 @@
 # roomd-gates.sh —— M4 的闸表。
 #
 # 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 十八条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 十九条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -16,7 +16,7 @@
 #   ROOM_CHECK  room-check 的路径（默认 target/release/room-check）
 #   BOT_SEAT    bot-seat 的路径（默认 target/release/bot-seat）
 #   HZ          模拟频率（默认 120 —— 见下面那段"为什么不是 60"）
-#   BOT_HZ      bot 那三局的频率（默认 480 —— 见下面那段"为什么它更快"）
+#   BOT_HZ      bot 那几局的频率（默认 480 —— 见下面那段"为什么它更快"）
 #
 # ## 两种客户端，不是一种
 #
@@ -27,6 +27,7 @@
 #
 # 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
+# 第 39 条也是这一种（开火前先动一步的那一局）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -1477,6 +1478,65 @@ if [ "$RH" = "$GOLDEN" ]; then
 fi
 [ $cr -eq 1 ] && ok custom-rules "rules travelled in Welcome to a wasm and a native client, all on $RH (not golden)"
 
+# ── 39. bot-move ────────────────────────────────────────────────
+#
+# 两个 `bot-seat --preludes` 把一局打完。开火前先跳 / 先走的那几帧也要提前
+# `LEAD_TICKS` 盖戳，走路"松开"的那一帧盖在更远的 tick 上，而且**一个回合
+# 只动一次** —— 落稳之后那一次搜索不许再想"跳一下更好"（那会一直跳到回合
+# 超时，这一局就没有赢家）。这一条验的是联机那一侧：`crates/bot` 的闸里没有
+# 一个 socket，盖戳和等待都只在这儿发生。
+#
+# 判据 = 第 17 条的四条，加一条非空性：**每个 bot 至少动过一次**。没有它，
+# 两个从没想过要动的 bot 照样全绿，而这一条就什么都没验。
+#
+# 那一条会不会碰巧红（这一局正好没有值得先动的回合）？实测连打 12 局
+# （2026-12-10，本机 release）：每一局每个 bot 都是 2 次（7–8 次决策里）。
+
+port
+MV_REPLAY=$WORK/mv.wrpl
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-record "$MV_REPLAY" >"$WORK/mv.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 --preludes >"$WORK/mv.c0" 2>&1 &
+c0=$!
+timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --preludes >"$WORK/mv.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+mv=1
+zero bot-move "$srvcode" "roomd" || mv=0
+zero bot-move "$c0code" "seat 0 (bot)" || mv=0
+zero bot-move "$c1code" "seat 1 (bot)" || mv=0
+bot_endgame bot-move "$WORK/mv.srv" "$WORK/mv.c0" "$WORK/mv.c1" || mv=0
+# `bot      preludes N of M decisions` 那一行里的 N。
+moved=
+for f in c0 c1; do
+	n=$(grep -oE 'preludes [0-9]+' "$WORK/mv.$f" | tail -1 | cut -d' ' -f2)
+	if [ "${n:-0}" -ge 1 ]; then
+		moved="$moved $f=$n"
+	else
+		no bot-move "$f never moved before firing — the prelude path was not exercised"
+		mv=0
+	fi
+done
+MV_HASH=$(field "$WORK/mv.srv" hash)
+if [ -f "$MV_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$MV_REPLAY" \
+		-expect "$MV_HASH" >"$WORK/mv.replay" 2>&1
+	code=$?
+	zero bot-move "$code" "roomcli -replay" || mv=0
+	want bot-move "$WORK/mv.replay" "hash  $MV_HASH  OK" \
+		"the recording of a match with preludes did not replay to the same hash" || mv=0
+else
+	no bot-move "roomd never wrote $MV_REPLAY"
+	mv=0
+fi
+[ $mv -eq 1 ] && ok bot-move "$(field "$WORK/mv.srv" tick) ticks, winner=$(field "$WORK/mv.srv" winner), replayed to $MV_HASH, moved$moved"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -1484,4 +1544,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (18 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (19 green + 20 that had to be red)"

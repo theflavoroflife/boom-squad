@@ -38,7 +38,7 @@
 | `svc/pgschema` | **全部** PG 表的唯一迁移序列（`schema/00N_*.sql`，嵌进二进制） | Go + SQL |
 | `svc/econ` | 经济库（只有 PG 实现） | Go |
 | `content/` | 内容文件（装饰物 id 表，**只许追加**；规则文件示例 `rules-example.txt`） | 文本 |
-| `scripts/` | `roomd-gates.sh`（38 条联机闸）、`dev-match.sh`、`append-only.sh`、`matrix.sh` | bash |
+| `scripts/` | `roomd-gates.sh`（39 条联机闸）、`dev-match.sh`、`append-only.sh`、`matrix.sh` | bash |
 
 依赖方向：`core/ ← worms/ ← hosts/`，`core` 不许 import 游戏逻辑（CI 检查）。
 数据流：`match → battle → api`，battle 从不回头问 match（OVERVIEW §2）。
@@ -63,7 +63,7 @@ go run ./hosts/wazero-ffi -v      # 经 FFI；看 "golden m0" 那一行
 go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务的任何东西：闸表（本机约 4.5 分钟）
-bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
+bash scripts/roomd-gates.sh       # 最后一行必须是 "39 gates passed"
 ```
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -91,7 +91,7 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
 `hostSimVersion` —— 一起改；Go 侧的载荷镜像（`worms/msg.go`）和 Rust 侧
 （`crates/roomnet/src/wire.rs`）一起改；`roomd -sizes` 和 `wazero-ffi` 会抓漏改的那一边。
 
-## 5. 当前状态（2026-11-30）
+## 5. 当前状态（2026-12-10）
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
 等级分 + 战绩、装饰物 bitset）；M6 第一刀的玩法（击退、手雷弹跳、集束炸弹、岛屿地图 + 水、
@@ -107,11 +107,21 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
 5. Steam 用户说"先放一放"；之后选的是玩法：~~跳跃 + 空袭~~ ✅、~~传送~~ ✅。玩法方向还能做的：
-   ~~bot 搜空袭 / 传送~~ ✅；**下一刀：bot 学会跳 + 评估位置，设计在 `BOT-POSITION.md`（未实现）**；绳索等需要目标点的道具（`InputFrame.x/y` 就是为它们留的）
+   ~~bot 搜空袭 / 传送~~ ✅；~~bot 学会跳 + 评估位置（`BOT-POSITION.md`）~~ ✅
+   （2026-12-10；**位置价值的收益还没量出来**，见 `README.md`「位置价值」）。
+   **下一刀等用户选。** 候选：① 一组"虫子一开始站在水边、敌人打得到它"的场景，用来
+   量位置价值、定 λ（推荐 —— 现在这一项默认开着但没量出收益）；② 给 `bot-seat`
+   默认开前奏（先在 qemu / CI runner 上量一次决策的耗时）；③ 对手应着（一层
+   minimax，`BOT-POSITION.md` §3.3 的 v1）；④ 绳索等需要目标点的道具
+   （`InputFrame.x/y` 就是为它们留的）
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的，清单在 `README.md`「经济 → 待验证」）：
 经济 / 结算 / 等级分 / 装饰物的 PG 测试只在 CI 跑；§20.10 的配对验证（拆掉机制必须变红）
 没有为经济做；`apid` 的 HTTP 层没有测试；matchd → apid → roomd 端到端结算链路没有测试。
+bot 那一刀欠的（清单在 `README.md`「位置价值 → 待验证」）：位置价值的收益；"墙后"那条闸
+的变异（去掉前奏层）；`bot-seat --preludes` 在 qemu / CI runner 上的耗时（闸表第 39 条在 CI 上也还没跑过）；
+`bot-match --vs old` / `--islands` 没有接进 CI（CI 只跑 `cargo test`、不带这两个开关的
+`bot-match --seeds 8` 和闸表）。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -139,6 +149,11 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "38 gates passed"
     golden）。看到 `rejects` 比预期多一帧，先怀疑负载，在空机器上重跑。
 11. **bot 的默认预算必须盖得住默认网格**（加武器网格就涨）。写死的预算会让后几把
     武器根本不被搜、而什么都不红 —— 现在有测试钉着。
+12. **变异验证要读失败的那一行，不能只看"变红了"。** 把位置项换成 `0 // MUTATION`
+    得到的是一个编译错误（E0689，字面量类型不明），不是红 —— 写成 `0i32` 才是真的红。
+    另外闸表在跑的时候**不要改 `scripts/roomd-gates.sh`**：bash 是边读边执行的。
+13. **Python 补丁脚本里的 `\\n` / 行尾反斜杠不可靠**（heredoc 转义层层叠加）：改 Rust
+    字符串表这种带 `\n\` 的文本用编辑工具，逐处改。
 
 ## 7. 和用户合作的方式
 
