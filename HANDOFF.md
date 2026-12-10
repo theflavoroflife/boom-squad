@@ -107,10 +107,11 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "39 gates passed"
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
 5. Steam 用户说"先放一放"；之后选的是玩法：~~跳跃 + 空袭~~ ✅、~~传送~~ ✅。玩法方向还能做的：
-   ~~bot 搜空袭 / 传送~~ ✅；~~bot 学会跳 + 评估位置（`BOT-POSITION.md`）~~ ✅
-   （2026-12-10；**位置价值的收益还没量出来**，见 `README.md`「位置价值」）。
-   **下一刀等用户选。** 候选：① 一组"虫子一开始站在水边、敌人打得到它"的场景，用来
-   量位置价值、定 λ（推荐 —— 现在这一项默认开着但没量出收益）；② 给 `bot-seat`
+   ~~bot 搜空袭 / 传送~~ ✅；~~bot 学会跳 + 评估位置（`BOT-POSITION.md`）~~ ✅；
+   ~~量位置价值、定 λ~~ ✅（2026-12-10：**开着不赚，默认改成 λ = 0**，代码留着；
+   数在 `BOT-POSITION.md` §8）。**下一刀等用户选。** 候选：① 位置价值换一种形状
+   再量（只在伤害相同的候选之间当次序，或者把危险特征改成"离最近的落水点多远"；
+   推荐 —— 量具已经有了：`bot-match --foe-position-weight 0`）；② 给 `bot-seat`
    默认开前奏（先在 qemu / CI runner 上量一次决策的耗时）；③ 对手应着（一层
    minimax，`BOT-POSITION.md` §3.3 的 v1）；④ 绳索等需要目标点的道具
    （`InputFrame.x/y` 就是为它们留的）
@@ -118,10 +119,11 @@ bash scripts/roomd-gates.sh       # 最后一行必须是 "39 gates passed"
 **欠下的验证**（"先快速开发、验证靠后"时期留下的，清单在 `README.md`「经济 → 待验证」）：
 经济 / 结算 / 等级分 / 装饰物的 PG 测试只在 CI 跑；§20.10 的配对验证（拆掉机制必须变红）
 没有为经济做；`apid` 的 HTTP 层没有测试；matchd → apid → roomd 端到端结算链路没有测试。
-bot 那一刀欠的（清单在 `README.md`「位置价值 → 待验证」）：位置价值的收益；"墙后"那条闸
-的变异（去掉前奏层）；`bot-seat --preludes` 在 qemu / CI runner 上的耗时（闸表第 39 条在 CI 上也还没跑过）；
-`bot-match --vs old` / `--islands` 没有接进 CI（CI 只跑 `cargo test`、不带这两个开关的
-`bot-match --seeds 8` 和闸表）。
+bot 那几刀欠的（清单在 `README.md`「位置价值 → 待验证」）：位置价值换一种形状还亏不亏；
+两条新闸（数淹死、抬高水面）的变异；"墙后"那条闸的变异（去掉前奏层）；
+`bot-seat --preludes` 在 qemu / CI runner 上的耗时（闸表第 39 条在 CI 上也还没跑过）；
+`bot-match --vs old` / `--foe-position-weight` / `--islands` 没有接进 CI（CI 只跑 `cargo test`、
+不带这些开关的 `bot-match --seeds 8` 和闸表）。
 
 ## 6. 踩过的坑（别再踩一遍）
 

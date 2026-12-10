@@ -287,7 +287,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 盖出去的戳会落到下一个回合里。所以闸表里要用它得配 `--nodes`，
         // 或者只在本机跑。
         preludes: a.preludes,
-        position_weight: 2,
+        // 和 `BotConfig::default()` 同一个值（位置价值默认关着，量过 —— 见
+        // `bot::BotConfig::position_weight`）。以前这里手抄着一个 2，默认值
+        // 改了它不会跟着变。
+        position_weight: BotConfig::default().position_weight,
     };
     let grid = bot::search_size(c.state(), &cfg);
 

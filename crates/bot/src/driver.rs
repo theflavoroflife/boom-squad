@@ -57,6 +57,12 @@ pub struct Outcome {
     /// "我打出的"，而事件里没有"谁打的"这个字段（`Event` 的 `slot` 是
     /// 受害者）。
     pub damage_taken: [i32; MAX_TEAMS],
+    /// 每队有几只虫子淹死了（死因 `DEATH_WATER`，别的死法不算）。
+    ///
+    /// 淹死在 [`Self::damage_taken`] 里已经是"挨了剩下的全部血"，这里单独数，
+    /// 是因为位置价值防的就是这一种死：`bot-match` 用它判断一组图上"站在
+    /// 水边"到底有没有代价 —— 没有虫子淹死的图，量不出位置价值的好坏。
+    pub drowned: [u32; MAX_TEAMS],
     /// 获胜队伍，`-1` = 打到上限还没结束。
     pub winner: i32,
     pub nodes: u32,
@@ -77,6 +83,33 @@ pub fn play(spec: &SimSpec, map_seed: u64, seats: &[Seat], max_ticks: u32) -> Ou
     play_from(state, seats, max_ticks)
 }
 
+/// 开局，但水面换一条线：默认内容，只改 `water_y`。
+///
+/// 等价于一份只写了 `water_y = N` 的规则文件 —— 所以走
+/// [`sim::replay::open_with_content`]，内容照常先验，越界的线（`< 0` 或者
+/// `>= WORLD_H`）是 `Err`。`0` 在规则表里是合法的，意思是"没有水"；要一条真的
+/// 水面，调用方自己拒它。图上没有水的话这条线也不起作用
+/// （[`State::water_level`] 还是 0），调用方自己选有水的图。
+///
+/// 摆位不看水面（[`State::place_worms`] 只读地形），所以这个开局和 [`play`] 的
+/// 开局是同一张图、同一个摆位，只是虫子离水更近了。`bot-match --water-y` 用它
+/// 量"位置价值在水边值不值"：默认的岛屿图上最低的地离水面也有 44 行，
+/// 位置价值里最大的那一项只在 44..96 行之间变，只能当个平局裁决。
+///
+/// 返回的开局交给 [`play_from`]；查日志用 [`replayed_hash`]（这里没有
+/// "地图种子 ⇒ 开局"那层关系，[`replay_log`] 的头部校验走不了）。
+pub fn open_water(
+    spec: &SimSpec,
+    map_seed: u64,
+    water_y: i32,
+) -> Result<Box<State>, sim::content::ContentError> {
+    let mut content = sim::content::Content::default_content();
+    content.rules.water_y = water_y;
+    let mut state = zeroed_box::<State>();
+    sim::replay::open_with_content(&mut state, spec, map_seed, &content)?;
+    Ok(state)
+}
+
 /// 从一个**已经摆好的局面**开打（手搭的场景走这里，[`play`] 最后也走这里）。
 ///
 /// 调用方交出这个局面的所有权；想留一份开局的，自己再搭一份 —— `State`
@@ -93,6 +126,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         ticks: 0,
         turns: 0,
         damage_taken: [0; MAX_TEAMS],
+        drowned: [0; MAX_TEAMS],
         winner: -1,
         nodes: 0,
         unknown: 0,
@@ -173,6 +207,12 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         out.damage_taken[t] = out.damage_taken[t].saturating_add(e.param);
                     }
                 }
+                Some(EventKind::WormDied) => {
+                    let slot = e.slot as usize;
+                    if e.param == sim::worm::DEATH_WATER && slot < sim::worm::MAX_WORMS {
+                        out.drowned[sim::worm::team_of(slot) as usize] += 1;
+                    }
+                }
                 Some(EventKind::GameOver) => {
                     out.winner = e.param;
                     over = true;
@@ -249,4 +289,19 @@ pub fn replay_log(spec: &SimSpec, map_seed: u64, out: &Outcome) -> (u64, Result<
     let played = replay::replay(&h, &out.log, &mut state, &mut scratch, &mut events)
         .map_err(|e| format!("{e:?}"));
     (recorded, played)
+}
+
+/// 把一局的日志从 `start` 开头放一遍，返回终局哈希。
+///
+/// 给**没有地图种子**的开局用：手搭的场景，以及 `bot-match` 抬高水面的那些局
+/// （它们的开局不是 `spec` + 种子的函数）。走不了 [`sim::replay::replay`] 那条
+/// 带着头部三道校验的路；但喂帧的是同一个 [`sim::replay::drive`] —— 将来才生效的
+/// 帧（走路松开那一帧）在这里也是等它的 tick 到了才喂。
+pub fn replayed_hash(start: &State, out: &Outcome) -> u64 {
+    let mut state = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *state).copy_from_slice(bytemuck::bytes_of(start));
+    let mut scratch = zeroed_box::<Scratch>();
+    let mut events = zeroed_box::<EventSink>();
+    replay::drive(&mut state, &mut scratch, &mut events, &out.log, out.ticks);
+    hash_state(&state)
 }

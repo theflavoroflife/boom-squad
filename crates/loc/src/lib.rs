@@ -133,6 +133,11 @@ pub enum Msg {
     CheckUsage,
     DevUsage,
     MatchUsage,
+    // ── bot-match 的参数 ──
+    /// `--vs` 和 `--foe-position-weight` 一起给了
+    MatchBothFoes,
+    /// `{0}` = 用户给的那条水面，`{1}` = 上界（世界的高度）
+    MatchBadWater,
 
     // ── sim-check 的诊断 ────────────────────────────────────────
     HintUnwrittenScratch,
@@ -251,8 +256,8 @@ impl Msg {
             ],
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old] [--position-weight N] [--islands] \
-                 [-v|--verbose] [--lang en|zh]\n\
+                 [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
+                 [--islands] [--water-y N] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
                  rollout search beats its opponent, and that the intent log of\n\
@@ -262,27 +267,46 @@ impl Msg {
                  by a wide margin. --vs old is the previous bot (it never moves\n\
                  before firing and scores damage only): the new one must win at\n\
                  least as many games and deal at least as much damage.\n\
+                 --foe-position-weight N makes the opponent the same bot with\n\
+                 another position weight: that run measures the position term\n\
+                 alone.\n\
                  \n\
                  --islands plays maps with water: only there does standing near\n\
-                 the water cost something.\n\
+                 the water cost something. --water-y N puts the water line at\n\
+                 row N (on islands the default is 472): same maps, same worm\n\
+                 positions, closer to the water.\n\
                  \n\
                  The search runs outside the determinism boundary, so what has to\n\
                  reproduce is the intents it emits -- not the thinking behind them.\n\
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old] [--position-weight N] [--islands] \
-                 [-v|--verbose] [--lang en|zh]\n\
+                 [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
+                 [--islands] [--water-y N] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
                  以及每一局的意图日志能不能放回同一个终局哈希。\n\
                  \n\
                  --vs baseline（默认）是固定角度的基线：必须大幅赢得过它。\n\
                  --vs old 是上一版的 bot（开火前不动、分数只看伤害）：新 bot\n\
-                 的胜场不能少于它，打出的伤害也不能少于它。--islands 打有水的\n\
-                 岛屿图：只有在那上面，「站在水边」才是一件有代价的事。\n\
+                 的胜场不能少于它，打出的伤害也不能少于它。--foe-position-weight N\n\
+                 让对手变成同一个 bot、只换一个位置价值的权重：那一跑量的是\n\
+                 位置价值这一项本身。\n\
+                 \n\
+                 --islands 打有水的岛屿图：只有在那上面，「站在水边」才是一件有\n\
+                 代价的事。--water-y N 把水面挪到第 N 行（岛屿图上默认是 472，\n\
+                 这个数越小水面越高）：图和虫子的摆位都不变，只是离水更近。\n\
                  \n\
                  搜索在确定性边界之外，所以必须可复现的是它**吐出的意图**，\n\
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
+            ],
+            Msg::MatchBothFoes => [
+                "^ --vs and --foe-position-weight each choose the opponent: give \
+                 only one of them.",
+                "↑ --vs 和 --foe-position-weight 都是选对手的：只能给其中一个。",
+            ],
+            Msg::MatchBadWater => [
+                "^ --water-y needs a row inside the world (1..{1}); got {0}.",
+                "↑ --water-y 要的是世界之内的一行（1..{1}）；给的是 {0}。",
             ],
 
             // ── sim-check 的诊断 ──
@@ -445,6 +469,12 @@ mod tests {
             Msg::LangUnknown,
             Msg::CheckUsage,
             Msg::DevUsage,
+            Msg::MatchUsage,
+            Msg::MatchBothFoes,
+            Msg::MatchBadWater,
+            Msg::MatchHintWeak,
+            Msg::MatchHintStalled,
+            Msg::MatchHintNotBetter,
             Msg::HintUnwrittenScratch,
             Msg::HintPhysicsChanged,
             Msg::GoldenSkipped,

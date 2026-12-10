@@ -17,6 +17,10 @@
 //! 而且每一条都另有一半防"什么都没验"：要么先把被验的能力关掉、确认同一个
 //! 局面里那件事不发生，要么先数出它真的发生过。
 //!
+//! 位置价值**默认关着**（量出来开着不赚，见 `README.md`「位置价值」），所以
+//! "水边"和"不自伤"两条用的是把它打开的配置（[`valuing_position`]）——
+//! 它们验的是"开着的时候做对了什么"，不是默认配置。
+//!
 //! ## 预算一律按节点数
 //!
 //! 不按墙上时间。arm64 那一列整套 `cargo test` 都跑在
@@ -49,8 +53,22 @@ fn small(budget: u32) -> BotConfig {
         power_levels: 3,
         target_columns: 8,
         preludes: true,
-        position_weight: 2,
+        // 和默认配置同一个值：位置价值默认关着（量过，见 `README.md`「位置价值」）。
+        // 要开着的那两条闸用 [`valuing_position`]。
+        position_weight: BotConfig::default().position_weight,
     }
+}
+
+/// "水边"和"不自伤"两条闸用的配置：[`small`] 的网格，**位置价值开着**（λ = 1/8）。
+///
+/// 默认配置里这一项是关着的 —— 量出来开着不赚（`POSITION_WEIGHT` 上面的注释）。
+/// 这两条闸验的不是默认配置，是"开着的时候它做对了什么"：站在水边会走开、
+/// 不为位置那一项擦伤自己。用 [`small`] 的话它们两条都空过：一个不看位置的
+/// bot 本来就不动、也不自伤。
+fn valuing_position(budget: u32) -> BotConfig {
+    let mut cfg = small(budget);
+    cfg.position_weight = 2;
+    cfg
 }
 
 /// 默认预算盖得住默认搜索。搜索是数出来的（武器表一变它就变），预算是写死的 ——
@@ -678,17 +696,12 @@ fn wall_game(preludes: bool, way_up: WayUp) -> (Box<State>, driver::Outcome) {
     (start, o)
 }
 
-/// 把一局的日志从 `start` 开头放一遍，返回终局哈希。
+/// 把一局的日志从 `start` 开头放一遍，返回终局哈希（[`driver::replayed_hash`]）。
 ///
 /// 手搭的场景没有地图种子，走不了 [`sim::replay::replay`] 那条带着头部三道
-/// 校验的路；但喂帧的是同一个 [`sim::replay::drive`] —— 将来才生效的帧
-/// （走路松开那一帧）在这里也是等它的 tick 到了才喂。
+/// 校验的路；`bot-match` 抬高水面的那些局同理。
 fn replayed_hash(start: &State, o: &driver::Outcome) -> u64 {
-    let mut st = zeroed_box::<State>();
-    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
-    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
-    sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, o.ticks);
-    sim::hash::hash_state(&st)
+    driver::replayed_hash(start, o)
 }
 
 /// 把一局的日志放一遍，数第 `turn` 个回合里 `team` 挨了多少伤害。
@@ -1091,7 +1104,7 @@ fn a_worm_by_the_water_moves_away_when_nothing_is_worth_shooting() {
         let start = water_scene(teleport);
         let o = driver::play_from(
             water_scene(teleport),
-            &[Seat::Bot(small(u32::MAX)), Seat::Baseline],
+            &[Seat::Bot(valuing_position(u32::MAX)), Seat::Baseline],
             WALL_TICKS,
         );
         assert_eq!(
@@ -1126,7 +1139,7 @@ fn a_worm_by_the_water_moves_away_when_nothing_is_worth_shooting() {
 ///
 /// 血少的虫子位置权重更大（[`bot::position_value`]）。那个权重要是取**推演结束时**
 /// 的血，一发擦伤自己的炮就把虫子压过线、位置价值翻倍 —— 台地上那一份 93 像素
-/// 按默认的 λ 值 11 点血，自伤 5 点以内的炮都成了赚钱的买卖。所以权重只认推演
+/// 按 λ = 1/8 值 11 点血，自伤 5 点以内的炮都成了赚钱的买卖。所以权重只认推演
 /// **之前**的血：位置那一项量的是"站的地方变了"，不是"虫子变脆了"。
 ///
 /// 前提是只看伤害的 bot 在同一个局面里一点血都不掉 —— 也就是说这里没有任何
@@ -1151,7 +1164,7 @@ fn position_value_does_not_pay_for_hurting_your_own_worm() {
          so this gate would prove nothing"
     );
 
-    let mut cfg = small(u32::MAX);
+    let mut cfg = valuing_position(u32::MAX);
     cfg.preludes = false;
     let o = driver::play_from(
         plateau_scene(),
@@ -1168,6 +1181,94 @@ fn position_value_does_not_pay_for_hurting_your_own_worm() {
         replayed_hash(&start, &o),
         o.hash,
         "this turn does not replay"
+    );
+}
+
+/// "水边"那张图，两只虫子都活不过第一步，而且**死法不同**（见
+/// [`only_worms_that_drowned_are_counted_as_drowned`]）。
+fn two_deaths_scene() -> Box<State> {
+    let mut st = water_game(400, 100, false);
+    // 世界底边之外：第一步就掉出世界（`DEATH_VOID`）。
+    st.worms[0].y = sim::state::WORLD_H as i16;
+    // 水面之下：第一步就淹死（`DEATH_WATER`）。它脚下是台地的实心格，所以它不会掉。
+    st.worms[1].y = (WATER_Y + 4) as i16;
+    st
+}
+
+/// **淹死的按队数**：[`driver::Outcome::drowned`] 只数淹死的虫子，别的死法不算。
+///
+/// 两只虫子同一步死，一掉出世界、一淹死。于是"两只都死了"和"只有一只是淹死的"
+/// 在同一局里分得开 —— 一个把所有死亡都数成淹死的实现过不了这条闸。
+/// `bot-match` 靠这个数判断一组图上"站在水边"到底有没有代价。
+#[test]
+fn only_worms_that_drowned_are_counted_as_drowned() {
+    let o = driver::play_from(
+        two_deaths_scene(),
+        &[Seat::Baseline, Seat::Baseline],
+        WALL_TICKS,
+    );
+    assert_eq!(
+        o.damage_taken[0], 100,
+        "the worm out of the world did not die"
+    );
+    assert_eq!(
+        o.damage_taken[1], 100,
+        "the worm under the water did not die"
+    );
+    assert_eq!(o.drowned[0], 0, "falling out of the world is not drowning");
+    assert_eq!(o.drowned[1], 1);
+}
+
+/// **抬高水面，摆位不变**：[`driver::open_water`] 的开局和默认开局是同一张图、
+/// 同一个摆位，只有水面那一条线挪了。
+///
+/// `bot-match --water-y` 用它量"位置价值在水边值不值"。摆位要是跟着水面变
+/// （比如将来的摆位避开浅滩），量出来的就是"换了一种摆位"，不是"同一些虫子
+/// 离水更近"。
+///
+/// 另一半：越界的线被拒 —— 这个开局等价于一份只改了 `water_y` 一行的规则文件，
+/// 内容照常先验（[`sim::content::Content::validate`]）。
+#[test]
+fn raising_the_water_leaves_the_worms_where_they_were() {
+    let sp = spec(0x5EED_0001);
+    let seed = sim::terrain::MapKind::seed(sim::terrain::MapKind::Islands, MAPS[0]);
+    let mut plain = zeroed_box::<State>();
+    sim::replay::open(&mut plain, &sp, seed);
+    assert!(
+        plain.water_level() > 0,
+        "precondition broken: this map has no water"
+    );
+    assert!(
+        plain.worms.iter().any(|w| w.alive != 0),
+        "precondition broken: no worm was placed, so the loop below would check nothing"
+    );
+
+    // 水面抬高 20 行：到不了最低的那块地（地表最低在 y = 428，默认水面在 472）。
+    let water_y = plain.water_level() - 20;
+    let raised =
+        driver::open_water(&sp, seed, water_y).expect("a water line inside the world is valid");
+    assert_eq!(raised.water_level(), water_y);
+    for slot in 0..sim::worm::MAX_WORMS {
+        let (a, b) = (plain.worms[slot], raised.worms[slot]);
+        assert_eq!(b.alive, a.alive, "slot {slot}: alive differs");
+        if a.alive != 0 {
+            assert_eq!((b.x, b.y), (a.x, a.y), "slot {slot}: placed differently");
+            assert!(
+                i32::from(b.y) < water_y,
+                "slot {slot} starts under the water: it would drown on its first step"
+            );
+        }
+    }
+
+    // `0` 在规则表里是合法的，意思是"没有水"（[`State::water_level`]）——
+    // 所以这里不拿它当越界，拒它的是 `bot-match --water-y` 自己。
+    assert!(
+        driver::open_water(&sp, seed, -1).is_err(),
+        "a water line above the top of the world is not valid content"
+    );
+    assert!(
+        driver::open_water(&sp, seed, sim::state::WORLD_H).is_err(),
+        "a water line at the bottom edge of the world is not valid content"
     );
 }
 

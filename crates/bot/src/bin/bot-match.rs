@@ -6,7 +6,7 @@
 //! match    map 0xa17e0001  bot seat 1  winner team  1  turns   7  nodes   5312  unknown   0  OK
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
-//! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45  OK
+//! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
 //! ```
 //!
@@ -17,17 +17,25 @@
 //! | `replay` | bot **吐出的意图**能不能原样放回来 | 这是确定性那一侧的事。一个很弱的 bot 也该通过 |
 //! | `strength` | 搜索比对手强吗 | 这是"它在下棋"那一侧的事。一个永远 `EndTurn` 的 bot 通过上一行，栽在这一行 |
 //!
-//! `strength` 的对手有两个（`--vs`），判据也跟着换：
+//! `strength` 的对手有三个（`--vs` 和 `--foe-position-weight`），判据也跟着换：
 //!
-//! | `--vs` | 对手 | 判据 |
+//! | 开关 | 对手 | 判据 |
 //! |---|---|---|
-//! | `baseline`（默认） | 固定角度 + 默认力度 | 胜场 ≥ 3/4，伤害 > 4 倍 |
-//! | `old` | 上一版的 bot：开火前不动，分数只看伤害 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--vs baseline`（默认） | 固定角度 + 默认力度 | 胜场 ≥ 3/4，伤害 > 4 倍 |
+//! | `--vs old` | 上一版的 bot：开火前不动，分数只看伤害 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--foe-position-weight N` | **同一个 bot**，只把 λ 换成另一个数 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //!
-//! 第二行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
-//! bot 弄弱。`--position-weight` 和 `--islands` 是为它配的两个旋钮：前者调位置价值
-//! 的权重 λ，后者换到有水的图 —— 默认那类图没有水，位置价值里最大的那一项
-//! 在那儿是个常数（见 [`map_seed`]）。
+//! 后两行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
+//! bot 弄弱。`--position-weight`、`--islands` 和 `--water-y` 是为它们配的三个旋钮：
+//! 第一个调位置价值的权重 λ，后两个换到有水的图、再把水面往上挪 —— 默认那类图没有
+//! 水，位置价值里最大的那一项在那儿是个常数（见 [`map_seed`]）；而默认的岛屿图上
+//! 最低的地离水面也有 44 行，那一项只在 44..96 行之间变。
+//!
+//! `--water-y N` 的开局等价于一份只写了 `water_y = N` 的规则文件
+//! （[`driver::open_water`]）：同一张图、同一个摆位，只是虫子离水更近。`-v` 的
+//! `start` 那一行打印每只虫子开局时离水面多少行 —— 一组图上要是没有虫子站在水边、
+//! 整跑也没有虫子淹死（`strength` 行的 `lost to water`），位置价值的好坏在这一跑里
+//! 就量不出来。
 //!
 //! ## 为什么它是一个 bin，而不只是 `tests/bot.rs` 里的一条
 //!
@@ -46,12 +54,19 @@
 //! `RESULT`）和判定词（`OK` / `FAIL` / `PASS` / `DIVERGED` / `WEAK`）
 //! **不随语言变**，CI 要 grep 它们。只有散文走 `loc`。
 //!
-//! ## 这个 bin 分不出的那件事
+//! ## 把位置价值单独拿出来量
 //!
 //! `--vs old` 的对手和新 bot 差着**两样**（不先动、分数里没有位置价值），所以它量的是
-//! 两样合起来好不好。要把它们分开，把新 bot 的 `--position-weight` 调成 0 再打一遍：
-//! 那一跑量的是"只加前奏"。实测（2026-12-10，32 图 × 2 边，岛屿图）两跑都是 43 : 21 ——
-//! 位置价值在随机对局里**没有量出收益**（见 `BotConfig::position_weight`）。
+//! 两样合起来好不好。只量位置价值，用 `--foe-position-weight 0`：对手是同一个 bot，
+//! 只把这一项关掉，两个开关（它和 `--vs`）一起给是用法错误。
+//!
+//! 最先做的那次对照是笨办法：`--vs old` 打两遍，新 bot 的 `--position-weight` 一次是
+//! 1/8、一次是 0。实测（2026-12-10，32 图 × 2 边，岛屿图）两跑都是 43 : 21 ——
+//! 收益没有量出来。换成这个对手、再用 `--islands` / `--water-y` 把虫子放到水边之后
+//! （同一天，128 图 × 2 边 = 256 局一格），量出来的是**亏**：岛屿图上 λ = 1/8 / 1/2 / 2
+//! 的净伤害（打出 − 挨）是 −832 / −576 / −975，水面抬到第 440 行是 −1,433 / −1,161 /
+//! −693，胜场都在 125 : 131 和 130 : 126 之间。于是默认值改成了 0（见
+//! `BotConfig::position_weight`）；整张表在 `BOT-POSITION.md` §8。
 
 use loc::{fmt1, fmt2, Lang, Msg};
 
@@ -93,6 +108,20 @@ fn map_seed(i: u32, islands: bool) -> u64 {
 /// 两边各取一套种子的话，两边的数字就只是碰巧都挺好看。
 const SIM_SEED: u64 = 0x5EED_0001;
 
+/// 对手是谁。`--vs` 选前两个，`--foe-position-weight` 选第三个；两边一起给是用法错误。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Foe {
+    /// 固定角度 + 默认力度。
+    Baseline,
+    /// 上一版的 bot：开火前不动，分数只看伤害。
+    Old,
+    /// **同一个 bot**，只把位置价值的权重 λ 换成另一个数。
+    ///
+    /// 两边只差这一项，于是这一跑量出来的差别只可能来自它。上一版的 bot
+    /// （[`Foe::Old`]）差着两样，量不出这个。
+    Position(u16),
+}
+
 fn main() {
     let mut seeds: u32 = 4;
     // 0 = 整张网格（数出来的，不是写死的 —— 写死的 81 在加武器那天过期过：网格
@@ -101,10 +130,13 @@ fn main() {
     let mut max_ticks: u32 = 12_000;
     // `--islands`：打有水的岛屿图，而不是经典图。
     let mut islands = false;
-    // 对手：`false` = 固定角度的基线，`true` = 上一版的 bot（`--vs old`）。
-    let mut vs_old = false;
+    let mut vs: Option<Foe> = None;
     // 位置价值的权重 λ = N / 16。`None` = 默认值。
     let mut position_weight: Option<u16> = None;
+    let mut foe_position_weight: Option<u16> = None;
+    // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
+    // 这条线在那儿不起作用。
+    let mut water_y: Option<i32> = None;
     let mut verbose = false;
 
     // 手写参数解析，照 `sim-check` 的先例：几个 flag 不值得一个依赖。
@@ -125,19 +157,30 @@ fn main() {
             "--budget" => budget = num(&mut it, "--budget", lang),
             "--max-ticks" => max_ticks = num(&mut it, "--max-ticks", lang),
             "--islands" => islands = true,
-            "--vs" => match it.next().as_deref() {
-                Some("baseline") => vs_old = false,
-                Some("old") => vs_old = true,
-                other => die(
-                    &fmt1(
-                        Msg::ArgUnknown.get(lang),
-                        &format!("--vs {}", other.unwrap_or("")),
+            "--vs" => {
+                vs = Some(match it.next().as_deref() {
+                    Some("baseline") => Foe::Baseline,
+                    Some("old") => Foe::Old,
+                    other => die(
+                        &fmt1(
+                            Msg::ArgUnknown.get(lang),
+                            &format!("--vs {}", other.unwrap_or("")),
+                        ),
+                        lang,
                     ),
-                    lang,
-                ),
-            },
+                })
+            }
             "--position-weight" => {
                 position_weight = Some(num(&mut it, "--position-weight", lang).min(65_535) as u16)
+            }
+            "--foe-position-weight" => {
+                foe_position_weight =
+                    Some(num(&mut it, "--foe-position-weight", lang).min(65_535) as u16)
+            }
+            "--water-y" => {
+                let wy = num(&mut it, "--water-y", lang);
+                water_y = Some(i32::try_from(wy).unwrap_or(i32::MAX));
+                islands = true;
             }
             "-v" | "--verbose" => verbose = true,
             "-h" | "--help" => {
@@ -162,18 +205,45 @@ fn main() {
         preludes: true,
         position_weight: position_weight.unwrap_or_else(|| BotConfig::default().position_weight),
     };
-    // `--vs old` 的对手：和 bot **只差两个开关** —— 不先动、分数只看伤害 ——
-    // 于是这一跑量出来的差别只可能来自这两样。
-    let foe = if vs_old {
-        Seat::Bot(BotConfig {
+    // 两个开关都是选对手的：一起给，没人说得清这一跑的对手是谁。
+    let foe_kind = match (vs, foe_position_weight) {
+        (Some(f), None) => f,
+        (None, Some(w)) => Foe::Position(w),
+        (None, None) => Foe::Baseline,
+        (Some(_), Some(_)) => die(Msg::MatchBothFoes.get(lang), lang),
+    };
+    // `0` 在规则表里是"没有水"，不是一条水面；越界的线会被内容校验拒掉，
+    // 但那是在跑第一局的时候 —— 参数错误该在跑之前说。
+    if water_y.is_some_and(|wy| wy <= 0 || wy >= sim::state::WORLD_H) {
+        die(
+            &fmt2(
+                Msg::MatchBadWater.get(lang),
+                &water_y.unwrap_or_default().to_string(),
+                &sim::state::WORLD_H.to_string(),
+            ),
+            lang,
+        );
+    }
+
+    // 对手和 bot 差几样，就是每一种对手的定义：`old` 差两样（不先动、分数只看伤害），
+    // `Position` 只差 λ 一样 —— 于是量出来的差别只可能来自差的这几样。
+    let foe = match foe_kind {
+        Foe::Baseline => Seat::Baseline,
+        Foe::Old => Seat::Bot(BotConfig {
             preludes: false,
             position_weight: 0,
             ..cfg
-        })
-    } else {
-        Seat::Baseline
+        }),
+        Foe::Position(w) => Seat::Bot(BotConfig {
+            position_weight: w,
+            ..cfg
+        }),
     };
-    let foe_name = if vs_old { "old" } else { "baseline" };
+    let foe_name = match foe_kind {
+        Foe::Baseline => "baseline".to_string(),
+        Foe::Old => "old".to_string(),
+        Foe::Position(w) => format!("bot(position-weight {w})"),
+    };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
         sim::replay::open(&mut st, &spec(), map_seed(0, islands));
@@ -181,9 +251,10 @@ fn main() {
     };
 
     let shown = if budget == 0 { grid as u32 } else { budget };
+    let water = water_y.map_or_else(String::new, |wy| format!("  water-y {wy}"));
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}  lang={}",
+         position-weight {}{water}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
@@ -205,6 +276,10 @@ fn main() {
     let mut bot_dealt = 0i64;
     let mut foe_dealt = 0i64;
     let mut stalled = 0u32;
+    // 两边各有几只虫子淹死。位置价值防的就是这一种死：两跑都是 0 的话，
+    // 这一组图量不出它的好坏（见模块头注释）。
+    let mut bot_lost = 0u32;
+    let mut foe_lost = 0u32;
     let mut tiles_peak = 0u32;
     // bot 每次开火选的是哪把（它每一发前都发一帧 `select`）。平衡性报告用：
     // 一把从来没被选过的武器，要么是没被搜到，要么是它不值得用。
@@ -213,15 +288,23 @@ fn main() {
     for i in 0..seeds {
         let seed = map_seed(i, islands);
         let sp = spec();
+        if verbose {
+            println!(
+                "start    map {seed:#x}  above water  {}",
+                above_water(&opening(&sp, seed, water_y, lang))
+            );
+        }
         // 每张地图打两局，bot 换边。先手优势（先开一炮）和"搜索比对手强"
         // 是两件事，不换边的话它们混在同一个数里。
         for bot_seat in 0..2usize {
             let mut seats = [foe, foe];
             seats[bot_seat] = Seat::Bot(cfg);
-            let o = driver::play(&sp, seed, &seats, max_ticks);
+            let (o, ok, detail) = play_checked(&sp, seed, water_y, &seats, max_ticks, lang);
 
             bot_dealt += i64::from(o.damage_taken[1 - bot_seat]);
             foe_dealt += i64::from(o.damage_taken[bot_seat]);
+            bot_lost += o.drowned[bot_seat];
+            foe_lost += o.drowned[1 - bot_seat];
             tiles_peak = tiles_peak.max(o.tiles_peak);
             for f in &o.log {
                 if f.slot as usize == bot_seat
@@ -237,28 +320,24 @@ fn main() {
                 _ => foe_wins += 1,
             }
 
-            // 这一局的意图日志必须蕴含这一局。两步：`record` 从干净开局
-            // 重跑，`replay` 再带着头部的三道校验走读侧。
-            let (recorded, played) = driver::replay_log(&sp, seed, &o);
-            let ok = recorded == o.hash && played.as_ref().copied() == Ok(o.hash);
+            // 这一局的意图日志必须蕴含这一局（怎么查，见 `play_checked`）。
             if !ok {
                 diverged += 1;
                 pass = false;
             }
             println!(
                 "match    map {seed:#x}  bot seat {bot_seat}  winner team {:2}  turns {:3}  \
-                 nodes {:6}  unknown {:3}  {}",
+                 nodes {:6}  unknown {:3}  drowned {}+{}  {}",
                 o.winner,
                 o.turns,
                 o.nodes,
                 o.unknown,
+                o.drowned[bot_seat],
+                o.drowned[1 - bot_seat],
                 if ok { "OK" } else { "DIVERGED" }
             );
             if !ok && verbose {
-                println!(
-                    "         live {:#018x}  record {recorded:#018x}  replay {played:?}",
-                    o.hash
-                );
+                println!("         live {:#018x}  {detail}", o.hash);
             }
         }
     }
@@ -280,19 +359,19 @@ fn main() {
 
     // 判据跟着对手换（见模块头注释那张表）。对基线的那一组是量出来的
     // （见 `tests/bot.rs::the_bot_beats_a_fixed_angle_baseline` 的注释）。
-    let strong = if vs_old {
-        bot_wins >= foe_wins && bot_dealt >= foe_dealt
-    } else {
+    let strong = if foe_kind == Foe::Baseline {
         bot_wins * 4 >= matches * 3 && bot_dealt > foe_dealt * 4
+    } else {
+        bot_wins >= foe_wins && bot_dealt >= foe_dealt
     };
     pass &= strong;
     println!(
         "strength {seeds} seeds, bot {bot_wins} / {foe_name} {foe_wins} / stalled {stalled}, \
-         damage {bot_dealt} vs {foe_dealt}  {}",
+         damage {bot_dealt} vs {foe_dealt}, lost to water {bot_lost} vs {foe_lost}  {}",
         if strong { "OK" } else { "WEAK" }
     );
     if !strong {
-        let hint = if vs_old {
+        let hint = if foe_kind == Foe::Baseline {
             fmt1(Msg::MatchHintNotBetter.get(lang), "--position-weight N")
         } else {
             fmt2(
@@ -311,6 +390,84 @@ fn main() {
     if !pass {
         std::process::exit(1);
     }
+}
+
+/// 打一局，并且查"这一局的意图日志蕴含这一局"。
+///
+/// 没有 `--water-y` 的局，开局是 `spec` + 地图种子的函数，走 [`driver::replay_log`]
+/// 那条带着头部三道校验的路。水面挪过的局，开局是 [`driver::open_water`] 的函数 ——
+/// 录像头里没有放它的地方，所以只把日志从**同一个开局**再放一遍
+/// （[`driver::replayed_hash`]）。
+///
+/// 第三个返回值是没对上时 `-v` 打印的那两个哈希。
+fn play_checked(
+    sp: &SimSpec,
+    seed: u64,
+    water_y: Option<i32>,
+    seats: &[Seat],
+    max_ticks: u32,
+    lang: Lang,
+) -> (driver::Outcome, bool, String) {
+    match water_y {
+        None => {
+            let o = driver::play(sp, seed, seats, max_ticks);
+            // 两步：`record` 从干净开局重跑，`replay` 再带着头部的三道校验走读侧。
+            let (recorded, played) = driver::replay_log(sp, seed, &o);
+            let ok = recorded == o.hash && played.as_ref().copied() == Ok(o.hash);
+            (o, ok, format!("record {recorded:#018x}  replay {played:?}"))
+        }
+        Some(_) => {
+            let o = driver::play_from(opening(sp, seed, water_y, lang), seats, max_ticks);
+            // 开局摆了两遍（`play_from` 拿走了第一份）：同一个 `spec`、同一个种子、
+            // 同一条水面，摆出来是同一份字节。
+            let replayed = driver::replayed_hash(&opening(sp, seed, water_y, lang), &o);
+            let ok = replayed == o.hash;
+            (o, ok, format!("replayed {replayed:#018x}"))
+        }
+    }
+}
+
+/// 一局的开局：没有 `--water-y` 就是 [`driver::play`] 的开局；有就是 [`driver::open_water`]。
+///
+/// `--water-y` 的范围在解析参数时就查过了，所以这里只会因为别的原因失败。
+fn opening(sp: &SimSpec, seed: u64, water_y: Option<i32>, lang: Lang) -> Box<sim::State> {
+    let Some(wy) = water_y else {
+        let mut st = bytemuck::zeroed_box::<sim::State>();
+        sim::replay::open(&mut st, sp, seed);
+        return st;
+    };
+    driver::open_water(sp, seed, wy).unwrap_or_else(|e| {
+        die(
+            &fmt2(
+                Msg::MatchBadWater.get(lang),
+                &wy.to_string(),
+                &format!("{e:?}"),
+            ),
+            lang,
+        )
+    })
+}
+
+/// `-v`：这张图上每只虫子开局时脚底离水面多少行，按队伍排。
+///
+/// 位置价值量得出好坏的前提是"站在水边有代价"，而那要先真的有虫子站在水边。
+/// 没有水的图是 `no water`。
+fn above_water(st: &sim::State) -> String {
+    let water = st.water_level();
+    if water == 0 {
+        return "no water".to_string();
+    }
+    (0..sim::worm::MAX_TEAMS)
+        .filter_map(|team| {
+            let rows: Vec<String> = (0..sim::worm::MAX_WORMS)
+                .filter(|&s| sim::worm::team_of(s) as usize == team && st.worms[s].alive != 0)
+                .map(|s| (water - i32::from(st.worms[s].y)).to_string())
+                .collect();
+            // 这一局没有这个队（`spec.teams` 小于 `MAX_TEAMS`）：不打印。
+            (!rows.is_empty()).then(|| format!("team {team}: {}", rows.join(" ")))
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
 }
 
 /// `turn_ticks` 压到 300（golden 用的也是这个数）。
