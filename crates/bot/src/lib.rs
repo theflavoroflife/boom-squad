@@ -3,12 +3,15 @@
 //! ```text
 //! 候选（前奏 × 武器 × 角度 × 力度）
 //!   └─ Arena::rollout ── begin ── [先跳 / 先走，等落稳] ── 喂 select/aim/fire ── 步进到落地 ── rollback
-//!        └─ 从 EventSink 折出一个分数
+//!        └─ 从 EventSink 折出伤害差，再加上位置价值的变化 × λ
 //! 留最好的那个 → 吐出它的帧：三条（直接开火），或者一两帧前奏
 //! ```
 //!
 //! 一个着法可以是两步的（先动、落稳、再开火）：[`decide`] 每次只发下一步，
 //! 中间那几十个 tick 它一帧不发。见 [`Prelude`] 和 [`BotMemory`]。
+//!
+//! 搜索分两层：站着打一遍**整张网格**，再给每个前奏在落点上打一遍**粗网格**。
+//! 只有某个落点上最好的一炮严格好过站着打的最好一炮，才动。
 //!
 //! ## 为什么是 rollout 搜索，而不是解弹道
 //!
@@ -46,9 +49,14 @@
 //! 两个配置吐出的 Intent 流必须不同。** 后半句是非空性 —— 四个配置要是
 //! 吐出同一串 Intent，前半句就什么都没验。
 //!
-//! 所以这个 crate 的闸**一条都不断言"bot 该走哪一步"**。断言了，就等于
+//! 所以这个 crate 的闸**没有一条断言"bot 该走哪一步"**。断言了，就等于
 //! 偷偷把 bot 搬回确定性边界里，而那会在第一次换 CPU、改搜索顺序、
 //! 或者开线程的那天炸。
+//!
+//! 手搭场景的那几条（"墙后"、"水边"、"不自伤"）离这条线最近，所以它们断言的是
+//! **结果**，不是着法：这一回合打得到墙后的敌人、回合结束时离水更远、自己没掉血。
+//! 换一步走法它们照样绿。每一条都另有一半防"什么都没验"：要么先把被验的
+//! 能力关掉、确认同一个局面里那件事不发生，要么先数出它真的发生过。
 //!
 //! ## 和 `sim` 的两处刻意不同
 //!
@@ -70,11 +78,12 @@
 use std::time::Instant;
 
 use sim::input::{InputFrame, IntentKind};
+use sim::state::WORLD_H;
 use sim::trig::ANGLE_STEPS;
 use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
 use sim::undo::UndoLog;
 use sim::weapon::MAX_WEAPONS;
-use sim::worm::{team_of, MAX_WORMS};
+use sim::worm::{team_of, MAX_WORMS, WORM_H, WORM_HALF_W};
 use sim::{sim_step_speculative, EventKind, EventSink, Scratch, State};
 
 pub mod driver;
@@ -96,8 +105,36 @@ const SELF_PENALTY: i32 = 2;
 ///
 /// 位置价值那一项的原始单位是"像素"，伤害是血。1/8 的意思是：离水远 32 像素
 /// ≈ 4 点血 —— 够让一个没事可做的回合走开，不够让它为这点好处放弃一发
-/// 打得中的炮。这个数还没有量过：新 bot 对旧 bot 的那一跑之后要重看。
+/// 打得中的炮。
+///
+/// **收益还没有量出来。** 实测（2026-12-10，`bot-match --islands --vs old`，
+/// 32 图 × 2 边）：λ 取 0、1/8、1/4，胜负都是 43 : 21，打出的伤害
+/// 21,001–21,090。随机对局里"没有炮值得打、而站的地方又危险"的局面太少，
+/// 这一项几乎只在打平的候选之间当裁判（水边那条闸验的就是那种局面）。
+/// 要重调：`bot-match --islands --vs old --position-weight N`。
 const POSITION_WEIGHT: u16 = 2;
+
+/// 离水（没有水的图：离世界底边）这么远就算"够远"，再远不再加分（像素）。
+///
+/// 一炮直接命中所炸的坑最深 24 像素（火箭的 `blast_r`），坑底比水面低的话虫子
+/// 掉进去就淹死。所以贴着水面的低地是"挨一下就没"，而高出一个爆炸半径之外
+/// 的地方只有被**击飞**出去才够得着水 —— 那要斜着飞几十像素。
+const SAFE_ABOVE_WATER: i32 = 96;
+
+/// 头顶这么深以内有实体格算"有掩护"（像素）。
+const COVER_DEPTH: i32 = 32;
+
+/// 有掩护值多少"像素"：和离水远 16 像素一样值钱，也就是默认权重下的 2 点血。
+///
+/// 取得小是故意的：掩护挡得住空袭和高抛，也挡得住**自己**的高抛 —— 后者是
+/// 推演里每一炮真打出来的，已经在伤害那一项里，这里只补对手回合的那一半。
+const COVER_VALUE: i32 = 16;
+
+/// 离最近的敌人这么近以内算"太近"（像素，曼哈顿距离）：越近越不好。
+///
+/// 挨着敌人站，对手一炮能带两只。这一半推演里看不到 —— 推演只走自己这一炮。
+/// 反过来"近了容易打中"推演看得到，所以这里只放危险的那一半。
+const TOO_CLOSE: i32 = 48;
 
 // ── 分数 ────────────────────────────────────────────────────────
 
@@ -794,54 +831,170 @@ pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     }
 }
 
-/// 推演一个候选：先走前奏（如果有）、等它落稳，再喂 `select` / `aim` / `fire`，
-/// 步进到落地，读分数。
+/// 推演一个候选并给它打分：这一炮的伤害差，加上**位置价值的变化**。
 ///
-/// **前奏和开火在同一段推演里从头跑**，粗网格的每个候选都把前奏重跑一遍
-/// （`BOT-POSITION.md` §3.1 的方案 (b)：`UndoLog` 不能嵌套，所以"在落点上开
-/// 一段新的推演"做不到）。慢几倍，换来的是 `Arena` 一行不用改。
+/// `score = 伤害差 + λ · (结束时的位置价值 − 推演之前的)`，λ = `position_weight / 16`。
+/// 权重是 0 的时候位置那一项整段不算 —— 那就是加这一项之前的 bot。
+///
+/// 量的是**变化**而不是"结束时站在哪"：什么都没发生的一炮分数是 0，和以前一样；
+/// 而一只虫子死了，它原来那一份位置就从账上消失。
 fn evaluate(arena: &mut Arena<'_>, c: Candidate, cfg: &BotConfig) -> Score {
     let seat = arena.seat();
     // 这一段推演还能走多少 tick。前奏算在里面 —— `max_rollout_ticks` 是
     // "一个候选一共多少"，不是"开火之后多少"。
     let mut left = cfg.max_rollout_ticks.max(1);
+    // 血量权重在推演**之前**取定，两头用同一份。取推演之后的血的话，一发擦伤
+    // 自己的炮会把虫子压过"一炮打得死"那条线、位置价值翻倍 —— 自伤成了赚钱的
+    // 买卖（`tests/bot.rs::position_value_does_not_pay_for_hurting_your_own_worm`）。
+    let weights = if cfg.position_weight == 0 {
+        [1; MAX_WORMS]
+    } else {
+        hp_weights(arena.view(), seat)
+    };
+    let before = if cfg.position_weight == 0 {
+        0
+    } else {
+        spot_values(arena.view(), seat, &weights).iter().sum()
+    };
     arena.rollout(|r| {
-        if let Some((press, release)) = c.prelude.frames(seat) {
-            tick(&mut left, r, &[press]);
-            if let Some((k, up)) = release {
-                for _ in 1..k.min(left) {
-                    tick(&mut left, r, &[]);
-                }
-                tick(&mut left, r, &[up]);
-            }
-            // 等它落稳：不在飞、不在掉、没按着方向键。
-            while left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
-                tick(&mut left, r, &[]);
-            }
-            // 走到这儿还在动，或者回合已经没了（超时、掉进水里、摔出世界）：
-            // 这一步没有炮可开，到此为止的账就是它的分数。
-            if !r.view().turn.accepts_from(seat) || mid_prelude(r.view()) {
-                return r.score();
-            }
-        }
-        let open = [
-            InputFrame::select(0, seat, c.weapon),
-            InputFrame::aim(0, seat, c.angle, c.power),
-            InputFrame::fire(0, seat),
-        ];
-        tick(&mut left, r, &open);
-        while left > 0 {
-            // 回到 `Aiming` = 换手了，这一发的账已经算完（含 `Settling`
-            // 里的坠落伤害）。`GameOver` 同理。继续步进只会把下一个回合
-            // 的事件折进这一发的分数。
-            match r.view().turn.phase() {
-                Some(TurnPhase::Aiming) | Some(TurnPhase::GameOver) => break,
-                _ => {}
-            }
-            tick(&mut left, r, &[]);
-        }
-        r.score()
+        let net = match play(r, c, seat, &mut left).known() {
+            Some(net) => net,
+            None => return Score::Unknown,
+        };
+        let gain = if cfg.position_weight == 0 {
+            0
+        } else {
+            spot_values(r.view(), seat, &weights).iter().sum::<i32>() - before
+        };
+        // λ = `position_weight / 16`：像素换成血。
+        Score::Known(net.saturating_add(gain.saturating_mul(i32::from(cfg.position_weight)) / 16))
     })
+}
+
+/// 推演一个候选：先走前奏（如果有）、等它落稳，再喂 `select` / `aim` / `fire`，
+/// 步进到落地，读分数。**只算伤害**；位置价值在 [`evaluate`] 里加。
+///
+/// **前奏和开火在同一段推演里从头跑**，粗网格的每个候选都把前奏重跑一遍
+/// （`BOT-POSITION.md` §3.1 的方案 (b)：`UndoLog` 不能嵌套，所以"在落点上开
+/// 一段新的推演"做不到）。慢几倍，换来的是 `Arena` 一行不用改。
+fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
+    if let Some((press, release)) = c.prelude.frames(seat) {
+        tick(left, r, &[press]);
+        if let Some((k, up)) = release {
+            for _ in 1..k.min(*left) {
+                tick(left, r, &[]);
+            }
+            tick(left, r, &[up]);
+        }
+        // 等它落稳：不在飞、不在掉、没按着方向键。
+        while *left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
+            tick(left, r, &[]);
+        }
+        // 走到这儿还在动，或者回合已经没了（超时、掉进水里、摔出世界）：
+        // 这一步没有炮可开，到此为止的账就是它的分数。
+        if !r.view().turn.accepts_from(seat) || mid_prelude(r.view()) {
+            return r.score();
+        }
+    }
+    let open = [
+        InputFrame::select(0, seat, c.weapon),
+        InputFrame::aim(0, seat, c.angle, c.power),
+        InputFrame::fire(0, seat),
+    ];
+    tick(left, r, &open);
+    while *left > 0 {
+        // 回到 `Aiming` = 换手了，这一发的账已经算完（含 `Settling`
+        // 里的坠落伤害）。`GameOver` 同理。继续步进只会把下一个回合
+        // 的事件折进这一发的分数。
+        match r.view().turn.phase() {
+            Some(TurnPhase::Aiming) | Some(TurnPhase::GameOver) => break,
+            _ => {}
+        }
+        tick(left, r, &[]);
+    }
+    r.score()
+}
+
+// ── 位置价值 ────────────────────────────────────────────────────
+
+/// 一个局面里 `seat` 这一队站得怎么样，单位是"像素"（乘上 λ 才变成血）。
+///
+/// 只看**自己这一队活着的虫子**，每只各算一份再加起来：
+///
+/// | 特征 | 取法 | 方向 |
+/// |---|---|---|
+/// | 离水多远 | 水面（没有水的图：世界底边）到脚底的行数，封顶 [`SAFE_ABOVE_WATER`] | 越近越危险 |
+/// | 头顶有没有掩护 | 头顶 [`COVER_DEPTH`] 行以内有没有实体格（[`COVER_VALUE`]） | 有掩护加分 |
+/// | 离最近的敌人多远 | 曼哈顿距离，[`TOO_CLOSE`] 以内线性扣分 | 太近危险 |
+/// | 血量 | 剩的血不超过武器表里最大的一发伤害 = 一炮就打得死，算两份 | 血少的虫子权重大 |
+///
+/// 每一只的值不小于 0：于是"活着"在任何位置都不比"死了"差。死的和空的槽位
+/// 不算 —— 它们没有位置。敌人那边不算：击退、淹死都已经是伤害那一项里的事件。
+///
+/// 血量那一条对照的是**武器表**而不是一个写死的满血：规则表里没有"满血"这个数，
+/// 而"一炮打得死"本来就是说某一发武器的伤害。
+pub fn position_value(state: &State, seat: u8) -> i32 {
+    spot_values(state, seat, &hp_weights(state, seat))
+        .iter()
+        .sum()
+}
+
+/// `seat` 这一队每只虫子的血量权重：1；剩的血不超过武器表里最大的一发伤害
+/// （一炮就打得死）时是 2 —— 血少的虫子，站在哪更要紧。
+///
+/// 空的和死的槽位也是 1：[`spot_values`] 根本不看它们。
+fn hp_weights(state: &State, seat: u8) -> [i32; MAX_WORMS] {
+    let one_shot = state
+        .weapons
+        .slots
+        .iter()
+        .filter(|w| w.is_valid())
+        .map(|w| i32::from(w.damage))
+        .max()
+        .unwrap_or(0);
+    let mut weights = [1; MAX_WORMS];
+    for (slot, w) in state.worms.iter().enumerate() {
+        if w.alive != 0 && team_of(slot) == seat && i32::from(w.hp) <= one_shot {
+            weights[slot] = 2;
+        }
+    }
+    weights
+}
+
+/// `seat` 这一队每只**活着的**虫子站的位置值多少（像素），乘上它的血量权重
+/// （[`hp_weights`]，由调用方给 —— 推演里两头要用同一份）。
+///
+/// 死的和空的槽位是 0。于是"这一炮之后和之前差多少"只量两件事：虫子挪了，
+/// 或者虫子没了。
+fn spot_values(state: &State, seat: u8, weights: &[i32; MAX_WORMS]) -> [i32; MAX_WORMS] {
+    // 没有水的图上，掉出世界底边（`DEATH_VOID`）是同一种死法。
+    let floor = match state.water_level() {
+        0 => WORLD_H,
+        water => water,
+    };
+    let mut out = [0; MAX_WORMS];
+    for (slot, w) in state.worms.iter().enumerate() {
+        if w.alive == 0 || team_of(slot) != seat {
+            continue;
+        }
+        let (x, y) = (i32::from(w.x), i32::from(w.y));
+        let high = (floor - y).clamp(0, SAFE_ABOVE_WATER);
+        // 身体左、中、右三列，任意一列头顶有实体格就算有掩护。
+        let covered = [-WORM_HALF_W, 0, WORM_HALF_W]
+            .into_iter()
+            .any(|dx| (1..=COVER_DEPTH).any(|up| state.terrain.is_solid(x + dx, y - WORM_H - up)));
+        let near = state
+            .worms
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.alive != 0 && team_of(*i) != seat)
+            .map(|(_, e)| (i32::from(e.x) - x).abs() + (i32::from(e.y) - y).abs())
+            .min()
+            .map_or(0, |d| (TOO_CLOSE - d).max(0));
+        let value = (high + if covered { COVER_VALUE } else { 0 } - near).max(0);
+        out[slot] = value * weights[slot];
+    }
+    out
 }
 
 /// 推演里走一个 tick，并从这一段的预算里扣掉一个。

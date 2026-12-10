@@ -7,9 +7,15 @@
 //! 改搜索顺序、或者开线程的那天炸，红起来指的不是 bug。
 //!
 //! 所以每一条只断言**结构性质**：字节有没有被改回去、吐出的 Intent
-//! 放不放得回原样、轮不到的时候闭不闭嘴。唯一一条关于强弱的
+//! 放不放得回原样、轮不到的时候闭不闭嘴。关于强弱的那一条
 //! （`the_bot_beats_a_fixed_angle_baseline`）比的也是"比基线强"，
 //! 不是"打出 137 点伤害"。
+//!
+//! 手搭场景的那几条（"墙后"、"只动一次"、"水边"、"不自伤"）离这条线最近，
+//! 所以它们断言的是**结果**，不是着法：这一回合打得到墙后的敌人、一个回合
+//! 最多动一次、回合结束时离水更远、自己没掉血。换一步走法它们照样绿，
+//! 而且每一条都另有一半防"什么都没验"：要么先把被验的能力关掉、确认同一个
+//! 局面里那件事不发生，要么先数出它真的发生过。
 //!
 //! ## 预算一律按节点数
 //!
@@ -563,6 +569,15 @@ fn fill_rect(t: &mut Terrain, x0: i32, x1: i32, y0: i32, y1: i32) {
     }
 }
 
+/// 把地形的 `[x0, x1] × [y0, y1]`（四条边都闭）挖空。
+fn clear_rect(t: &mut Terrain, x0: i32, x1: i32, y0: i32, y1: i32) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            t.cells[(y * TW as i32 + x) as usize] = 0;
+        }
+    }
+}
+
 /// "墙后"场景里，坑左边那条上去的路。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum WayUp {
@@ -633,8 +648,8 @@ fn wall_scene(way_up: WayUp) -> Box<State> {
     st
 }
 
-/// "墙后"那一局只打这么久：第一个回合最晚在第 301 个 tick 超时，再加 60 个
-/// tick 的收尾。再往后是对面的事，和这条闸无关。
+/// 手搭的场景（"墙后"、"水边"）只打这么久：第一个回合最晚在第 301 个 tick
+/// 超时，再加 100 个 tick 的收尾。再往后是对面的事，和这几条闸无关。
 const WALL_TICKS: u32 = 400;
 
 /// 先动一步那几条闸用的配置：**站着打的那一层比前奏那一层细**（角度 32 步、
@@ -898,6 +913,261 @@ fn a_turn_moves_at_most_once() {
     assert!(
         out.iter().any(|f| f.kind == sim::IntentKind::Fire as u8),
         "after moving once the bot did not fire: {out:?}"
+    );
+}
+
+// ── ⑧ 位置价值 ─────────────────────────────────────────────────
+
+/// "水边"场景里的水面（默认规则表的 `water_y`）。
+const WATER_Y: i32 = sim::terrain::ISLAND_WATER_Y;
+
+/// "水边"场景里低地的顶那一行。虫子的脚底在它上面一行，离水面
+/// [`LOW_ABOVE_WATER`] 行 —— 一炮直接命中所炸出的坑就比这深，掉进坑里就淹死。
+const LOW_TOP: i32 = WATER_Y - 16;
+const LOW_ABOVE_WATER: i32 = WATER_Y - (LOW_TOP - 1);
+
+/// 上面那张图的地形和水（低地、楼梯、台地、碉堡），虫子和武器表还没摆。
+///
+/// "水边"和"台地"两条闸共用它：区别只在 A 站在低地上还是台地上。
+fn water_terrain() -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let (w, h) = (TW as i32 - 1, TH as i32 - 1);
+    fill_rect(&mut st.terrain, 0, w, LOW_TOP, h); // 低地
+    fill_rect(&mut st.terrain, 316, w, 380, h); // 台地
+                                                // 楼梯：`x = 240..=315`，每 4 列高 4 行（`sim::worm::MAX_STEP`），从 452 升到 380。
+    for k in 0..19 {
+        let x0 = 240 + 4 * k;
+        fill_rect(&mut st.terrain, x0, x0 + 3, 452 - 4 * k, h);
+    }
+    // 碉堡：台地里挖出一个洞，敌人站在洞底。
+    clear_rect(&mut st.terrain, 600, 660, 420, 444);
+    st.water = 1;
+    st
+}
+
+/// 手搭的"水边"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///                                                    ┌─────────────┐
+///                                                    │ 敌人（碉堡） │   ← 四周 ≥ 40 行实心
+///                                        ┌───────────┴─────────────┘
+///                                   楼梯 │        台地，顶在 y = 380
+///   A →                 ▁▂▃▄▅▆▇█████████│
+/// ══════════════════════╝               └──────────────────────────────────
+/// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~  ← 水面 y = 472
+/// ```
+///
+/// A 站在低地上，离水面 17 行。右手边是一段楼梯（每 4 列高 4 行，走路上得去）
+/// 通到台地，台地比水面高 92 行。
+///
+/// 敌人待在一个**封死的碉堡**里：头顶 40 行实心，最深的爆炸（半径 24）挖不穿，
+/// 于是任何一炮都伤不到它。这一条是这条闸的前提 —— "没什么值得打的"得是真的，
+/// 否则 bot 不动可能只是因为站着就打得好。
+///
+/// `teleport` 之外武器表和"墙后"场景一样（摘掉空袭）。
+fn water_scene(teleport: bool) -> Box<State> {
+    let st = water_game(200, 100, teleport);
+    assert_eq!(WATER_Y - i32::from(st.worms[0].y), LOW_ABOVE_WATER);
+    st
+}
+
+/// 在上面那张图上摆好武器表和两只虫子，走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// A 站在 `x0` 那一列的地表上，血量 `hp`；敌人在碉堡里。`teleport` 同
+/// [`water_scene`]。"水边"和"台地"两条闸共用这一段，区别只在 A 站在哪。
+fn water_game(x0: i32, hp: u16, teleport: bool) -> Box<State> {
+    let mut st = water_terrain();
+    st.load_default_content();
+    st.weapons = WeaponTable::m2_default();
+    st.weapons.slots[5] = Weapon::DUD;
+    if !teleport {
+        st.weapons.slots[6] = Weapon::DUD;
+    }
+    // 水面是规则表给的，所以要在装完默认内容之后才问得出。
+    assert_eq!(st.water_level(), WATER_Y);
+    assert!(st.worms[0].place(&st.terrain, &st.rules, x0, hp));
+    st.worms[0].facing = 1;
+    // 碉堡里那只：`place` 只会把它放到地表上，所以照 `Worm::place` 的写法自己摆。
+    st.worms[1] = sim::worm::Worm {
+        x: 630,
+        y: 444,
+        hp: 100,
+        fall_from: 444,
+        alive: 1,
+        facing: -1,
+        ..Default::default()
+    };
+
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    sim::sim_step(&mut st, &mut sc, &[], &mut ev);
+    assert_eq!(st.turn.index, 1);
+    assert!(st.turn.accepts_from(0) && !mid_prelude(&st));
+    st
+}
+
+/// 手搭的"台地"场景：和"水边"同一张图，但 A 站在**台地**上（离水 93 行，位置价值
+/// 差不多封顶），血量刚过"一炮打得死"那条线 1 点。
+///
+/// 敌人照旧在碉堡里，于是一炮都伤不到它：站着开的每一炮**最好的分数是 0**，
+/// 自伤只能靠位置那一项赚回来。
+fn plateau_scene() -> Box<State> {
+    let probe = water_scene(false);
+    let one_shot = one_shot_damage(&probe);
+    let hp = u16::try_from(one_shot + 1).expect("a weapon damage plus one fits in u16");
+    let st = water_game(400, hp, false);
+    assert_eq!(i32::from(st.worms[0].hp), one_shot + 1);
+    assert_eq!(WATER_Y - i32::from(st.worms[0].y), WATER_Y - 379);
+    st
+}
+
+/// 武器表里最大的一发伤害 —— 也就是 [`bot::position_value`] 眼里"一炮打得死"的那条线。
+fn one_shot_damage(state: &State) -> i32 {
+    state
+        .weapons
+        .slots
+        .iter()
+        .filter(|w| w.is_valid())
+        .map(|w| i32::from(w.damage))
+        .max()
+        .unwrap_or(0)
+}
+
+/// 第 `turn` 个回合交出去（轮到下一只虫子）那一刻，槽 0 的脚底离水面多少行。
+///
+/// 那之前它就死了的话返回 `None` —— 淹死的虫子"离水 0 行"，但那不是这条闸
+/// 要的那种"离水更远"。
+fn feet_above_water_at_turn_end(start: &State, o: &driver::Outcome, turn: u32) -> Option<i32> {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    while st.turn.index == turn && st.tick < o.ticks {
+        let next = st.tick + 1;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, next);
+    }
+    (st.worms[0].alive != 0).then(|| st.water_level() - i32::from(st.worms[0].y))
+}
+
+/// **水边**：站在水边，而且没有任何一炮伤得到敌人 —— bot 选的着法让它在这个
+/// 回合结束时离水更远（走开，或者传送）。
+///
+/// 判据分两半，缺一半这条闸就什么都没验：
+///
+/// 1. **前提**：分数里只有伤害时（`position_weight: 0`），敌人一点血都不掉，
+///    而且 bot 原地开火 —— 也就是说这个局面对"只看伤害的 bot"到处都一样，
+///    它没有任何理由动。
+/// 2. 分数里加上位置价值：回合结束时 bot 的虫子比开局离水更远。带传送的武器表
+///    和不带的各打一局 —— 传送没有伤害，位置价值是它在分数里唯一的东西；
+///    不带传送的话它只能先动一步再开火。
+///
+/// 它不断言动的是哪一步，也不要求"更远"是多少（见本文件头注释）。
+#[test]
+fn a_worm_by_the_water_moves_away_when_nothing_is_worth_shooting() {
+    let start = water_scene(false);
+    let mut blind = small(u32::MAX);
+    blind.preludes = false;
+    blind.position_weight = 0;
+    let still = driver::play_from(
+        water_scene(false),
+        &[Seat::Bot(blind), Seat::Baseline],
+        WALL_TICKS,
+    );
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy in the bunker can be hurt, \
+         so this gate would prove nothing"
+    );
+    assert_eq!(
+        feet_above_water_at_turn_end(&start, &still, 1),
+        Some(LOW_ABOVE_WATER),
+        "precondition broken: a bot that only scores damage left the water's edge"
+    );
+
+    for teleport in [true, false] {
+        let start = water_scene(teleport);
+        let o = driver::play_from(
+            water_scene(teleport),
+            &[Seat::Bot(small(u32::MAX)), Seat::Baseline],
+            WALL_TICKS,
+        );
+        assert_eq!(
+            damage_in_turn(&start, &o, 1, 1),
+            0,
+            "teleport {teleport}: the bot found a way to hurt the enemy"
+        );
+        if !teleport {
+            // 传不了，那它只能先动一步再开火。
+            assert_eq!(
+                driver::preludes_per_turn(&start, &o).get(1),
+                Some(&1),
+                "without teleport the bot did not move exactly once before firing"
+            );
+        }
+        let above = feet_above_water_at_turn_end(&start, &o, 1);
+        assert!(
+            above.is_some_and(|a| a > LOW_ABOVE_WATER),
+            "teleport {teleport}: the bot stayed by the water ({above:?} rows above it, \
+             started at {LOW_ABOVE_WATER})"
+        );
+        assert_eq!(
+            replayed_hash(&start, &o),
+            o.hash,
+            "teleport {teleport}: the log of this turn does not replay to the same state"
+        );
+    }
+}
+
+/// **不为位置价值自伤**：血量刚过"一炮打得死"那条线的虫子，在一炮都伤不到敌人的
+/// 时候不擦伤自己。
+///
+/// 血少的虫子位置权重更大（[`bot::position_value`]）。那个权重要是取**推演结束时**
+/// 的血，一发擦伤自己的炮就把虫子压过线、位置价值翻倍 —— 台地上那一份 93 像素
+/// 按默认的 λ 值 11 点血，自伤 5 点以内的炮都成了赚钱的买卖。所以权重只认推演
+/// **之前**的血：位置那一项量的是"站的地方变了"，不是"虫子变脆了"。
+///
+/// 前提是只看伤害的 bot 在同一个局面里一点血都不掉 —— 也就是说这里没有任何
+/// 自伤的理由，有的话只可能是位置那一项给的。
+///
+/// 这条闸不断言 bot 挑的是哪一炮。
+#[test]
+fn position_value_does_not_pay_for_hurting_your_own_worm() {
+    let start = plateau_scene();
+    let mut blind = small(u32::MAX);
+    blind.preludes = false;
+    blind.position_weight = 0;
+    let o = driver::play_from(
+        plateau_scene(),
+        &[Seat::Bot(blind), Seat::Baseline],
+        WALL_TICKS,
+    );
+    assert_eq!(
+        damage_in_turn(&start, &o, 1, 0),
+        0,
+        "precondition broken: a bot that only scores damage hurt itself here, \
+         so this gate would prove nothing"
+    );
+
+    let mut cfg = small(u32::MAX);
+    cfg.preludes = false;
+    let o = driver::play_from(
+        plateau_scene(),
+        &[Seat::Bot(cfg), Seat::Baseline],
+        WALL_TICKS,
+    );
+    assert_eq!(damage_in_turn(&start, &o, 1, 1), 0, "the enemy can be hurt");
+    assert_eq!(
+        damage_in_turn(&start, &o, 1, 0),
+        0,
+        "the bot hurt its own worm: that is the position term paying for damage"
+    );
+    assert_eq!(
+        replayed_hash(&start, &o),
+        o.hash,
+        "this turn does not replay"
     );
 }
 

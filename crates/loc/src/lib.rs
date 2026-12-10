@@ -145,6 +145,8 @@ pub enum Msg {
     /// `{0}` = bot 打出的总伤害，`{1}` = 基线打出的总伤害
     MatchHintWeak,
     MatchHintStalled,
+    /// `{0}` = `--position-weight N`（调 λ 的那个开关）
+    MatchHintNotBetter,
 
     // ── sim-dev ─────────────────────────────────────────────────
     DevKeyHelp,
@@ -249,20 +251,35 @@ impl Msg {
             ],
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
+                 [--vs baseline|old] [--position-weight N] [--islands] \
                  [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
-                 rollout search beats a fixed-angle baseline, and that the intent\n\
-                 log of each match replays to the same final hash.\n\
+                 rollout search beats its opponent, and that the intent log of\n\
+                 each match replays to the same final hash.\n\
+                 \n\
+                 --vs baseline (default) is a fixed-angle bot: it must be beaten\n\
+                 by a wide margin. --vs old is the previous bot (it never moves\n\
+                 before firing and scores damage only): the new one must win at\n\
+                 least as many games and deal at least as much damage.\n\
+                 \n\
+                 --islands plays maps with water: only there does standing near\n\
+                 the water cost something.\n\
                  \n\
                  The search runs outside the determinism boundary, so what has to\n\
                  reproduce is the intents it emits -- not the thinking behind them.\n\
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
+                 [--vs baseline|old] [--position-weight N] [--islands] \
                  [-v|--verbose] [--lang en|zh]\n\
                  \n\
-                 把若干局无头对战打完，查两件事：rollout 搜索是否打得过固定\n\
-                 角度的基线，以及每一局的意图日志能不能放回同一个终局哈希。\n\
+                 把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
+                 以及每一局的意图日志能不能放回同一个终局哈希。\n\
+                 \n\
+                 --vs baseline（默认）是固定角度的基线：必须大幅赢得过它。\n\
+                 --vs old 是上一版的 bot（开火前不动、分数只看伤害）：新 bot\n\
+                 的胜场不能少于它，打出的伤害也不能少于它。--islands 打有水的\n\
+                 岛屿图：只有在那上面，「站在水边」才是一件有代价的事。\n\
                  \n\
                  搜索在确定性边界之外，所以必须可复现的是它**吐出的意图**，\n\
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
@@ -296,6 +313,13 @@ impl Msg {
                  that by design; two searching bots should not.",
                 "↑ 有一局打到 tick 上限还没分出胜负。两个基线对打本来就会这样，\
                  两个会搜索的 bot 不该。",
+            ],
+            Msg::MatchHintNotBetter => [
+                "^ the new bot is not better than the old one: it must win at least \
+                 as many games and deal at least as much damage. Tune with {0}, \
+                 or turn the new part off and see whether this run was the cause.",
+                "↑ 新 bot 没有赢过旧 bot：胜场不能更少，打出的伤害也不能更少。\
+                 用 {0} 调，或者把新加的那一项关掉，看是不是它造成的。",
             ],
 
             // ── sim-dev ──
