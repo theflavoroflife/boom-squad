@@ -29,9 +29,10 @@ use sim::{EventSink, Fx, InputFrame, Scratch, State};
 
 /// 闸里用的小网格：每件可选武器 × 9 个角度 × 3 档力度（[`grid`] 个候选）。
 ///
-/// 比默认网格（1120）小一个数量级，而且**预算盖得住整个网格** ——
-/// 一个被预算截断的搜索只搜到左半边的角度，那样的 bot 打不过基线，
-/// 而那会让最后一条闸红得毫无信息。
+/// 比默认网格（1120）小一个数量级，而且 `small(grid())` **盖得住站着打的那
+/// 一层** —— 一个被截断在半张网格上的搜索只搜到左半边的角度，那样的 bot 打不过
+/// 基线，而那会让最后一条闸红得毫无信息。盖住整个搜索（含前奏那一层）要
+/// `small(u32::MAX)`。
 fn small(budget: u32) -> BotConfig {
     BotConfig {
         budget: Budget::Nodes(budget),
@@ -46,19 +47,47 @@ fn small(budget: u32) -> BotConfig {
     }
 }
 
-/// 默认预算盖得住默认网格。网格是数出来的（武器表一变它就变），预算是写死的 ——
+/// 默认预算盖得住默认搜索。搜索是数出来的（武器表一变它就变），预算是写死的 ——
 /// 这条就是那两者之间的绳子。加了第 5、6 把武器之后它们之间断过一次：网格
 /// 1584、预算 792，后几把武器没被搜，而什么都没红。
+///
+/// 数的是**推演次数**：站着打的那一遍整张网格，加上每个前奏各一遍粗网格。
 #[test]
-fn the_default_budget_covers_the_default_grid() {
+fn the_default_budget_covers_the_default_search() {
     let mut st = bytemuck::zeroed_box::<State>();
     st.load_default_content();
     let cfg = BotConfig::default();
-    let n = bot::candidates(&st, &cfg).len() as u32;
+    assert!(cfg.preludes, "the default config never moves before firing");
+    let n = bot::search_size(&st, &cfg);
     assert_eq!(
         cfg.budget,
         Budget::Nodes(n),
-        "默认网格 {n} 个候选，预算不等于它"
+        "默认搜索是 {n} 次推演，预算不等于它"
+    );
+}
+
+/// 开前奏的代价有上限：一次决策的推演次数不超过"站着打"那张网格的 2 倍。
+///
+/// 前奏那一层要是也跑整张网格（上一版就是这么做的），默认配置下一次决策是
+/// 1120 × 9 = 10,080 次推演 —— `bot-seat` 想一次要比一个回合还长。粗网格
+/// 是这个代价的来源，所以它得有一条闸盯着。
+#[test]
+fn preludes_cost_at_most_twice_the_plain_search() {
+    let mut st = bytemuck::zeroed_box::<State>();
+    st.load_default_content();
+    let on = BotConfig::default();
+    let off = BotConfig {
+        preludes: false,
+        ..on
+    };
+    let (moved, still) = (bot::search_size(&st, &on), bot::search_size(&st, &off));
+    assert!(
+        moved <= 2 * still,
+        "a decision with preludes is {moved} rollouts, the plain search is {still}"
+    );
+    assert!(
+        moved > still,
+        "the prelude layer adds nothing to the search -- it is not being searched"
     );
 }
 
@@ -145,9 +174,13 @@ fn at_tick(tick: u32, p: Prefill) -> (Box<State>, Box<Scratch>, Box<EventSink>, 
 /// 取样的 tick 里 `7` 是**正在走路**的那一个（golden 的回合 1 在走）：
 /// 那时 `decide` 一帧都不发，于是下面这个比较对它来说恒等得很轻松 ——
 /// 所以另外几个 tick 必须是"轮得到、而且站着"的，那些才是真的在搜索。
+///
+/// 预算是 `grid()` 的两倍：站着打的那一遍（124）之后还推演得到前奏那一层
+/// 的前两步。刚好 `grid()` 的话这一层一次都跑不到，而它推演的 tick 数是
+/// 别的候选的两倍 —— 退不干净的话最先露馅的就是它。
 #[test]
 fn decide_leaves_state_byte_identical() {
-    let cfg = small(grid());
+    let cfg = small(grid() * 2);
     let mut checked = 0;
     for p in PREFILLS {
         for tick in [0u32, 7, 23, 120, 301, 455, 620, 880] {
@@ -604,9 +637,22 @@ fn wall_scene(way_up: WayUp) -> Box<State> {
 /// tick 的收尾。再往后是对面的事，和这条闸无关。
 const WALL_TICKS: u32 = 400;
 
+/// 先动一步那几条闸用的配置：**站着打的那一层比前奏那一层细**（角度 32 步、
+/// 力度 6 档，而粗网格还是 9 个角度 × 3 档）。
+///
+/// 和默认配置是同一个形状：粗网格只给前奏排序，整张网格管站着打的那一遍。
+/// 两张网格一样细的话（[`small`] 自己就是），"粗网格看不看得出那个位置好"
+/// 这件事从来没有被验过 —— 而默认配置每天问的都是它。
+fn seeking() -> BotConfig {
+    let mut cfg = small(u32::MAX);
+    cfg.angle_step = 32;
+    cfg.power_levels = 6;
+    cfg
+}
+
 /// 打一局"墙后"场景：席位 0 是 bot（前奏开或关），席位 1 是基线。
 fn wall_game(preludes: bool, way_up: WayUp) -> (Box<State>, driver::Outcome) {
-    let mut cfg = small(u32::MAX);
+    let mut cfg = seeking();
     cfg.preludes = preludes;
     let start = wall_scene(way_up);
     let o = driver::play_from(
@@ -784,12 +830,14 @@ fn a_walk_prelude_is_released_on_its_later_tick() {
 /// [`decide`]，它不许再动 —— 没有 `BotMemory` 里那句"这个回合已经动过了"，
 /// 落稳之后重新想一次会再想"再跳一下更好"，于是一直跳到回合超时，一炮不打。
 ///
-/// 现在的分数只看伤害，所以生成地图上"站着就打得中"的回合 bot 不动 —— 整局
-/// 那一半要等位置价值（λ > 0）进来才真的有东西可数；在此之前它只保证
-/// "没有哪个回合动过两次"。
+/// 分数里现在只有伤害，所以 bot 动是为了一个打得更好的炮位。地图 0 上它真的会
+/// 动（下面那句非空性钉着这件事，地图换了形状那天它会红，而不是悄悄变成
+/// 一条什么都没数的闸）。
 #[test]
 fn a_turn_moves_at_most_once() {
-    let cfg = small(u32::MAX);
+    // 预算：站着打的一遍，加上前奏那一层的第一步半（往前跳，和后空翻的开头）。
+    // 这一条只问"动过没有、动了几次"，整层搜完要多花一秒钟，而答案一样。
+    let cfg = small(grid() * 2);
     let sp = spec(0x5EED_0001);
     let open = || {
         let mut st = zeroed_box::<State>();
@@ -799,11 +847,19 @@ fn a_turn_moves_at_most_once() {
     let seats = [Seat::Bot(cfg), Seat::Bot(cfg)];
     let o = driver::play_from(open(), &seats, MAX_TICKS);
     assert!(o.turns >= 2, "only {} turns happened", o.turns);
+    // 非空性：这一局里 bot 真的先动过。一步都没动过的话，下面那个计数数的是
+    // 一列 0，而"没有哪个回合动过两次"说得不出任何东西。
+    assert!(
+        o.preludes > 0,
+        "the bot never moved before firing, so this gate counted nothing"
+    );
     let per_turn = driver::preludes_per_turn(&open(), &o);
     let twice = per_turn.iter().filter(|&&n| n > 1).count();
     assert_eq!(twice, 0, "{twice} turns moved more than once: {per_turn:?}");
 
-    // 下半句：墙后那个场景里，动过一步之后的那次决策。
+    // 下半句：墙后那个场景里，动过一步之后的那次决策。这一半用 [`small`] 那张
+    // 网格就够 —— 它问的是"还动不动"，不是"粗网格排不排得出先后"（那是上面
+    // 两条闸的事），而整条闸是这套测试里最贵的一条。
     let (mut st, mut sc, mut ev, mut undo) =
         (wall_scene(WayUp::Ledge), bufs().1, bufs().2, bufs().3);
     let (mut mem, mut out) = (BotMemory::default(), Vec::new());
@@ -858,7 +914,11 @@ fn a_turn_moves_at_most_once() {
 fn measure_search_cost() {
     use std::time::Instant;
 
-    for cfg in [small(grid()), BotConfig::default()] {
+    let plain = BotConfig {
+        preludes: false,
+        ..BotConfig::default()
+    };
+    for cfg in [small(u32::MAX), plain, BotConfig::default()] {
         let (mut st, mut sc, mut ev, mut undo) = at_tick(23, Prefill::Zero);
         let mut out = Vec::new();
         let t0 = Instant::now();
@@ -868,8 +928,15 @@ fn measure_search_cost() {
         };
         let dt = t0.elapsed();
         println!(
-            "decide   grid={:4}  nodes={:4}  unknown={}  tiles_peak={:3}  best={:?}  {:?}",
-            rep.candidates, rep.nodes, rep.unknown, rep.tiles_peak, rep.best, dt
+            "decide   search={:5}  nodes={:5}  unknown={}  tiles_peak={:3}  best={:?}  \
+             prelude={:?}  {:?}",
+            rep.candidates,
+            rep.nodes,
+            rep.unknown,
+            rep.tiles_peak,
+            rep.best,
+            rep.chosen.map(|c| c.prelude),
+            dt
         );
     }
 

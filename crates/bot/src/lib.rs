@@ -372,17 +372,17 @@ impl Default for BotConfig {
             // 单次推演最多存下 4 / 128 块瓦片（16 KB，而不是 519 KB）。
             // 于是出货侧按 50 ms 计预算是富余的，而 `Budget::Nodes(792)`
             // 在任何机器上都是同一个搜索 —— 这才是默认值该有的性质。
-            budget: Budget::Nodes(1120),
+            budget: Budget::Nodes(1984),
             noise: 0,
             order: Order::Fixed,
             max_rollout_ticks: 300,
             angle_step: 16,
             power_levels: 8,
             target_columns: 32,
-            // **默认先不开**：今天的前奏搜索是一层的（每个前奏各跑一遍整张网格），
-            // 开了它一次决策是 9 倍的推演，而上面那个预算只盖得住站着打的那一层。
-            // 两层搜索（每个前奏先跑粗网格）量过代价之后，这里再打开。
-            preludes: false,
+            // 默认就开着。一次决策 = 站着打的整张网格（1120）+ 8 个前奏各一遍
+            // 粗网格（8 × 108）= 1984 次推演，是站着不动的 1.8 倍
+            // （`tests/bot.rs::preludes_cost_at_most_twice_the_plain_search`）。
+            preludes: true,
             position_weight: POSITION_WEIGHT,
         }
     }
@@ -430,6 +430,12 @@ const PRELUDES: [Prelude; 8] = [
     Prelude::Walk { dir: -1, ticks: 30 },
     Prelude::Walk { dir: -1, ticks: 60 },
 ];
+
+/// 前奏那一层的粗网格：角度步长不小于这个数（1024 步整圈 → 上半周 9 个角度）。
+const COARSE_ANGLE_STEP: u16 = 64;
+
+/// 前奏那一层的粗网格：力度最多这么多档。
+const COARSE_POWER_LEVELS: u16 = 3;
 
 impl Prelude {
     /// 这一步要发的帧：`(现在这一帧, 也许 k 个 tick 之后还有一帧)`。
@@ -516,7 +522,8 @@ pub struct Report {
     pub nodes: u32,
     /// 因为事件溢出而弃掉的候选数（见 [`Score::Unknown`]）。
     pub unknown: u32,
-    /// 网格一共有多少个候选（`nodes < candidates` ⇒ 预算截断了搜索）。
+    /// 这次搜索一共多少次推演：站着打的那一遍整张网格，加上前奏那一层
+    /// （[`search_size`]）。`nodes < candidates` ⇒ 预算截断了搜索。
     pub candidates: u32,
     /// 单次推演存下过的最多瓦片数。
     pub tiles_peak: u32,
@@ -563,38 +570,63 @@ pub fn decide(
         return rep;
     }
 
-    // 这一次允许的前奏。`None` 永远在；别的要配置开着，**而且这个回合还没动过**
-    // （[`BotMemory`]）—— 落稳之后重新想的那一次只剩 `None`，否则它会再想
-    // "跳一下更好"，一直跳到回合超时。
-    let mut groups = vec![Prelude::None];
-    if cfg.preludes && !mem.used {
-        groups.extend(PRELUDES);
-    }
-
+    // ── 第一层：站着打，整张网格 ────────────────────────────────
     let mut grid = candidates(arena.view(), cfg);
-    rep.candidates = grid.len() as u32 * groups.len() as u32;
+    rep.candidates = grid.len() as u32;
     if let Order::Shuffled(seed) = cfg.order {
         shuffle(&mut grid, seed);
     }
 
     let mut best: Option<(i32, Candidate)> = None;
-    'search: for prelude in groups {
-        for g in grid.iter() {
-            // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
-            // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
-            if exhausted(cfg.budget, rep.nodes, t0) {
-                rep.budget_exhausted = true;
-                break 'search;
+    for g in grid.iter() {
+        // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
+        // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
+        if exhausted(cfg.budget, rep.nodes, t0) {
+            rep.budget_exhausted = true;
+            break;
+        }
+        rep.nodes += 1;
+        let c = Candidate {
+            prelude: Prelude::None,
+            ..*g
+        };
+        if let Score::Known(v) = evaluate(arena, c, cfg) {
+            // 严格大于才换：分数一样时留着先看过的那个。
+            if best.is_none_or(|(b, _)| v > b) {
+                best = Some((v, c));
             }
-            rep.nodes += 1;
-            let c = Candidate { prelude, ..*g };
-            match evaluate(arena, c, cfg) {
-                Score::Unknown => rep.unknown += 1,
-                Score::Known(v) => {
-                    // 严格大于才换：分数一样时留着先看过的那个 —— `None` 排在
-                    // 最前，于是"站着就打得一样好"的时候 bot 不动。
-                    if best.is_none_or(|(b, _)| v > b) {
-                        best = Some((v, c));
+        } else {
+            rep.unknown += 1;
+        }
+    }
+
+    // ── 第二层：先动一步，每个前奏一遍粗网格 ────────────────────
+    //
+    // 要配置开着，**而且这个回合还没动过**（[`BotMemory`]）—— 落稳之后重新想
+    // 的那一次只剩站着打，否则它会再想"跳一下更好"，一直跳到回合超时。
+    let mut landing: Option<(i32, Candidate)> = None;
+    if cfg.preludes && !mem.used && !rep.budget_exhausted {
+        let mut coarse = coarse_grid(arena.view(), cfg);
+        rep.candidates += PRELUDES.len() as u32 * coarse.len() as u32;
+        if let Order::Shuffled(seed) = cfg.order {
+            shuffle(&mut coarse, seed ^ 0x5EED);
+        }
+        'preludes: for prelude in PRELUDES {
+            for g in coarse.iter() {
+                if exhausted(cfg.budget, rep.nodes, t0) {
+                    rep.budget_exhausted = true;
+                    break 'preludes;
+                }
+                rep.nodes += 1;
+                let c = Candidate { prelude, ..*g };
+                match evaluate(arena, c, cfg) {
+                    Score::Unknown => rep.unknown += 1,
+                    Score::Known(v) => {
+                        // 每个前奏都记下它**落点上最好的一炮**；分数一样时留着
+                        // 先看过的那个（跳在走前面，短走在长走前面）。
+                        if landing.is_none_or(|(b, _)| v > b) {
+                            landing = Some((v, c));
+                        }
                     }
                 }
             }
@@ -604,21 +636,29 @@ pub fn decide(
     rep.tiles_peak = arena.tiles_peak();
     rep.millis = t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
 
-    match best {
-        Some((v, c)) if c.prelude != Prelude::None => {
-            rep.best = Some(v);
-            rep.chosen = Some(c);
-            // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
-            // 推演里的落点）上重新搜一遍，于是推演和真跑之间差的那几个像素
-            // 不会变成一发打偏的炮。
-            let (press, release) = c.prelude.frames(seat).expect("a prelude has frames");
-            out.push(press);
-            if let Some((_, up)) = release {
-                out.push(up);
-            }
-            mem.used = true;
-            rep.prelude = true;
+    // 动不动：某个前奏落点上最好的一炮（**粗网格**上的），要严格好过站着打的
+    // 最好一炮（**整张网格**上的）。两张网格一粗一细是故意的：粗的那张要赢得过
+    // 细的那张，于是"站着打得差不多"的时候 bot 不动 —— 动一步要多花几十个
+    // tick，还要在真实落点上重新搜一遍。
+    let move_first = landing.is_some_and(|(v, _)| best.is_some_and(|(b, _)| v > b));
+
+    if move_first {
+        let (v, c) = landing.expect("move_first was just checked against landing");
+        rep.best = Some(v);
+        rep.chosen = Some(c);
+        // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
+        // 推演里的落点）上用整张网格重新搜一遍，于是粗网格漏掉的好炮不会
+        // 打丢，推演和真跑之间差的那几个像素也不会变成一发打偏的炮。
+        let (press, release) = c.prelude.frames(seat).expect("a prelude has frames");
+        out.push(press);
+        if let Some((_, up)) = release {
+            out.push(up);
         }
+        mem.used = true;
+        rep.prelude = true;
+        return rep;
+    }
+    match best {
         Some((v, c)) => {
             rep.best = Some(v);
             let c = apply_noise(c, arena.view(), cfg.noise);
@@ -670,6 +710,11 @@ const ANGLE_LO: u32 = ANGLE_STEPS / 2;
 /// （[`decide`]）：每个前奏各跑一遍这张网格。两样东西不混进同一个旋钮 ——
 /// "瞄准搜索到底好不好"和"先动一步值不值"要能分开量。
 pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
+    grid(state, cfg, true)
+}
+
+/// [`candidates`] 的本体；`targeted == false` 时跳过要目标列的武器。
+fn grid(state: &State, cfg: &BotConfig, targeted: bool) -> Vec<Candidate> {
     let astep = cfg.angle_step.max(1) as u32;
     let levels = cfg.power_levels.max(1) as u32;
     let mut out = Vec::new();
@@ -680,6 +725,9 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
             continue;
         }
         if weapon.airstrike() || weapon.teleport() {
+            if !targeted {
+                continue;
+            }
             // 力度 = 目标横坐标。每一列取它那一段的中点，角度无所谓（填 0）。
             for i in 0..cols {
                 out.push(Candidate {
@@ -707,6 +755,43 @@ pub fn candidates(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
         }
     }
     out
+}
+
+/// 前奏那一层用的粗网格。
+///
+/// 每个前奏都要把一张网格从头跑一遍（见 [`evaluate`]），所以这一层用粗一点的那张：
+/// 角度 9 个、力度 3 档（[`COARSE_ANGLE_STEP`] / [`COARSE_POWER_LEVELS`]，配置
+/// 本身更粗的话就照配置的），而且**不要目标列的武器** —— 空袭落在哪一列、
+/// 传送送到哪一列，和开炮的虫子站在哪无关，先动一步再做是同一件事，只多花
+/// 一个回合里的时间。
+///
+/// 它只用来给前奏**排序**。挑中的那一步落地之后，开火那一发是在真实落点上用
+/// 整张网格重新搜的（见 [`decide`]），所以粗网格漏掉的好炮不会被打丢 ——
+/// 它只是让 bot 少一个"值得动"的理由。
+fn coarse_grid(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
+    grid(
+        state,
+        &BotConfig {
+            angle_step: cfg.angle_step.max(COARSE_ANGLE_STEP),
+            power_levels: cfg.power_levels.min(COARSE_POWER_LEVELS),
+            ..*cfg
+        },
+        false,
+    )
+}
+
+/// 一次不被预算截断的搜索要推演多少次 —— [`Budget::Nodes`] 数的就是这个。
+///
+/// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格。
+/// 默认预算必须等于默认配置的这个数
+/// （`tests/bot.rs::the_default_budget_covers_the_default_search`）。
+pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
+    let plain = candidates(state, cfg).len() as u32;
+    if cfg.preludes {
+        plain + PRELUDES.len() as u32 * coarse_grid(state, cfg).len() as u32
+    } else {
+        plain
+    }
 }
 
 /// 推演一个候选：先走前奏（如果有）、等它落稳，再喂 `select` / `aim` / `fire`，

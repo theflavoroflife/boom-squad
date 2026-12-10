@@ -108,15 +108,14 @@ fn main() {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
-        // 和 `BotConfig::default()` 同一条：一层的前奏搜索是 9 倍的推演，
-        // 等两层搜索量过代价再开。开了之后这里的数字要重新量。
-        preludes: false,
+        // 和 `BotConfig::default()` 同一个开关（见那里的注释）。
+        preludes: true,
         position_weight: 2,
     };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
         sim::replay::open(&mut st, &spec(), map_seed(0));
-        bot::candidates(&st, &cfg).len()
+        bot::search_size(&st, &cfg) as usize
     };
 
     let shown = if budget == 0 { grid as u32 } else { budget };

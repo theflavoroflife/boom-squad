@@ -123,12 +123,17 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
-                [--nodes N] [--resume] [--ticket FILE] [-v]
+                [--nodes N] [--preludes] [--resume] [--ticket FILE] [-v]
 
-  --nodes N   how many candidates to evaluate per turn (default: the whole
-              grid). Wall-clock budgets are deliberately not exposed here:
+  --nodes N   how many rollouts one decision may spend (default: the whole
+              search). Wall-clock budgets are deliberately not exposed here:
               a gate that spends N milliseconds thinking searches a
               different number of moves on every machine.
+  --preludes  move before firing (jump / backflip / walk) when that lets the
+              bot hit something it cannot hit from where it stands. Off by
+              default: it is 988 rollouts instead of 124 per decision, and a
+              turn that moves needs two decisions — online the thinking time
+              is paid out of the lead (see LEAD_TICKS).
   --resume    join a match that is already running and wait for a snapshot.
               The server must have been started with -allow-takeover.
   --ticket F  send this ticket (from gated) before Hello. If the server was
@@ -140,6 +145,8 @@ struct Args {
     room: u64,
     seat: u8,
     nodes: u32,
+    /// 开火前先动一步（`--preludes`）。见 `USAGE`：默认关，因为想的时间。
+    preludes: bool,
     resume: bool,
     verbose: bool,
     /// gate 签的票的文件路径。空 = 不发 `Auth`。
@@ -156,6 +163,7 @@ impl Default for Args {
             // 为什么 —— 一个被截断的搜索只搜到半边的角度，而那是一种
             // **看不出来**的弱，它不报错，只是打得偏。
             nodes: 0,
+            preludes: false,
             resume: false,
             verbose: false,
             ticket: String::new(),
@@ -187,6 +195,7 @@ impl Args {
                 "seat" => self.seat = num(&value, &name)?,
                 "nodes" => self.nodes = num(&value, &name)?,
                 "ticket" => self.ticket = value,
+                "preludes" => self.preludes = true,
                 "resume" => self.resume = true,
                 "v" | "verbose" => self.verbose = true,
                 "h" | "help" => {
@@ -269,13 +278,18 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
-        // 和 `BotConfig::default()` 同一条，而且这里多一条理由：一次决策的
-        // 墙上时间直接吃掉 `LEAD_TICKS` 的余量（见那里的注释），9 倍的推演
-        // 在 qemu 里比一个回合还长。等两层搜索量过代价再开。
-        preludes: false,
+        // 默认关（`--preludes` 才开），和 `BotConfig::default()` **不一样**，
+        // 理由是这里独有的：想的时间直接从提前量里扣（见 `LEAD_TICKS`）。
+        //
+        // 实测（release，本机）：这张网格站着打一遍 124 次推演约 4 ms，开着
+        // 前奏是 988 次约 35 ms。arm64 那一列在 qemu 里再乘十 —— 350 ms 是
+        // 480 Hz 下的 168 个 tick，而"先动再打"的回合要**想两次**：第二次
+        // 盖出去的戳会落到下一个回合里。所以闸表里要用它得配 `--nodes`，
+        // 或者只在本机跑。
+        preludes: a.preludes,
         position_weight: 2,
     };
-    let grid = bot::candidates(c.state(), &cfg).len();
+    let grid = bot::search_size(c.state(), &cfg);
 
     println!(
         "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
