@@ -7,8 +7,8 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   2 个提交（这份文档里的 CI 记录，和 bot 的绳索前奏；都没有推送）；`0352cdc` 及之前的
-   提交都已推送，GitHub Actions 对 `0352cdc` **全绿**（2026-12-14，7 个作业，细节见 §3）。
+   1 个提交（只有这份文档里的 CI 记录，没有推送）；`55e5ba9` 及之前的提交都已推送，
+   GitHub Actions 对 `55e5ba9` **全绿**（2026-12-14，7 个作业，细节见 §3）。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -122,6 +122,10 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   账号存储走 PostgreSQL；Windows 列的 C# 桥重新编译后哈希也是 `0x2ac4c55ea3739a9a`。
   查法见 §6 第 8 条。上一次推送（`a839671`，2026-11-30）的 Apple Silicon 那一列在 902 秒后
   被取消、矩阵被跳过，原因没有查到（日志已过期）；这一次同一列 45 秒跑完。
+- **2026-12-14，`55e5ba9`（bot 学会用绳索，默认关；没有碰 `sim`）在 GitHub Actions 上全绿**
+  （7 个作业，第 15 次运行）：fmt + clippy + append-only 内容；Linux / Windows / Apple Silicon
+  三个原生列；wasm 两列；闸表 41 条在 Linux runner 上全过（第 39 条两席最大决策耗时
+  50 / 45 ms、思考后最多落后 23 / 17 tick；第 41 条 78 / 69 ms、35 / 29 tick）；12 格矩阵。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -175,7 +179,7 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 `Welcome` 下发（`roomd -rules`）。`matchd -rules` 启动前用同一模拟器验证并保留副本，每个房间
 加载这份规则，开发脚本用 `RULES` 指定文件。 `sim-dev` 显示账号；Steam 平台的
 服务端。2026-12-14 推送之后，GitHub Actions 对 `0352cdc` 全绿（含 Apple Silicon 那一列、
-12 格矩阵和 PostgreSQL 上的账号测试），见 §3。
+12 格矩阵和 PostgreSQL 上的账号测试），见 §3；稍后推送的 `55e5ba9`（bot 的绳索前奏）也全绿。
 
 **还没开发的**（按大小排）：
 
@@ -300,6 +304,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 golden 不变；在本机验证了：`cargo test -p bot` 25 过 1 忽略（新增 3 条闸）、
 `cargo test -p bot-seat` 3 过（新增 1 条）、`cargo test --workspace --exclude sim-dev` 全过、
 `clippy -D warnings` 零警告、fmt；三组加两组对照共 320 局，回放全部一致。
+推送之后 GitHub Actions 对 `55e5ba9` 全绿（2026-12-14，7 个作业，细节见 §3）—— 三个原生列的
+debug 和 release 两遍测试都是绿的，没有逐条去看。
 跳过的验证见下面「欠下的验证」。
 
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
@@ -317,7 +323,8 @@ golden 不变；在本机验证了：`cargo test -p bot` 25 过 1 忽略（新�
    ~~撮合录像归档~~ ✅、~~开发窗口回放~~ ✅、~~武器数值文本配置~~ ✅、
    ~~托管 bot 前奏开关~~ ✅、~~对手应着（一层，默认关）~~ ✅、~~绳索（第一版）~~ ✅、
    ~~剧本里甩一次绳~~ ✅、~~推送并在远端验证~~ ✅（`0352cdc`，GitHub Actions 全绿）、
-   ~~bot 学会用绳索（做成前奏，默认关）~~ ✅（2026-12-14 稍晚，未推送）。
+   ~~bot 学会用绳索（做成前奏，默认关）~~ ✅（2026-12-14 稍晚；`55e5ba9` 推送后 GitHub Actions
+   全绿）。
    用户已同意继续按交接顺序推进。
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的）：
@@ -346,7 +353,8 @@ golden 不变；在本机验证了：`cargo test -p bot` 25 过 1 忽略（新�
 - bot 用绳索（2026-12-14，清单在 `README.md`「绳索（默认关）→ 待验证」）：三条闸没有做变异
   验证；随机地图上的样本小（每格 64 局、三组一共甩了 15 次绳），"在噪声里"只是说没有看到
   差别；默认网格上、和应着一起开都没有量；`bot-seat --rope` 没有闸表条目，联机里一次都没有
-  真甩过，`roomd` / `matchd` 没有对应的开关；这一刀之后没有单独跑 release 那一遍的测试。
+  真甩过，`roomd` / `matchd` 没有对应的开关；~~这一刀之后没有单独跑 release 那一遍的测试~~
+  ✅ CI 上 release 那一遍是绿的（`55e5ba9`），没有逐条去看。
 
 ## 6. 踩过的坑（别再踩一遍）
 
