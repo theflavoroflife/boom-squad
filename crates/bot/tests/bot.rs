@@ -1552,6 +1552,311 @@ fn the_reply_pass_is_bounded_and_fits_its_own_search_size() {
     );
 }
 
+// ── ⑩ 绳索 ─────────────────────────────────────────────────────────
+
+/// 摆好地形和虫子之后走开局那一步：从 `init` 留下的 `Settling` 落进换手，
+/// 轮到槽 0 —— 和真开局是同一条路（[`built_scene`] 里是同一段）。
+fn to_first_turn(st: &mut State) {
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    sim::sim_step(st, &mut sc, &[], &mut ev);
+    assert_eq!(st.turn.index, 1);
+    assert!(st.turn.accepts_from(0) && !mid_prelude(st));
+}
+
+/// `m2_default` 的武器表，摘掉空袭和传送（那两把不看视线，留着的话"够不着"就不是
+/// 真的够不着）。绳索留在槽 7。
+fn aimed_weapons_with_rope(st: &mut State) {
+    st.load_default_content();
+    st.weapons = WeaponTable::m2_default();
+    st.weapons.slots[5] = Weapon::DUD;
+    st.weapons.slots[6] = Weapon::DUD;
+    assert!(st.weapons.get(7).rope(), "slot 7 is no longer the rope");
+}
+
+/// 手搭的"深坑 + 顶棚"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///                ┌──────────────────┎                 ← 顶棚：x ∈ [340, 400]，底面在 y = 350
+///                └──────────────────┘
+/// ═══════════════╗                    ╔═══════════════════════════════
+///                │         A →        │                   ← 敌人 B（台地上）
+///                ╚════════════════════╝
+/// ```
+///
+/// A 站在坑底，坑深 60 行：后空翻（顶点约 41 像素）够不着坑沿，走也被四面挡住，
+/// 从坑底打出去的炮要么撞在坑壁上，要么陡得越过了坑沿却飞不到 B 那么远。
+///
+/// 坑的右上空着一小块天。朝那儿斜着甩一根绳，钩子钩住**顶棚的底面**，虫子被沿直线
+/// 拉上去、撞在顶棚底下停住，再掉在右边的台地上（掉 30 行左右，摔掉几点血 ——
+/// 这笔账搜索是算的）。站在台地上往右视线是开的：顶棚不长，斜着打的炮从它右边过去。
+fn pit_scene() -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let (w, h) = (TW as i32 - 1, TH as i32 - 1);
+    fill_rect(&mut st.terrain, 0, w, 400, h); // 台地
+    clear_rect(&mut st.terrain, 301, 359, 400, 459); // 坑：x ∈ [301, 359]，坑底第一行实心是 460
+    fill_rect(&mut st.terrain, 340, 400, 330, 350); // 顶棚
+    aimed_weapons_with_rope(&mut st);
+    assert!(st.worms[0].place(&st.terrain, &st.rules, 330, 100));
+    st.worms[0].facing = 1;
+    assert!(st.worms[1].place(&st.terrain, &st.rules, 600, 100));
+    st.worms[1].facing = -1;
+    to_first_turn(&mut st);
+    st
+}
+
+/// "深坑"场景打一局：席位 0 是 bot（绳索开或关），席位 1 是基线。
+fn pit_game(rope: bool) -> (Box<State>, driver::Outcome) {
+    let mut cfg = seeking();
+    cfg.rope = rope;
+    let o = driver::play_from(pit_scene(), &[Seat::Bot(cfg), Seat::Baseline], WALL_TICKS);
+    (pit_scene(), o)
+}
+
+/// 把一局的日志从 `start` 开头放一遍，数钩子一共钩住了几次（`RopeAttached`）。
+/// 落空的绳不算 —— 什么都没发生。
+fn ropes_thrown(start: &State, o: &driver::Outcome) -> u32 {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    let mut n = 0;
+    while st.tick < o.ticks {
+        let next = st.tick + 1;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, next);
+        n += ev
+            .as_slice()
+            .iter()
+            .filter(|e| e.kind == sim::EventKind::RopeAttached as u8)
+            .count() as u32;
+    }
+    n
+}
+
+/// **绳索出坑**：坑比后空翻高，跳、走都出不去；朝着顶棚甩一根绳，虫子被拉上台地，
+/// 从那里打得到敌人。
+///
+/// 判据分两半，缺一半这条闸就什么都没验：
+///
+/// 1. **前提**：关掉绳索（`rope: false`，前奏照旧开着），敌人一点血都不掉 ——
+///    也就是说这个场景真的只有绳索解得开。有人把坑改浅了、或者哪件新武器能从坑底
+///    打到 B，这一条会红，而不是下面那一半在 bot 根本没甩绳的情况下变绿。
+/// 2. 开着绳索：第一个回合里钩子**恰好钩住一次**，bot 在那个回合里**只动了这一步**
+///    （绳索算这一回合的那一次"先动"，数的是喂进 sim 的那份日志），而且敌人就在
+///    那个回合里掉了血。
+///
+/// 它不断言甩的是哪个角度 —— 那是 bot 的选择（见本文件头注释）。
+#[test]
+fn a_rope_pulls_the_worm_out_of_a_pit_it_cannot_jump_out_of() {
+    let (start, still) = pit_game(false);
+    assert_eq!(ropes_thrown(&start, &still), 0);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy on the plateau can be hit from the pit, \
+         so this gate would prove nothing"
+    );
+
+    let (start, roped) = pit_game(true);
+    let per_turn = driver::preludes_per_turn(&start, &roped);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&1),
+        "the rope did not count as the turn's one move (per turn: {per_turn:?})"
+    );
+    assert_eq!(
+        ropes_thrown(&start, &roped),
+        1,
+        "the bot did not throw exactly one rope that caught"
+    );
+    assert!(
+        damage_in_turn(&start, &roped, 1, 1) > 0,
+        "the bot roped out of the pit, but the enemy took no damage in that turn"
+    );
+    assert_eq!(
+        replayed_hash(&start, &roped),
+        roped.hash,
+        "the log of a game with a rope prelude does not replay to the same state"
+    );
+}
+
+/// "小岛"场景里 A 的脚底离水面多少行（小岛顶在 y = 460，水面在 472）。
+const ISLET_ABOVE_WATER: i32 = 13;
+
+/// 手搭的"小岛 + 河岸"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///                                                      ┌─────────────┐
+///                                                      │ 敌人（碉堡） │   ← 顶上 20 行实心，底下也是
+///                                    河岸顶 y = 400     └─────────────┘
+/// ═════╗                              ┌────────────────────────────────
+///      │  A →     ~~~~ 水 ~~~~        █│            ← █：岸边的一块台阶，顶在 y = 428
+/// ═════╝                           ═══╝
+/// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~  ← 水面 y = 472
+/// ```
+///
+/// A 站在水中央的一座小岛上，离水面 13 行。往前跳、往前走都落进水里；台地太高，
+/// 哪儿都走不上去。敌人待在封死的碉堡里，任何一炮都伤不到它 —— 这里没有什么值得打的。
+///
+/// 河岸边立着一块台阶（顶比河岸低 28 行），它和台地之间露出 28 行竖直面。朝着那面
+/// 甩一根绳，虫子被斜着拉过去、贴在台地的立面上停住，掉在台阶上（掉几像素，不摔）。
+/// 台阶离水面 45 行。
+///
+/// 台阶的顶故意比绳的路径低：虫子是沿直线被拉过去的，身体比脚底高 16 行 ——
+/// 台阶要是顶在绳的路上，虫子会撞在台阶的侧面、停在它左边，然后笔直掉进水里。
+fn islet_scene() -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let (w, h) = (TW as i32 - 1, TH as i32 - 1);
+    fill_rect(&mut st.terrain, 300, 340, 460, h); // 小岛
+    fill_rect(&mut st.terrain, 405, 420, 428, h); // 岸边的台阶
+    fill_rect(&mut st.terrain, 420, w, 400, h); // 河岸
+    clear_rect(&mut st.terrain, 600, 660, 420, 444); // 碉堡
+    st.water = 1;
+    aimed_weapons_with_rope(&mut st);
+    assert!(st.worms[0].place(&st.terrain, &st.rules, 320, 100));
+    st.worms[0].facing = 1;
+    // 碉堡里那只：`place` 只会把它放到地表上，所以照 `Worm::place` 的写法自己摆
+    // （和"水边"场景同一段）。
+    st.worms[1] = sim::worm::Worm {
+        x: 630,
+        y: 444,
+        hp: 100,
+        fall_from: 444,
+        alive: 1,
+        facing: -1,
+        ..Default::default()
+    };
+    to_first_turn(&mut st);
+    assert_eq!(
+        st.water_level() - i32::from(st.worms[0].y),
+        ISLET_ABOVE_WATER
+    );
+    st
+}
+
+/// "小岛"场景打一局：席位 0 是一个**看位置价值**的 bot（[`valuing_position`]，绳索开或关），
+/// 席位 1 是基线。
+fn islet_game(rope: bool) -> (Box<State>, driver::Outcome) {
+    let mut cfg = valuing_position(u32::MAX);
+    cfg.rope = rope;
+    let o = driver::play_from(islet_scene(), &[Seat::Bot(cfg), Seat::Baseline], WALL_TICKS);
+    (islet_scene(), o)
+}
+
+/// **绳索上岸**：站在水中央的小岛上，哪儿都走不上去；朝着河岸的立面甩一根绳，
+/// 虫子被拉到岸边的台阶上 —— 回合结束时离水更远。
+///
+/// 只看伤害的 bot 不会这么干：位置价值默认关着（量出来开着不赚，见 `README.md
+/// 「位置价值」`），一条绳本身又不打人。所以这条闸和"水边"那条一样用
+/// [`valuing_position`]：它验的是"位置价值开着的时候，绳索能不能把虫子带到一个
+/// 走不到的、更安全的地方"。
+///
+/// 判据分两半：
+///
+/// 1. **前提**：关掉绳索，bot 留在小岛上（回合结束时离水还是 13 行），谁都没掉血 ——
+///    也就是说在这里跳和走都帮不上忙（往前一步就是水）。
+/// 2. 开着绳索：第一个回合里钩住一次，回合结束时虫子还活着，而且离水比 13 行远。
+#[test]
+fn a_worm_on_an_islet_ropes_onto_the_bank_when_nothing_is_worth_shooting() {
+    let (start, still) = islet_game(false);
+    assert_eq!(ropes_thrown(&start, &still), 0);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy in the bunker can be hurt, \
+         so this gate would prove nothing"
+    );
+    assert_eq!(
+        feet_above_water_at_turn_end(&start, &still, 1),
+        Some(ISLET_ABOVE_WATER),
+        "precondition broken: a bot without the rope already left the islet"
+    );
+
+    let (start, roped) = islet_game(true);
+    assert_eq!(
+        driver::preludes_per_turn(&start, &roped).get(1),
+        Some(&1),
+        "the rope did not count as the turn's one move"
+    );
+    assert_eq!(ropes_thrown(&start, &roped), 1);
+    assert_eq!(
+        damage_in_turn(&start, &roped, 1, 1),
+        0,
+        "the enemy can be hurt"
+    );
+    let above = feet_above_water_at_turn_end(&start, &roped, 1);
+    assert!(
+        above.is_some_and(|a| a > ISLET_ABOVE_WATER),
+        "the bot roped, but ended the turn {above:?} rows above the water \
+         (it started {ISLET_ABOVE_WATER} rows above it)"
+    );
+    assert_eq!(
+        replayed_hash(&start, &roped),
+        roped.hash,
+        "the log of this turn does not replay to the same state"
+    );
+}
+
+/// 绳索那一层有上限，预算盖得住它：预算正好是 [`bot::search_size`] 的时候整层搜得完，
+/// 而且在"深坑"那个场景里挑出来的确实是一步绳索。武器表里没有绳索的话，这一层
+/// 什么都不加（`search_size` 和关着一样）。
+#[test]
+fn the_rope_layer_is_bounded_and_fits_its_own_search_size() {
+    let plain = seeking();
+    let mut cfg = seeking();
+    cfg.rope = true;
+    let mut st = pit_scene();
+    let (with, without) = (bot::search_size(&st, &cfg), bot::search_size(&st, &plain));
+    assert!(
+        with > without,
+        "the rope layer adds nothing to the search -- it is not part of its size"
+    );
+
+    cfg.budget = Budget::Nodes(with);
+    let (mut sc, mut ev, mut undo) = (
+        zeroed_box::<Scratch>(),
+        zeroed_box::<EventSink>(),
+        zeroed_box::<UndoLog>(),
+    );
+    let mut out = Vec::new();
+    let rep = {
+        let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
+        decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out)
+    };
+    assert!(
+        !rep.budget_exhausted,
+        "a budget equal to the search size still truncated the search"
+    );
+    assert!(
+        rep.nodes <= rep.candidates,
+        "the search rolled out {} of a search size of {}",
+        rep.nodes,
+        rep.candidates
+    );
+    assert!(
+        rep.prelude
+            && rep
+                .chosen
+                .is_some_and(|c| matches!(c.prelude, bot::Prelude::Rope { .. })),
+        "the bot did not choose a rope in the pit scene (chose {:?})",
+        rep.chosen
+    );
+
+    // 没有绳索的武器表：开着也不搜。
+    st.weapons.slots[7] = Weapon::DUD;
+    assert_eq!(
+        bot::search_size(&st, &cfg),
+        without,
+        "a table without a rope still pays for the rope layer"
+    );
+}
+
 // ── 不是闸：那几个数的来源 ──────────────────────────────────────
 
 /// 「要量的数」的来源。**不是闸** —— 没量过的数不写进判据，而量出来的数
@@ -1575,6 +1880,18 @@ fn measure_search_cost() {
         BotConfig::default(),
         BotConfig {
             reply: true,
+            ..BotConfig::default()
+        },
+        // 绳索那一层（默认关）：小网格上和默认网格上各量一次。预算放开 ——
+        // 默认预算正好是"前奏 + 站着打"的搜索规模，绳索那一层排在它们后面，
+        // 不放开的话它一次都搜不到（见 `README.md`「绳索」）。
+        BotConfig {
+            rope: true,
+            ..small(u32::MAX)
+        },
+        BotConfig {
+            rope: true,
+            budget: Budget::Nodes(u32::MAX),
             ..BotConfig::default()
         },
     ] {

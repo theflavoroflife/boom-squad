@@ -230,9 +230,9 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
 /// 把一局的日志从头放一遍，数**每个回合**里 bot 动了几次（下标 = 回合号，
 /// 和 `State::turn.index` 同一个编号）。
 ///
-/// "动了一次" = [`is_prelude_start`]：一帧 `Jump`，或者按下方向键。松开那一帧
-/// 不算。这是"一个回合最多动一次"那条闸的量具 —— 数的是**真的喂进 sim 的
-/// 那一份日志**，不是 bot 自己说它发了什么。
+/// "动了一次" = [`is_prelude_start`]：一帧 `Jump`、按下方向键，或者选了绳索。
+/// 松开那一帧不算。这是"一个回合最多动一次"那条闸的量具 —— 数的是**真的喂进
+/// sim 的那一份日志**，不是 bot 自己说它发了什么。
 pub fn preludes_per_turn(start: &State, out: &Outcome) -> Vec<u32> {
     let mut state = zeroed_box::<State>();
     bytemuck::bytes_of_mut(&mut *state).copy_from_slice(bytemuck::bytes_of(start));
@@ -248,7 +248,7 @@ pub fn preludes_per_turn(start: &State, out: &Outcome) -> Vec<u32> {
         // 喂法照 `replay::drive`：一个 tick 一个 tick 地推进，只认 tick 对得上的帧。
         replay::drive(&mut state, &mut scratch, &mut events, &out.log, t + 1);
         while cursor < out.log.len() && out.log[cursor].tick == t {
-            if is_prelude_start(&out.log[cursor]) {
+            if is_prelude_start(&out.log[cursor], &state) {
                 if counts.len() <= turn {
                     counts.resize(turn + 1, 0);
                 }

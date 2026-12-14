@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! 候选（前奏 × 武器 × 角度 × 力度）
-//!   └─ Arena::rollout ── begin ── [先跳 / 先走，等落稳] ── 喂 select/aim/fire ── 步进到落地 ── rollback
+//!   └─ Arena::rollout ── begin ── [先跳 / 先走 / 先甩绳，等落稳] ── 喂 select/aim/fire ── 步进到落地 ── rollback
 //!        └─ 从 EventSink 折出伤害差，再加上位置价值的变化 × λ（默认 λ = 0，这一项关着）
 //! 留最好的那个 → 吐出它的帧：三条（直接开火），或者一两帧前奏
 //! ```
@@ -16,6 +16,10 @@
 //! 第三层默认关着（[`BotConfig::reply`]）：前两层只算"我这一炮值多少"，没算
 //! "动出去之后对手回我一发值多少"。开着时每个决赛着法都替对手搜一遍它最好的
 //! 回击，按净收益重新比一次。
+//!
+//! 绳索（[`BotConfig::rope`]，默认关）是前奏里的一种：每个方向先甩一次看落在哪儿，
+//! 互不相同的落点各打一遍粗网格，和跳、走一起比。被墙挡住、要离开水边的时候它
+//! 才有用 —— 站在原地打得到人的地方，一根绳不会严格更好。
 //!
 //! ## 为什么是 rollout 搜索，而不是解弹道
 //!
@@ -429,6 +433,20 @@ pub struct BotConfig {
     /// 都得先把自己的着法从头重放（[`BotConfig::preludes`] 上面有同一条理由）——
     /// 赢不了前面那一个的决赛者不搜，[`search_size`] 把剩下的上限算在内。
     pub reply: bool,
+    /// 开火之前先甩一根绳（[`Prelude::Rope`]）。要 [`BotConfig::preludes`] 也开着 ——
+    /// 绳索是前奏里的一种，和跳、走一样一个回合最多一次。`false`（默认）= 不搜它。
+    ///
+    /// 绳索在 sim 里不结束回合，所以它**可以**是一个不结束回合的候选（甩完还能走、
+    /// 还能开火）。这里没有做成那样：只看伤害的分数里，一根绳自己什么也不值，
+    /// 落点好不好要等站到那儿之后才知道 —— 而前奏这一层问的正好是这件事
+    /// （"在那个落点上，最好的一炮是不是严格好过站着打"）。做成前奏还顺带拿到
+    /// 两样现成的：甩完之后开火那一发是在**真实**落点上用整张网格重新搜的，
+    /// 以及"一个回合只动一次"。
+    ///
+    /// 开着时多一层：每个方向（[`rope_angles`]）先甩一次看落在哪儿，只给互不相同、
+    /// 不在出发点的落点各打一遍粗网格（[`rope_landings`]）。代价见 [`search_size`]。
+    /// 默认关：开着的胜负要量过才改默认值（`bot-match --rope --foe-rope off`）。
+    pub rope: bool,
 }
 
 impl Default for BotConfig {
@@ -464,6 +482,7 @@ impl Default for BotConfig {
             water_drop_distance: false,
             // 默认关：开着的胜负要量过才改默认值（`bot-match --reply --foe-reply off`）。
             reply: false,
+            rope: false,
         }
     }
 }
@@ -482,8 +501,8 @@ pub struct Candidate {
 /// 开火之前先做的那个动作。**一个回合最多一个** —— 这条记在 [`BotMemory`] 里，
 /// 不在 `State` 里（那是 bot 的私事，进了 `State` 就改了哈希）。
 ///
-/// 三种都只经 `InputFrame`：跳是意图 `Jump`，走是意图 `Move`，和玩家按的是
-/// 同一扇门（原则一，见模块头注释）。
+/// 四种都只经 `InputFrame`：跳是意图 `Jump`，走是意图 `Move`，绳索是选武器 + 瞄准 +
+/// 开火三帧，和玩家按的是同一扇门（原则一，见模块头注释）。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Prelude {
     /// 不动，直接开火。
@@ -493,6 +512,12 @@ pub enum Prelude {
     Jump { flip: bool },
     /// 朝 `dir`（`-1` / `1`）走 `ticks` 个 tick —— 平地上每 tick 一像素。
     Walk { dir: i8, ticks: u16 },
+    /// 朝 `angle` 甩一根绳（`weapon` 是武器表里绳索那一个槽，`power` 是钩子够多远），
+    /// 被拉到钩点旁边、落稳，再开火。三帧在同一个 tick：选绳索、瞄准、开火。
+    ///
+    /// 绳索在 sim 里不结束回合（`step.rs::fire_rope`），所以它和跳、走一样是一种
+    /// "先动一步"：一个回合最多一次，记在 [`BotMemory`] 里。
+    Rope { weapon: u16, angle: u16, power: u16 },
 }
 
 /// 搜哪几步前奏。**没有"走 0 个 tick"** —— 那就是 [`Prelude::None`]。
@@ -517,25 +542,39 @@ const COARSE_ANGLE_STEP: u16 = 64;
 /// 前奏那一层的粗网格：力度最多这么多档。
 const COARSE_POWER_LEVELS: u16 = 3;
 
+/// 绳索朝哪几个方向试：上半周，步长不小于这个数（和粗网格的 9 个角度是同一组，
+/// 配置本身更粗的话就照配置的）。
+const ROPE_ANGLE_STEP: u16 = 64;
+
+/// 两处落点相距不超过这么多像素（曼哈顿距离）算同一处，只给先试到的那一根打粗网格
+/// （[`rope_landings`]）。出发点也算一处：站在那儿打的那一遍已经搜过，而且细得多。
+const ROPE_SPOT_RADIUS: i32 = 8;
+
 impl Prelude {
-    /// 这一步要发的帧：`(现在这一帧, 也许 k 个 tick 之后还有一帧)`。
-    /// [`Prelude::None`] 没有帧。
+    /// 这一步要发的帧，按发出去的顺序。[`Prelude::None`] 没有帧。
     ///
-    /// **推演里喂的和真发出去的是这同一个函数产的两帧** —— "搜的时候走 15 个
+    /// **推演里喂的和真发出去的是这同一个函数产的帧** —— "搜的时候走 15 个
     /// tick、发出去只走了 10 个"这种分叉于是没有地方可以发生。
     ///
-    /// `tick` 是相对偏移（0 和 k），宿主加上此刻的 tick（见 [`decide`]）。
-    fn frames(self, seat: u8) -> Option<(InputFrame, Option<(u32, InputFrame)>)> {
+    /// 每一帧的 `tick` 是相对偏移（0 = 现在；走路"松开"那一帧是 k），宿主加上
+    /// 此刻的 tick（见 [`decide`]）。
+    fn frames(self, seat: u8) -> Vec<InputFrame> {
         match self {
-            Prelude::None => None,
-            Prelude::Jump { flip } => Some((InputFrame::jump(0, seat, flip), None)),
-            Prelude::Walk { dir, ticks } => {
-                let k = u32::from(ticks);
-                Some((
-                    InputFrame::walk(0, seat, dir),
-                    Some((k, InputFrame::walk(k, seat, 0))),
-                ))
-            }
+            Prelude::None => Vec::new(),
+            Prelude::Jump { flip } => vec![InputFrame::jump(0, seat, flip)],
+            Prelude::Walk { dir, ticks } => vec![
+                InputFrame::walk(0, seat, dir),
+                InputFrame::walk(u32::from(ticks), seat, 0),
+            ],
+            Prelude::Rope {
+                weapon,
+                angle,
+                power,
+            } => vec![
+                InputFrame::select(0, seat, weapon),
+                InputFrame::aim(0, seat, angle, power),
+                InputFrame::fire(0, seat),
+            ],
         }
     }
 }
@@ -580,14 +619,19 @@ pub fn mid_prelude(state: &State) -> bool {
             .is_some_and(|w| w.flying != 0 || w.falling != 0)
 }
 
-/// 这一帧是一次前奏的开始吗（`Jump`，或者按下方向键）。
+/// 这一帧是一次前奏的开始吗（`Jump`、按下方向键，或者选了绳索）。
 ///
 /// 松开方向键那一帧（`Move(0)`）不算 —— 它是同一次前奏的后半，而"一个回合
 /// 最多动一次"数的是开始（`driver::preludes_per_turn`）。
-pub fn is_prelude_start(f: &InputFrame) -> bool {
+///
+/// 绳索的开头是"选绳索"那一帧（`UseItem`）：后面跟着的瞄准和开火是它的后半，
+/// 而站着打的那一炮永远不选绳索（[`grid`] 跳过它），所以不会和它混。哪一把是
+/// 绳索要问 `state` 的武器表。
+pub fn is_prelude_start(f: &InputFrame, state: &State) -> bool {
     match f.kind() {
         Some(IntentKind::Jump) => true,
         Some(IntentKind::Move) => f.x != 0,
+        Some(IntentKind::UseItem) => state.weapons.get(f.weapon).rope(),
         _ => false,
     }
 }
@@ -603,9 +647,9 @@ pub struct Report {
     /// 因为事件溢出而弃掉的候选数（见 [`Score::Unknown`]）。
     pub unknown: u32,
     /// 这次搜索一共多少次推演：站着打的那一遍整张网格，加上前奏那一层，再加上
-    /// 应着那一遍的上限（[`search_size`]）。**没开应着时** `nodes < candidates`
-    /// ⇒ 预算截断了搜索；开着时应着那一遍会跳过赢不了的决赛者，截断要看
-    /// [`Report::budget_exhausted`]。
+    /// 应着那一遍的上限（[`search_size`]）。**没开应着和绳索时** `nodes < candidates`
+    /// ⇒ 预算截断了搜索；开着时应着那一遍会跳过赢不了的决赛者、绳索那一层会跳过
+    /// 落空和撞在一起的落点，截断要看 [`Report::budget_exhausted`]。
     pub candidates: u32,
     /// 单次推演存下过的最多瓦片数。
     pub tiles_peak: u32,
@@ -702,8 +746,7 @@ pub fn decide(
     let mut landing: Option<(CandidateRank, Candidate)> = None;
     // 每个前奏在它落点上最好的那一炮。合成 `landing`（见下），开着应着时它们
     // 各自还是一名决赛者（[`reply_pass`]）。
-    let mut per_prelude: [Option<(CandidateRank, Candidate)>; PRELUDES.len()] =
-        [None; PRELUDES.len()];
+    let mut per_prelude: Vec<Option<(CandidateRank, Candidate)>> = Vec::new();
     let mut coarse = Vec::new();
     if cfg.preludes && !mem.used && !rep.budget_exhausted {
         coarse = coarse_grid(arena.view(), cfg);
@@ -711,7 +754,15 @@ pub fn decide(
         if let Order::Shuffled(seed) = cfg.order {
             shuffle(&mut coarse, seed ^ 0x5EED);
         }
-        'preludes: for (slot, prelude) in PRELUDES.into_iter().enumerate() {
+        let mut moves: Vec<Prelude> = PRELUDES.to_vec();
+        if cfg.rope {
+            // 绳索跟着跳和走一起排：每个方向先探一次，探出来的落点各打一遍粗网格。
+            // 搜索规模按上限记（每个方向一处落点），实际用到的只少不多。
+            rep.candidates += rope_angles(cfg).count() as u32 * (1 + coarse.len() as u32);
+            moves.extend(rope_landings(arena, cfg, &mut rep, t0));
+        }
+        per_prelude.resize(moves.len(), None);
+        'preludes: for (slot, prelude) in moves.into_iter().enumerate() {
             for g in coarse.iter() {
                 if exhausted(cfg.budget, rep.nodes, t0) {
                     rep.budget_exhausted = true;
@@ -731,7 +782,8 @@ pub fn decide(
                 }
             }
         }
-        // 各前奏里最好的那一个。同分时先看过的优先 —— 和逐个候选比较是同一条规则。
+        // 各前奏里最好的那一个。同分时先看过的优先 —— 和逐个候选比较是同一条规则
+        // （跳、走在前，绳索的落点按方向的次序排在后面）。
         landing = per_prelude
             .iter()
             .copied()
@@ -778,11 +830,7 @@ pub fn decide(
         // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
         // 推演里的落点）上用整张网格重新搜一遍，于是粗网格漏掉的好炮不会
         // 打丢，推演和真跑之间差的那几个像素也不会变成一发打偏的炮。
-        let (press, release) = c.prelude.frames(seat).expect("a prelude has frames");
-        out.push(press);
-        if let Some((_, up)) = release {
-            out.push(up);
-        }
+        out.extend(c.prelude.frames(seat));
         mem.used = true;
         rep.prelude = true;
         return rep;
@@ -855,7 +903,8 @@ fn grid(state: &State, cfg: &BotConfig, targeted: bool) -> Vec<Candidate> {
         }
         // 绳索不结束回合、自己也不造成伤害，在这张"一发定输赢"的网格里没有
         // 对应的候选 —— 文档里的搜索规模（988 / 1,960 / …）说的都是不含它的网格。
-        // "bot 学会用绳索"是交接文档 §8 里单独的一块。
+        // bot 用绳索是**前奏**（[`Prelude::Rope`]，[`BotConfig::rope`]）：先被拉到
+        // 钩点旁边，再从那儿开火。
         if weapon.rope() {
             continue;
         }
@@ -915,13 +964,15 @@ fn coarse_grid(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
     )
 }
 
-/// 一次不被预算截断的搜索要推演多少次 —— [`Budget::Nodes`] 数的就是这个。
+/// 一次不被预算截断的搜索最多要推演多少次 —— [`Budget::Nodes`] 数的就是这个。
 ///
-/// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格，再加上
-/// （前奏和 [`BotConfig::reply`] 都开着时）应着那一遍的**上限**：每个决赛着法
-/// （站着打的最好一个，加上每个前奏的最好一个）各把对手的整张网格搜一遍
-/// （[`reply_grid`]）。赢不了的决赛者不搜（见 [`reply_pass`]），所以实际用到的
-/// 比它少。默认预算必须等于默认配置的这个数
+/// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格，加上
+/// （[`BotConfig::rope`] 也开着时）绳索那一层的**上限**：每个方向探一次，每一处
+/// 互不相同的落点再打一遍粗网格（见 [`rope_landings`] —— 落空和撞在一起的落点
+/// 不打，所以实际用到的只少不多），再加上（前奏和 [`BotConfig::reply`] 都开着时）
+/// 应着那一遍的**上限**：每个决赛着法（站着打的最好一个，加上每个前奏和每处绳索
+/// 落点的最好一个）各把对手的整张网格搜一遍（[`reply_grid`]）。赢不了的决赛者
+/// 不搜（见 [`reply_pass`]）。默认预算必须等于默认配置的这个数
 /// （`tests/bot.rs::the_default_budget_covers_the_default_search`）。
 pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     let plain = candidates(state, cfg).len() as u32;
@@ -929,9 +980,15 @@ pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
         return plain;
     }
     let coarse = coarse_grid(state, cfg).len() as u32;
-    let mut n = plain + PRELUDES.len() as u32 * coarse;
+    // 没有绳索的武器表：这一层什么都不搜（`rope_landings` 一进去就返回）。
+    let ropes = if cfg.rope && rope_slot(state).is_some() {
+        rope_angles(cfg).count() as u32
+    } else {
+        0
+    };
+    let mut n = plain + PRELUDES.len() as u32 * coarse + ropes * (1 + coarse);
     if cfg.reply {
-        n += (1 + PRELUDES.len() as u32) * reply_grid(state, cfg).len() as u32;
+        n += (1 + PRELUDES.len() as u32 + ropes) * reply_grid(state, cfg).len() as u32;
     }
     n
 }
@@ -1108,23 +1165,9 @@ fn evaluate(
 /// （`BOT-POSITION.md` §3.1 的方案 (b)：`UndoLog` 不能嵌套，所以"在落点上开
 /// 一段新的推演"做不到）。慢几倍，换来的是 `Arena` 一行不用改。
 fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
-    if let Some((press, release)) = c.prelude.frames(seat) {
-        tick(left, r, &[press]);
-        if let Some((k, up)) = release {
-            for _ in 1..k.min(*left) {
-                tick(left, r, &[]);
-            }
-            tick(left, r, &[up]);
-        }
-        // 等它落稳：不在飞、不在掉、没按着方向键。
-        while *left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
-            tick(left, r, &[]);
-        }
-        // 走到这儿还在动，或者回合已经没了（超时、掉进水里、摔出世界）：
-        // 这一步没有炮可开，到此为止的账就是它的分数。
-        if !r.view().turn.accepts_from(seat) || mid_prelude(r.view()) {
-            return r.score();
-        }
+    if c.prelude != Prelude::None && !arrive(r, c.prelude, seat, left) {
+        // 没有炮可开：到此为止的账（摔的、淹死的、超时前挨的）就是这一步的分数。
+        return r.score();
     }
     let open = [
         InputFrame::select(0, seat, c.weapon),
@@ -1145,7 +1188,115 @@ fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
     r.score()
 }
 
-/// 替 `team` 不带前奏地打一发，返回这一发值多少净收益（[`net_of`] 的口径）。
+/// 推演的前半段：把前奏的帧喂进去、等虫子落稳（不在飞、不在掉、没按着方向键）。
+///
+/// 返回 `false` = **没有炮可开了**：回合已经不归 `seat`（超时、掉进水里、摔出世界、
+/// 一局结束），到这一步还在动，或者预算在它落稳之前用完。
+///
+/// 帧按各自的相对 tick 喂，一圈一个 tick —— 走路那一步按下的那一帧在 0、松开在 k，
+/// 中间是空转的 tick；跳只有一帧；绳索那三帧（选绳索、瞄准、开火）都在 0。
+fn arrive(r: &mut Rollout<'_>, prelude: Prelude, seat: u8, left: &mut u32) -> bool {
+    let frames = prelude.frames(seat);
+    let (mut fed, mut at) = (0usize, 0u32);
+    while fed < frames.len() {
+        if *left == 0 {
+            return false;
+        }
+        let n = frames[fed..].iter().take_while(|f| f.tick == at).count();
+        tick(left, r, &frames[fed..fed + n]);
+        fed += n;
+        at += 1;
+    }
+    while *left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
+        tick(left, r, &[]);
+    }
+    r.view().turn.accepts_from(seat) && !mid_prelude(r.view())
+}
+
+// ── 绳索前奏：先甩一根绳，被拉到钩点旁边再开火 ──────────────────
+
+/// 武器表里绳索那一个槽。没有绳索的话这一层什么都不搜。
+fn rope_slot(state: &State) -> Option<u16> {
+    (0..MAX_WEAPONS as u16).find(|&w| state.weapons.get(w).rope())
+}
+
+/// 绳索往哪几个方向甩：上半周各一个，[`ROPE_ANGLE_STEP`] 的步长。
+///
+/// 力度只有满的一档：力度只管钩子够多远，够得远的那一根钩住的地方不会更差。
+/// 所以绳索的候选最多就是这几个方向，[`search_size`] 按这个数算上限。
+fn rope_angles(cfg: &BotConfig) -> impl Iterator<Item = u16> {
+    let step = u32::from(cfg.angle_step.max(ROPE_ANGLE_STEP)) as usize;
+    (ANGLE_LO..=ANGLE_STEPS)
+        .step_by(step)
+        .map(|a| (a % ANGLE_STEPS) as u16)
+}
+
+/// 当前轮到的那只虫子站在哪（脚底），死了或者没有的话是 `None`。
+fn worm_spot(state: &State) -> Option<(i32, i32)> {
+    state
+        .worms
+        .get(state.turn.worm as usize)
+        .filter(|w| w.alive != 0)
+        .map(|w| (i32::from(w.x), i32::from(w.y)))
+}
+
+/// 每个方向的绳各推演一次（只甩绳、等它落稳），留下**互不相同、而且不在出发点**
+/// 的落点，各带着甩它的那一步前奏。
+///
+/// 一次推演就知道一根绳把虫子带到哪儿，而在落点上把粗网格打一遍要一百次 ——
+/// 所以先探路，再只给值得看的落点付那一遍。不留的：
+///
+/// - **没挪开**（落空，或者一出发就撞上地形）：落点在出发点 [`ROPE_SPOT_RADIUS`]
+///   以内，站着打的那一遍已经搜过那儿，网格还细得多；
+/// - **和先试到的一根落在同一处**：只搜先到的那个，开火那一发反正是在真实落点上
+///   重新搜的；
+/// - **回合没了，或者没等到落稳**：淹死、摔出世界、超时，或者预算用完 —— 这一步
+///   没有炮可开，它的账不会好过站着打。
+///
+/// 每探一次算一个节点（[`Report::nodes`]），预算在每一次之前查。
+fn rope_landings(
+    arena: &mut Arena<'_>,
+    cfg: &BotConfig,
+    rep: &mut Report,
+    t0: Instant,
+) -> Vec<Prelude> {
+    let seat = arena.seat();
+    let Some(weapon) = rope_slot(arena.view()) else {
+        return Vec::new();
+    };
+    let mut spots: Vec<(i32, i32)> = worm_spot(arena.view()).into_iter().collect();
+    let mut out = Vec::new();
+    for angle in rope_angles(cfg) {
+        if exhausted(cfg.budget, rep.nodes, t0) {
+            rep.budget_exhausted = true;
+            break;
+        }
+        rep.nodes += 1;
+        let prelude = Prelude::Rope {
+            weapon,
+            angle,
+            power: u16::MAX,
+        };
+        let landed = arena.rollout(|r| {
+            let mut left = cfg.max_rollout_ticks.max(1);
+            arrive(r, prelude, seat, &mut left)
+                .then(|| worm_spot(r.view()))
+                .flatten()
+        });
+        let Some(spot) = landed else {
+            continue;
+        };
+        if spots
+            .iter()
+            .any(|&(x, y)| (x - spot.0).abs() + (y - spot.1).abs() <= ROPE_SPOT_RADIUS)
+        {
+            continue;
+        }
+        spots.push(spot);
+        out.push(prelude);
+    }
+    out
+}
 /// 事件溢出时伤害数不完整，返回 `None`。
 ///
 /// [`Rollout::score`] 折的是竞技场席位那一边的账；应着要的是**对面**的，

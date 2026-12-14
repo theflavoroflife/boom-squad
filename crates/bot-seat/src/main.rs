@@ -93,6 +93,11 @@ const POWER_LEVELS: u16 = 3;
 /// 空袭 / 传送搜几列（和 `tests/bot.rs` 的 `small` 一样）。
 const TARGET_COLUMNS: u16 = 8;
 
+/// 被一根绳拉最长要多少 tick：满力度的钩子够 320 像素，虫子每 tick 被拉 4 像素
+/// （`sim::worm`）。开着 `--rope` 时，只有回合里剩下的时间装得下"这一段 + 开火
+/// 那一次决策的提前量"的那些决策才搜绳索。
+const ROPE_TRAVEL_TICKS: u32 = 320 / 4;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut a = Args::default();
@@ -123,7 +128,7 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
-                [--nodes N] [--preludes] [--reply] [--resume] [--ticket FILE] [-v]
+                [--nodes N] [--preludes] [--reply] [--rope] [--resume] [--ticket FILE] [-v]
 
   --nodes N   how many rollouts one decision may spend (default: the whole
               search). Wall-clock budgets are deliberately not exposed here:
@@ -139,6 +144,12 @@ usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
               staying put. Off by default, and it needs --preludes (and a
               --nodes that covers the search: 1960 on this grid). A decision
               goes from 988 rollouts to about 2,200 on average.
+  --rope      also try a rope throw before firing (the worm is pulled to the
+              hook point, then fires from there) when the spot it lands on can
+              hit something it cannot hit from where it stands. Off by
+              default; it needs --preludes, and it is searched only while the
+              turn has more than 200 ticks left, because being pulled takes up
+              to 80 ticks and the shot still needs its own lead.
   --resume    join a match that is already running and wait for a snapshot.
               The server must have been started with -allow-takeover.
   --ticket F  send this ticket (from gated) before Hello. If the server was
@@ -155,6 +166,9 @@ struct Args {
     /// 动之前替对手搜一遍回击（`--reply`）。见 `USAGE`：默认关；只在 `--preludes`
     /// 开着的那次决策里起作用 —— 回击是用来在"动"和"不动"之间仲裁的。
     reply: bool,
+    /// 前奏里也搜绳索（`--rope`）。见 `USAGE`：默认关；要 `--preludes`，而且只在
+    /// 回合里还装得下一次拉动的那些决策里搜（[`ROPE_TRAVEL_TICKS`]）。
+    rope: bool,
     resume: bool,
     verbose: bool,
     /// gate 签的票的文件路径。空 = 不发 `Auth`。
@@ -173,6 +187,7 @@ impl Default for Args {
             nodes: 0,
             preludes: false,
             reply: false,
+            rope: false,
             resume: false,
             verbose: false,
             ticket: String::new(),
@@ -206,6 +221,7 @@ impl Args {
                 "ticket" => self.ticket = value,
                 "preludes" => self.preludes = true,
                 "reply" => self.reply = true,
+                "rope" => self.rope = true,
                 "resume" => self.resume = true,
                 "v" | "verbose" => self.verbose = true,
                 "h" | "help" => {
@@ -303,13 +319,16 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 默认关（`--reply` 才开）。它只在开着前奏的那次决策里有事可做，
         // 所以那份按回合临时关掉前奏的配置（下面的 `decision_cfg`）也一起关它。
         reply: a.reply,
+        // 默认关（`--rope` 才开）。它是前奏里的一种，所以同样跟着那份配置走；
+        // 回合里装不下一整段拉动的那些决策还要再关一次（见 `ROPE_TRAVEL_TICKS`）。
+        rope: a.rope,
         ..BotConfig::default()
     };
     let grid = bot::search_size(c.state(), &cfg);
 
     println!(
         "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
-         grid={grid} budget={} preludes={} reply={}",
+         grid={grid} budget={} preludes={} reply={} rope={}",
         c.seat(),
         c.tick(),
         if a.nodes == 0 {
@@ -318,7 +337,8 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             a.nodes.to_string()
         },
         cfg.preludes,
-        cfg.reply
+        cfg.reply,
+        cfg.rope
     );
 
     // ── 搜索场地 ────────────────────────────────────────────────
@@ -402,9 +422,13 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
                 // 这个回合还来不来得及先动一次。来不及的话只搜站着打的，
                 // 而应着仲裁的正是"动还是不动"，于是一起关。
                 let moves = cfg.preludes && prelude_fits(remaining, 0);
+                // 绳索比跳和走慢得多：帧落地之后虫子还要被拉最多 [`ROPE_TRAVEL_TICKS`]
+                // 个 tick，落稳了才轮得到开火那一次决策 —— 那一次也要提前量。
+                let pulls = cfg.rope && moves && prelude_fits(remaining, ROPE_TRAVEL_TICKS);
                 let decision_cfg = BotConfig {
                     preludes: moves,
                     reply: cfg.reply && moves,
+                    rope: cfg.rope && pulls,
                     ..cfg
                 };
                 let mut arena = Arena::new(
@@ -630,6 +654,25 @@ fn the_opponent_s_answer_is_searched_only_when_asked_for() {
     let mut a = Args::default();
     a.parse(&["--reply".to_string()]).expect("--reply parses");
     assert!(a.reply);
+}
+
+#[cfg(test)]
+#[test]
+fn a_rope_is_searched_only_when_asked_for_and_only_early_in_the_turn() {
+    assert!(!Args::default().rope, "--rope is on by default");
+    let mut a = Args::default();
+    a.parse(&["--rope".to_string()]).expect("--rope parses");
+    assert!(a.rope);
+    // 一次决策最多剩 300 个 tick（回合长度）。绳索的帧在 0 落地，但虫子要被拉
+    // 到 `ROPE_TRAVEL_TICKS` 才停 —— 开火那一次决策最早在之后，两次发送各要一份
+    // 提前量。装得下的是回合开头那一段，装不下的是再往后的。
+    let earliest = ROPE_TRAVEL_TICKS + 2 * LEAD_TICKS + 1;
+    assert!(
+        prelude_fits(300, ROPE_TRAVEL_TICKS),
+        "300 is not enough for a rope"
+    );
+    assert!(prelude_fits(earliest + 1, ROPE_TRAVEL_TICKS));
+    assert!(!prelude_fits(earliest, ROPE_TRAVEL_TICKS));
 }
 
 fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {

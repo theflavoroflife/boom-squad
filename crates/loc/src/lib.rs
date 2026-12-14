@@ -270,8 +270,9 @@ impl Msg {
             ],
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off] \
-                 [--position-weight N] [--reply] [--fine] \
+                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
+                 | --foe-rope on|off] \
+                 [--position-weight N] [--reply] [--rope] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
@@ -286,7 +287,11 @@ impl Msg {
                  another position weight: that run measures the position term\n\
                  alone. --reply has the bot under test weigh the opponent's best\n\
                  answer before moving; --foe-reply on|off makes the opponent the\n\
-                 same bot with that switch set the other way. --fine searches the\n\
+                 same bot with that switch set the other way. --rope has the bot\n\
+                 under test search a rope throw among its preludes (pull to a\n\
+                 hook point, then fire from there); --foe-rope on|off makes the\n\
+                 opponent the same bot with that switch set the other way.\n\
+                 --fine searches the\n\
                  default grid instead of this tool's coarse one (about ten times\n\
                  slower; its numbers are not comparable with runs without it).\n\
                  \n\
@@ -301,8 +306,9 @@ impl Msg {
                  reproduce is the intents it emits -- not the thinking behind them.\n\
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off] \
-                 [--position-weight N] [--reply] [--fine] \
+                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
+                 | --foe-rope on|off] \
+                 [--position-weight N] [--reply] [--rope] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
@@ -314,6 +320,8 @@ impl Msg {
                  让对手变成同一个 bot、只换一个位置价值的权重：那一跑量的是\n\
                  位置价值这一项本身。--reply 让受测的 bot 在动之前先算对手最好的一发\n\
                  回击；--foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
+                 --rope 让受测的 bot 在前奏里也搜绳索（被拉到钩点旁边，再从那儿开火）；\n\
+                 --foe-rope on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --fine 改用默认配置的网格，而不是这个工具自己的粗网格（慢十倍左右；\n\
                  它打出来的数不能和不带它的那些比）。\n\
                  \n\
@@ -327,9 +335,10 @@ impl Msg {
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
             ],
             Msg::MatchBothFoes => [
-                "^ --vs, --foe-position-weight and --foe-reply each choose the \
-                 opponent: give only one of them.",
-                "↑ --vs、--foe-position-weight 和 --foe-reply 都是选对手的：只能给其中一个。",
+                "^ --vs, --foe-position-weight, --foe-reply and --foe-rope each \
+                 choose the opponent: give only one of them.",
+                "↑ --vs、--foe-position-weight、--foe-reply 和 --foe-rope 都是选对手的：\
+                 只能给其中一个。",
             ],
             Msg::MatchBadWater => [
                 "^ --water-y needs a row inside the world (1..{1}); got {0}.",
