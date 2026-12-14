@@ -198,6 +198,7 @@ fn the_script_actually_does_something() {
     let empty = hash::hash_state(&st);
     let mut fed = 0u32;
     let mut terminations = 0u32;
+    let mut ropes = 0u32;
     let mut carves = 0u32;
     let mut turns = 0u32;
     let mut damaged = 0u32;
@@ -217,6 +218,7 @@ fn the_script_actually_does_something() {
                 EventKind::TerrainCarved => carves += 1,
                 EventKind::TurnBegan => turns += 1,
                 EventKind::WormDamaged => damaged += 1,
+                EventKind::RopeAttached => ropes += 1,
                 _ => {}
             }
         }
@@ -232,8 +234,8 @@ fn the_script_actually_does_something() {
         "not every scripted input was fed in"
     );
 
-    // 每发炮弹恰好一个终结事件。少了说明有炮弹卡在空中，
-    // 多了说明同一发被终结了两次。
+    // 每发炮弹恰好一个终结事件，每次钩住恰好一根绳。少了说明有炮弹卡在
+    // 空中、或者绳索甩了个空，多了说明同一发被终结了两次。
     //
     // **数的是终结事件，不是事件总数**：M1 起一次 `Impact` 后面还跟一个
     // `TerrainCarved`，拿总数去比会把"挖了几个洞"算进"打了几发"。
@@ -241,14 +243,19 @@ fn the_script_actually_does_something() {
     // 发射数从剧本里**数出来**，而不是 `M0_SCRIPT.len()`：M2 的剧本里
     // 大部分输入（走、瞄、选、结束回合）不产生炮弹。写死一个数字的话，
     // 哪天往剧本里加一条走路输入，这条会以"炮弹少了一发"的样子变红。
+    //
+    // 绳索的那一条 `Fire` 不产生炮弹，它的回执是 `RopeAttached` —— 所以
+    // 配对的写法是"终结 + 钩住 == Fire"。甩了没钩住的话两边都少一个，
+    // 这条照样红：落空在哈希上和没甩一样稳定（`README`「绳索」）。
     let fires = golden::M0_SCRIPT
         .iter()
         .filter(|f| f.kind() == Some(IntentKind::Fire))
         .count() as u32;
     assert!(fires >= 3, "剧本里至少要有三发，否则三条终结路径凑不齐");
     assert_eq!(
-        terminations, fires,
-        "termination events != shots fired (a projectile is stuck, or one died twice)"
+        terminations + ropes,
+        fires,
+        "termination events + ropes attached != Fire inputs (a projectile is stuck, one died twice, or the rope missed)"
     );
 
     // 配对检查：这个场景必须真的挖到土，否则 M1 的那半边代码没被跑到。

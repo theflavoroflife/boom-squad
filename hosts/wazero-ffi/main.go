@@ -30,8 +30,8 @@
 //	cell     三种**字节级**预填给出同一个哈希（见下）
 //	golden   那个哈希 == sim_golden_hash()（只在跑满 golden tick 数时）
 //	expect   那个哈希 == -expect 给的数（换了 tick 数之后的跨目标判据）
-//	events   终结事件数 + 还在空中的 == 发射数，dropped == 0，没有未知的 kind，
-//	         而且 WormDied 总是紧跟在 WormDamaged 后面（壳要靠这条）
+//	events   终结事件数 + 钩住绳的次数 + 还在空中的 == 发射数，dropped == 0，
+//	         没有未知的 kind，而且 WormDied 总是紧跟在 WormDamaged 后面（壳要靠这条）
 //	m2       回合真的在转、真的有虫子掉血（只在跑满 golden tick 数时）
 //	kinds    按 kind 分的计数（只是诊断，不参与判定）
 //	terrain  blit(整张图) 的 FNV == sim_hash_segments() 的 terrain 段
@@ -45,10 +45,10 @@
 //	replay   golden 那一局写成一个磁盘上的 .wrpl、读回来放一遍，哈希相同；
 //	         改一个字节的 magic → BadMagic，翻一帧输入的一个位 → StateHash
 //
-// 「终结数 **+ 还在空中的** == 发射数」而不是「终结数 == 发射数」：
+// 「终结数 **+ 钩住数 + 还在空中的** == 发射数」而不是「终结数 == 发射数」：
 // 900 tick 不够最后那发正上方满力度的炮弹落回来。写成后者，这条检查
 // 就只在某一个 tick 数下成立 —— 而一条那样的不变量迟早会被人用一个新的
-// tick 数"证伪"，然后被改松。
+// tick 数"证伪"，然后被改松。钩住数是剧本里那一帧甩绳的回执（见 `firedShots`）。
 //
 // `m2` 那一条问的是另一个问题：**哈希相等不蕴含有游戏**。一个从不换手、
 // 谁也不掉血的场景的哈希一样稳定，而只被 `cargo test` 覆盖的路径从来没有
@@ -285,7 +285,10 @@ var hostScript = []inputFrame{
 	selectWeapon(t3, 0, 1),
 	aim(t3+2, 0, 832, 60_000),
 	fire(t3+4, 0),
-	// 回合 4：槽 5（队 1）—— 直接交棒
+	// 回合 4：槽 5（队 1）—— 甩一根绳（槽 7，朝右上），落稳之前就交棒
+	selectWeapon(t4-8, 1, 7),
+	aim(t4-6, 1, 976, 40_000),
+	fire(t4-4, 1),
 	endTurn(t4, 1),
 	// 回合 5：槽 8（队 0）—— **一条输入都没有**，覆盖超时换手
 	// 回合 6：槽 9（队 1）—— 满力度打出世界边界
@@ -294,11 +297,14 @@ var hostScript = []inputFrame{
 	fire(t6+4, 1),
 }
 
-// firedShots 数剧本里的 `Fire` 条数。
+// firedShots 数剧本里的 `Fire` 条数 —— 打出炮弹的和甩绳的都算。
 //
 // **不是 `len(hostScript)`**：M2 的剧本里大部分输入（走、瞄、选、结束回合）
 // 不产生抛射物。用长度的话，往剧本里加一条走路输入就会让下面那条
-// 「终结数 + 空中数 == 发射数」以"炮弹少了一发"的样子变红。
+// 「终结数 + 钩住数 + 空中数 == 发射数」以"炮弹少了一发"的样子变红。
+//
+// 绳索那一帧 `Fire` 不产生抛射物，它的回执是一个 `RopeAttached`：所以
+// 那条不变量的左边多一项。甩了没钩住的话左边少一项，照样红。
 func firedShots() int {
 	n := 0
 	for _, f := range hostScript {
@@ -604,15 +610,17 @@ func main() {
 	// **RenderView**，两者都经 FFI 指针取回。宿主解错任一边，这里就红。
 	//
 	// 发射数从剧本里**数出来**（`firedShots`），不是 `len(hostScript)`：
-	// M2 的剧本里只有 4 条是 Fire，其余 10 条是走、瞄、选武器、结束回合。
-	// 写死条数的话，哪天往剧本里加一条走路输入，这条会以"炮弹少了一发"
-	// 的样子变红 —— 一个指向完全错误的地方的诊断。
+	// M2 的剧本里只有 5 条是 Fire（其中一条是绳索），其余 12 条是走、瞄、
+	// 选武器、结束回合。写死条数的话，哪天往剧本里加一条走路输入，这条
+	// 会以"炮弹少了一发"的样子变红 —— 一个指向完全错误的地方的诊断。
+	//
+	// 左边的 `ropes` 是绳索那一帧的回执：`RopeAttached` 恰好一次说明钩住了。
 	fired := firedShots()
 	t := first.tally
-	h.check(t.terminated+int(first.viewCount) == fired && t.carved > 0 &&
+	h.check(t.terminated+t.ropes+int(first.viewCount) == fired && t.carved > 0 &&
 		t.dropped == 0 && t.unknown == 0 && t.orderBad == 0,
-		"events   fired=%d terminated=%d airborne=%d carved=%d dropped=%d unknown=%d order=%d",
-		fired, t.terminated, first.viewCount, t.carved, t.dropped, t.unknown, t.orderBad)
+		"events   fired=%d terminated=%d rope=%d airborne=%d carved=%d dropped=%d unknown=%d order=%d",
+		fired, t.terminated, t.ropes, first.viewCount, t.carved, t.dropped, t.unknown, t.orderBad)
 
 	// ── M2 那半边代码在这个目标上真的跑过吗 ─────────────────────
 	//
@@ -960,6 +968,10 @@ type eventTally struct {
 	// 也进 12 格矩阵：哈希相等但 `turns=0` 的那一格，意思是
 	// "这个目标上回合根本没推进"，而那是哈希说不出来的。
 	turns, damaged, died int
+	// 钩住了几次绳。它和 `terminated` 一样是 `Fire` 的回执（见 `firedShots`）：
+	// 剧本里那一帧甩绳的 `Fire` 在 wasm 上有没有真的钩住，看的就是这个数 ——
+	// 落空没有任何事件，而哈希照样稳定。
+	ropes int
 	// 流的顺序违约数。sim 保证 `WormDied` 总是紧跟在一个 `WormDamaged`
 	// 后面（`sim::EventKind::WormDied` 的文档），而壳要靠这条保证
 	// 无条件地「收到掉血就飘字，收到死亡就播动画」—— 不用自己缓存
@@ -1113,7 +1125,7 @@ func (h *host) openScenario(state uint32) {
 
 // feedTick 喂 `tick` 这一刻的输入并 step 一次。
 //
-// 不带游标：每次从剧本里线性找（14 条），因为 rejoin 要在两个实例上
+// 不带游标：每次从剧本里线性找（17 条），因为 rejoin 要在两个实例上
 // 喂**同一** tick，而一个共享游标会让第二个实例少吃一轮输入 ——
 // 那种 bug 的症状是"rejoin 不一致"，指向完全错误的地方。
 func (h *host) feedTick(state, scratch, tick uint32, buf []byte) {
@@ -1652,6 +1664,9 @@ func (h *host) drainEvents(t *eventTally) {
 			t.turns++
 			t.byKind[kind]++
 		case evTurnEnded, evGameOver:
+			t.byKind[kind]++
+		case evRopeAttached:
+			t.ropes++
 			t.byKind[kind]++
 		default:
 			// 宿主侧的 `EventKind::from_u8 == None`：报出来，不猜。

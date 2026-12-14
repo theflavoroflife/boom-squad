@@ -247,7 +247,9 @@ fn golden_timeline_is_what_the_comment_claims() {
             (323, Impact, 0, 20),
             (383, TurnEnded, 4, 3),
             (383, TurnBegan, 5, 4),
-            // 回合 4：主动结束回合
+            // 回合 4：绳索钩住右上方的坡（绳长 169），虫子被拉到 (605,371)，
+            // 然后主动结束回合
+            (391, RopeAttached, 5, 169),
             (454, TurnEnded, 5, 4),
             (454, TurnBegan, 8, 5),
             // 回合 5：一个输入都没有 → 超时
@@ -257,6 +259,11 @@ fn golden_timeline_is_what_the_comment_claims() {
             (862, OutOfBounds, 0, 0),
         ]
     );
+
+    // 绳索那一行只有绳长。钩点和虫子最后站的地方也是剧本注释里写下的数。
+    let (_, rope) = h.of(EventKind::RopeAttached)[0];
+    assert_eq!(rope.pos.to_px(), (617, 364), "钩点");
+    assert_eq!((h.st.worms[5].x, h.st.worms[5].y), (605, 371), "被拉到哪");
 
     assert_eq!(h.ev.dropped, 0, "事件缓冲在正常剧本里不该溢出");
 }
@@ -343,6 +350,72 @@ fn golden_covers_every_turn_exit_and_every_projectile_fate() {
     assert!(
         dmg[0].1.param > 0 && dmg[0].1.param < rocket.damage as i32,
         "掉血量落在 (0, 全额) 之间才说明衰减那一段在跑"
+    );
+}
+
+/// 剧本里有一根**真的钩住了**的绳索，把轮到的那只虫子拉离了原地。
+///
+/// ## 为什么要有这一条
+///
+/// 矩阵（§3.5 的 12 格）只跑这个场景，所以绳索那条路径在 wasm 上跑没跑过，
+/// 只取决于这里。而"甩了但没钩住"和"没甩"在时间线上只差三条输入：
+/// 落空**没有任何事件、也不消耗回合**（`README`「绳索」），哈希照样稳定。
+///
+/// 这里记的是意图（钩住了、是轮到的那只虫子、它真的挪了地方、回合没被绳索
+/// 结束）；钩点和落点的具体数字在上面那条测量里。
+#[test]
+fn golden_covers_the_rope() {
+    let mut h = Harness::golden();
+    h.run(golden::M0_TICKS, &golden::M0_SCRIPT);
+
+    let ropes = h.of(EventKind::RopeAttached);
+    assert_eq!(ropes.len(), 1, "剧本里应该恰好钩住一次");
+    let (at, rope) = ropes[0];
+    assert!(rope.param > 0, "绳长是 0 —— 钩点落在虫子自己身上");
+
+    // 甩绳的是当时轮到的那只虫子：`at` 之前最近的一次 `TurnBegan` 就是它的回合。
+    let turn = h
+        .of(EventKind::TurnBegan)
+        .into_iter()
+        .rfind(|(t, _)| *t <= at)
+        .expect("绳索之前应该已经开始了一个回合");
+    assert_eq!(turn.1.slot, rope.slot, "甩绳的不是轮到的那只虫子");
+    let slot = rope.slot as usize;
+
+    // 它真的被拉走了：收场时的位置离回合开始时（`TurnBegan` 带的位置）
+    // 至少 100 像素。一条 5 像素的绳也走得通每一条分支，但那说明不了
+    // "沿直线拉过去"这件事在 wasm 上发生过。
+    let (sx, sy) = turn.1.pos.to_px();
+    let end = h.st.worms[slot];
+    let (dx, dy) = (end.x as i32 - sx, end.y as i32 - sy);
+    assert!(
+        dx * dx + dy * dy >= 100 * 100,
+        "绳索把虫子从 ({sx}, {sy}) 拉到了 ({}, {}) —— 没挪地方",
+        end.x,
+        end.y
+    );
+
+    // 绳索不结束回合：这个回合是**主动结束**的，而且结束在绳索之后
+    // （落稳了才交棒）。绳索要是自己结束了回合，换手会早于 `end_turn`
+    // 那条输入加上 SETTLE_TICKS。
+    let end_turn_tick = golden::M0_SCRIPT
+        .iter()
+        .find(|f| f.kind() == Some(sim::input::IntentKind::EndTurn))
+        .expect("剧本里应该有一条 EndTurn")
+        .tick;
+    assert!(end_turn_tick > at, "先结束回合、后甩绳");
+    let ended = h
+        .of(EventKind::TurnEnded)
+        .into_iter()
+        .find(|(_, e)| e.slot == rope.slot)
+        .expect("甩绳的那个回合应该结束过");
+    assert_eq!(ended.0, end_turn_tick + SETTLE_TICKS - 1);
+
+    // 拉过去之后它站着，没死、没掉出世界。
+    assert_eq!(h.st.worms[slot].alive, 1);
+    assert!(
+        h.st.worms[slot].supported(&h.st.terrain),
+        "被绳拉过去之后虫子悬在半空"
     );
 }
 

@@ -71,6 +71,7 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 
 ```bash
 cargo run -p sim-check -- -v          # 本机原生那一列（3 格）
+cargo build --release -p sim-check    # 下面那行比的原生二进制是 release 的这一份
 go run ./hosts/wazero-check -v        # wasm 那一列，并和原生逐格比
 go run ./hosts/wazero-check -ticks 10000
 go run ./hosts/wazero-ffi -v          # 同一个 sim，但经 FFI 指针驱动
@@ -117,7 +118,7 @@ darwin。所以第 3 列当时记成 ⚠️ 而不是 ✅。（2026-11-30 在 Gi
 
 **哈希相等不蕴含"有游戏在跑"。** 一个从不换手、谁也不掉血的场景的哈希
 一样稳定，而只被 `cargo test` 覆盖的路径从来没有在 wasm 上跑过（§3.5）。
-所以 golden 场景里那 6 个回合、4 发炮弹、3 个洞、1 次掉血也由宿主数一遍
+所以 golden 场景里那 6 个回合、4 发炮弹、3 个洞、1 次掉血、1 根绳也由宿主数一遍
 （`wazero-ffi` 的 `events` / `m2` 两行），不只由 `cargo test` 数。
 
 **跑两遍相同也不蕴含"状态都在 `State` 里"。** 一个偷偷用静态变量或 wasm
@@ -145,9 +146,9 @@ wasm global 这类藏身处**只存在于真实宿主里**。
 `.wrpl`（§10），而 `wazero-ffi` 把它写成真文件再读回来放一遍：
 
 ```
-replay   408 bytes = 128 header + 14 x 20 frames, magic "WRPL"  OK
-replay   408 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0xe77e7b8f50af16a3  OK
+replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
+replay   468 bytes survived a round trip through sim-golden.wrpl  OK
+replay   played back from disk, 0x2ac4c55ea3739a9a  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -1237,22 +1238,33 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
   内容指纹会挡住内容不同的两端
 - **bot 还不会用绳索**：`grid()` 直接跳过它 —— 绳索不结束回合，在"一发定输赢"的网格里
   没有对应的候选。文档里的搜索规模（988 / 1,960 / 1,984 / 11,488）不变
-- golden → `0x42fe465e56f3a8d0`，内容指纹 → `0x3c95f3696684d0a5`。golden 场景不用绳索，
-  变的只是内容指纹；时间线没变
+- golden → `0x42fe465e56f3a8d0`，内容指纹 → `0x3c95f3696684d0a5`（绳索进武器表的那一刀。
+  剧本里的绳索是下一刀，见下）
+- **剧本里有一次甩绳**（同日）：golden 的回合 4 原来只有一条"主动结束回合"的输入，
+  现在在它之前甩一根绳 —— 槽 5 朝右上钩住坡（绳长 169），虫子被拉 39 tick、身体撞上
+  坡地停在 (605,371)；`end_turn` 发出的时候它还在半空，Settling 等它落稳。落稳早于
+  尘埃落定的 60 tick，所以**回合边界一个都没动**（`TURNS` / `REJOIN_AT` / `CMP_AT` 不用
+  重新量）。golden → `0x2ac4c55ea3739a9a`，内容指纹不变
+- 于是 wasm 那两列（`sim-check.wasm` 和 `sim_ffi.wasm`）的每一格都跑一次绳索路径，
+  宿主那一侧的回执是 `wazero-ffi` 的 `events   fired=5 terminated=4 rope=1 …`：
+  绳索那一帧 `Fire` 不产生炮弹，它的回执是 `RopeAttached`，所以那条不变量是
+  "终结 + 钩住 + 空中 == Fire"。落空没有任何事件，左边就少一项 —— 照样红
 - 第二版没做：荡（挂着的时候摆动、松手）、一回合多根绳、被拉的路上撞到别的虫子
 
 待验证：
 
 - `tests/rope.rs` 的 9 条只在本机 `cargo test` 里跑过，没有做变异验证（例如删掉
-  `FLY_ROPE` 停住时对 `fall_from` 的更新、把半像素采样改回一像素）
-- **绳索没有闸**：golden 场景和闸表里的每一局都不用它，所以 wasm 那一列从没跑过这条
-  路径。要么让 golden 剧本里出现一次甩绳（会动时间线，`TURNS` / `REJOIN_AT` / `CMP_AT`
-  要重新量），要么等 bot 学会用绳索
+  `FLY_ROPE` 停住时对 `fall_from` 的更新、把半像素采样改回一像素）。为剧本里那根绳
+  加的 `golden_covers_the_rope`（`tests/turn.rs`）和改过的 `the_script_actually_does_something`
+  （`tests/determinism.rs`）同样没有做变异验证
+- 剧本里那根绳只覆盖"钩住、沿直线拉、身体撞上停住"。**落空**、拉过去之后再掉下来
+  摔伤、一回合第二根绳被拒，这三条仍然只在 `cargo test` 里跑过
 - 手感数值（`rope_len = 320`、`rope_speed = 4`）是占位
 - sim-dev 里那条绳只按代码审过，没有在窗口里实际甩过。录像回放拖进度条跳过一次甩绳的
   时候，那一根绳不会画出来（钩点只在正常播放时从事件里记）
 - C# 桥的两个镜像字段改了名字，没有重新编译 / 重跑 `unity-bridge-smoke.ps1`；
-  桥的基线哈希 `0x5ff25e9b7c0b34c6` 是绳索进武器表之前量的，重跑后应是 `0x42fe465e56f3a8d0`
+  桥的基线哈希 `0x5ff25e9b7c0b34c6` 是绳索进武器表之前量的，重跑后应是 `0x2ac4c55ea3739a9a`
+  （剧本里的那次甩绳也在里面）
 
 ## 不许做的事
 

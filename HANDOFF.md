@@ -7,7 +7,7 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   13 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   14 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -74,7 +74,7 @@ Claude Code 会，见 §6 第 1 条），验证类命令要绕过它（`rtk prox
 # Rust
 cargo fmt --all -- --check
 cargo clippy --all-targets --workspace -- -D warnings ; echo $?
-cargo test                                   # 2026-12-14：220 过、2 忽略
+cargo test                                   # 2026-12-14：221 过、2 忽略
 
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
@@ -85,6 +85,7 @@ go vet ./... && WORMS_REQUIRE_WASM=1 go test ./...
 # 动了 sim 的任何东西：确定性三件套（必须先重编两个 wasm）
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown     # wazero-ffi / roomd 用
 cargo build --release -p sim-check --target wasm32-wasip1           # wazero-check 用的是这一个
+cargo build --release -p sim-check   # wazero-check 拿来比的原生那份是 release 二进制（§6 第 18 条）
 cargo run -p sim-check            # 原生
 go run ./hosts/wazero-check       # wasm vs 原生
 go run ./hosts/wazero-ffi -v      # 经 FFI；看 "golden m0" 那一行
@@ -126,15 +127,21 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 1. 改 `crates/sim/src/golden.rs` 的 `M0_HASH`，并在它上面的历史表里**加一行**写为什么变
 2. 动了武器表或规则表：`tests/replay.rs` 会打印新的内容指纹（十进制），转成十六进制改
    `M0_WEAPONS_HASH`
-3. 改 `scripts/roomd-gates.sh` 的 `GOLDEN=`，以及 `crates/sim-check/src/main.rs` 的文档注释
+3. 改 `scripts/roomd-gates.sh` 的 `GOLDEN=`，以及 `crates/sim-check/src/main.rs` 的文档注释。
+   **改的是剧本本身**（加 / 删输入）的话还有三处：`hosts/wazero-ffi/main.go` 的 `hostScript`
+   （手抄的逐字节镜像，`wazero-ffi` 的 `script` 行会比）、`tests/turn.rs` 的时间线和意图
+   测试、`tests/determinism.rs::the_script_actually_does_something` 的"剧本真的做了事"计数
 4. golden 时间线测试（`tests/turn.rs::golden_timeline_is_what_the_comment_claims`）红了的话：
    **重新量**，确认新时间线仍覆盖那些路径，再改；回合边界（169 / 245 / 384 / 455 / 815）
    一变，闸表里 `TURNS` / `REJOIN_AT` / `CMP_AT` 都要重新确认
 5. 跑 §3 的确定性三件套 + 闸表
 
-当前值（2026-12-14 核对过）：`M0_HASH = 0x42fe465e56f3a8d0`，内容指纹 `0x3c95f3696684d0a5`，
-`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 62 个。
-最近一次变更是绳索进武器表（槽 7）；只变了内容指纹，时间线没变。bot 那几刀不碰 `sim`。
+当前值（2026-12-14 核对过）：`M0_HASH = 0x2ac4c55ea3739a9a`，内容指纹 `0x3c95f3696684d0a5`，
+`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 62 个。剧本 17 条，
+录像 468 字节（128 头 + 17 × 20）。
+最近一次变更是**剧本的回合 4 多了一次甩绳**（槽 5 朝右上钩住坡，绳长 169，被拉 39 tick，
+半空中主动结束回合）；物理没变，落稳早于尘埃落定，所以时间线没变、闸表三个数不用动。
+上一次是绳索进武器表（槽 7），只变了内容指纹。bot 那几刀不碰 `sim`。
 
 **改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
 `crates/sim/src/lib.rs`、`worms/msg.go` 的 `SimVersion`、`hosts/wazero-ffi/main.go` 的
@@ -167,7 +174,7 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 
 1. **客户端。** `SimMatch` 已经能经原生插件开本地局、发送输入、读取 `RenderView` 和
    地形脏矩形。Windows 独立 C# 宿主跑完 900 tick，得到 3 次地形更新和基线哈希
-   `0x5ff25e9b7c0b34c6`（绳索进武器表之前量的；之后重跑应是 `0x42fe465e56f3a8d0`，
+   `0x5ff25e9b7c0b34c6`（绳索进武器表之前量的；之后重跑应是 `0x2ac4c55ea3739a9a`，
    桥没有重新验过）。目前是手写 ABI 绑定，启动会校验版本和结构大小。
    Unity 编辑器导入、热座场景、纹理上传、客户端联机、界面、美术和音频待做。
    测试入口为 `./scripts/unity-bridge-smoke.ps1`，已加入 GitHub Actions 的 Windows 列，
@@ -248,6 +255,23 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 35 / 35 tick）。`sim-dev` 窗口启动后跑了 100 tick 没有崩，但**没有人实际甩过一次绳**。
 跳过的验证见下面「欠下的验证」。
 
+**golden 剧本里的一次甩绳**（2026-12-14）：`M0_SCRIPT` 的回合 4（槽 5，队 1）原来只有一条
+"主动结束回合"的输入，现在在它之前甩一根绳：朝右上钩住坡（钩点 (617,364)，绳长 169），虫子被拉
+39 tick、身体撞上坡地停在 (605,371)；`end_turn` 发出时它还在半空，Settling 等它落稳。落稳早于
+尘埃落定的 60 tick，所以**回合边界一个都没动**，闸表的 `TURNS` / `REJOIN_AT` / `CMP_AT` 不用重新量。
+剧本 17 条，录像 468 字节。golden → `0x2ac4c55ea3739a9a`，内容指纹不变。`hosts/wazero-ffi` 的手抄
+剧本跟着加了三条，它的 `events` 不变量改成"终结 + 钩住 + 空中 == Fire"（绳索那帧 `Fire` 的回执是
+`RopeAttached`，落空则左边少一项、照样红）。这一刀在本机验证了：`cargo fmt --check`、
+`clippy -D warnings` 零警告、Rust 测试 221 过 2 忽略（新增 `tests/turn.rs::golden_covers_the_rope`，
+时间线测试多了一行 `RopeAttached` 和钩点 / 落点）、`go vet` + `WORMS_REQUIRE_WASM=1 go test`、
+确定性四件（`sim-check` 三格 + golden 都是 `0x2ac4c55ea3739a9a`、`wazero-check` 三格 MATCH、
+`wazero-ffi -v` 的 `script 17 frames` / `events fired=5 terminated=4 rope=1` / rejoin 在 162 接入后
+117 tick 逐字节相同 / `replay 468 bytes`、`roomd -sizes` 62 个导出）、闸表 41 条全过
+（`mixed` 两种构建都在 `0x2ac4c55ea3739a9a`；第 39 条两席最大决策耗时 42 / 52 ms、思考后最多落后
+17 / 23 tick；第 41 条 75 / 77 ms、35 / 35 tick）。**wasm 那两列从此每一格都跑一次绳索路径。**
+没有做的验证：新测试和改过的计数没有做变异验证；落空、拉过去之后的落地伤害、一回合第二根绳
+这三条仍然只在 `cargo test` 里跑过。
+
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
@@ -280,7 +304,10 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   联机那一侧的开关（闸表第 41 条）只在本机 480 Hz 下跑过，它的非空性只钉"至少搜过
   一次回击"；那条手搭场景的闸只做过"把 `reply` 关掉就红"的变异。
 - 绳索（2026-12-14，清单在 `README.md`「绳索 → 待验证」）：`tests/rope.rs` 的 9 条没有做
-  变异验证；golden 场景和闸表里的每一局都不用绳索，所以 **wasm 那一列从没跑过这条路径**；
+  变异验证；wasm 那一列现在经 golden 剧本的回合 4 跑一次绳索（钩住、沿直线拉、身体撞上
+  停住），但**落空、拉过去之后的落地伤害、一回合第二根绳被拒**这三条仍然只在
+  `cargo test` 里跑过；为剧本里那根绳加的 `golden_covers_the_rope` 和改过的
+  `the_script_actually_does_something` 没有做变异验证；
   手感数值（`rope_len = 320`、`rope_speed = 4`）是占位；sim-dev 里那条绳没有在窗口里
   实际甩过；C# 桥的 `WormView.Flying` / `TurnView.RopeUsed` 改了镜像字段名，没有重新编译。
 
@@ -325,6 +352,11 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
     改了 sim 之后只重编 `sim-ffi` 的话，`wazero-ffi` 全绿而 `wazero-check` 报三格
     `DIFFERS`（wasm 那一侧是**旧哈希**）—— 看起来像 wasm 和原生不一致，其实是那一个
     二进制旧了。两个 wasm 都要重编（§3 里那两行）。
+18. **`wazero-check` 比的原生那一侧是 `target/release/sim-check.exe`**，而 §3 里的
+    `cargo run -p sim-check` 编的是 **debug** 那一份。改了 golden 之后只跑那一行的话，
+    `wazero-check` 报三格 `DIFFERS`（`native=旧哈希 wasm=新哈希`）—— 看起来像 wasm 和原生
+    不一致，其实是 release 那个二进制旧了。`cargo build --release -p sim-check` 再跑
+    （CI 里本来就有这一行）。
 
 ## 7. 和用户合作的方式
 
@@ -371,8 +403,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
    绳索，没有用 `InputFrame.x/y`（角度和力度条已经表达了"朝哪、够多远"）；`x/y` 仍留给
    真正需要一个点的道具。接着可以做的：(a) **bot 学会用绳索** —— 先要在手搭的场景里量出
    绳索什么时候有价值（被墙挡住、要逃离水边），再决定它在 `decide` 里是一步前奏还是一个
-   不结束回合的候选；(b) **让 golden 剧本里出现一次甩绳**，否则 wasm 那一列永远跑不到
-   这条路径（会动时间线，`TURNS` / `REJOIN_AT` / `CMP_AT` 要重新量）；(c) 第二版的手感：
+   不结束回合的候选；(b) ~~让 golden 剧本里出现一次甩绳~~ ✅（2026-12-14：回合 4 甩一次绳，
+   时间线没动，`TURNS` / `REJOIN_AT` / `CMP_AT` 都不用重新量，见 §5）；(c) 第二版的手感：
    荡、松手。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
