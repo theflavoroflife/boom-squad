@@ -3,7 +3,7 @@
 # roomd-gates.sh —— M4 的闸表。
 #
 # 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 十九条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 二十条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -32,7 +32,7 @@
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
 #
-# 第 27–31 条是撮合器（M5 第二刀）：`matchd` 排队、凑局、开房间，房间自己
+# 第 27–31 条和第 40 条是撮合器（M5 第二刀）：`matchd` 排队、凑局、开房间，房间自己
 # 判定掉线的席位被放弃、交给 bot。
 #
 # 第 32–37 条是账号（M5 第三刀）：一个 `-db` 的 gated（`GATED_DB`，默认
@@ -1135,7 +1135,8 @@ stop_matchd() {
 # 两个人排队 → 凑成一局。开局是 golden 那一局（matchd 不换种子），于是
 # 判据仍然是那个常量 —— 撮合器开出来的房间和闸 3 手开的房间是同一个东西。
 
-start_matchd pair -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+RECORDINGS="$WORK/match recordings"
+start_matchd pair -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 -record-dir "$RECORDINGS"
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 11 \
 	>"$WORK/pair.c0" 2>&1 &
 c0=$!
@@ -1160,14 +1161,25 @@ if ! grep -qE "match +room 1 on .*seats \[1[12] 1[12]\]" "$WORK/pair.match"; the
 fi
 want match-pair "$WORK/pair.match" "winner=-1 diverged=0 rejects=0" \
 	"the room matchd opened saw a divergence or a rejection" || mp=0
-[ $mp -eq 1 ] && ok match-pair "accounts 11 + 12 queued, matched into one room, $GOLDEN"
+recordings=("$RECORDINGS"/*.wrpl)
+PAIR_RECORD=
+if [ "${#recordings[@]}" -eq 1 ] && [ -f "${recordings[0]}" ]; then
+	PAIR_RECORD=${recordings[0]}
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$PAIR_RECORD" -expect golden >"$WORK/pair.replay" 2>&1
+	zero match-pair "$?" "replay from the archive after stopping matchd" || mp=0
+	want match-pair "$WORK/pair.replay" "hash  $GOLDEN  OK" "archived match did not replay" || mp=0
+else
+	no match-pair "expected one recorded match after stopping matchd"
+	mp=0
+fi
+[ $mp -eq 1 ] && ok match-pair "accounts 11 + 12 queued, matched into one room, archived and replayed $GOLDEN"
 
 # ── 28. match-fill ──────────────────────────────────────────────
 #
 # 一个人独自排队，2 秒之后对面坐进来一个 bot（开局就在，不是接手）。
 # 一局打到有人赢 —— 撮合器填进来的 bot 是在打，不是在占座。
 
-start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0
+start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0 -bot-preludes -bot-nodes 900
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 21 -expect "" \
 	>"$WORK/fill.c0" 2>&1
 c0code=$?
@@ -1179,6 +1191,10 @@ want match-fill "$WORK/fill.match" "seats [21 bot]" \
 	"matchd did not fill seat 1 with a bot" || mf=0
 want match-fill "$WORK/fill.match" "seat 1 joined from" \
 	"the bot never sat down" || mf=0
+if ! grep -Eq 'bot 1 +\| bot +welcome .*budget=900 preludes=true' "$WORK/fill.match"; then
+	no match-fill "the bot that filled seat 1 did not enable preludes with the requested budget"
+	mf=0
+fi
 want match-fill "$WORK/fill.match" "diverged=0 rejects=0" \
 	"the room saw a divergence or a rejection" || mf=0
 w=$(field "$WORK/fill.match" winner)
@@ -1189,7 +1205,7 @@ case $w in
 	mf=0
 	;;
 esac
-[ $mf -eq 1 ] && ok match-fill "account 21 alone, a bot filled seat 1 after 2s, winner=$w"
+[ $mf -eq 1 ] && ok match-fill "account 21 alone, a prelude-enabled bot filled seat 1, winner=$w"
 
 # ── 29. match-takeover ──────────────────────────────────────────
 #
@@ -1197,7 +1213,7 @@ esac
 # 判定那个席位被放弃，用 matchd 开局时给它的那张 bot 票拉起一个 bot 接手
 # —— 撮合器在开局之后一句话都没说（箭头只朝一个方向，OVERVIEW §2）。
 
-start_matchd mtk -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s
+start_matchd mtk -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s -bot-preludes
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 31 -expect "" \
 	>"$WORK/mtk.c0" 2>&1 &
 c0=$!
@@ -1215,6 +1231,10 @@ want match-takeover "$WORK/mtk.match" "abandoned at tick" \
 	"the room never judged the empty seat abandoned" || mt=0
 want match-takeover "$WORK/mtk.match" "(it had 0) as account 46116860184273" \
 	"no bot took over the abandoned seat" || mt=0
+if ! grep -Eq 'bot 1 +\| bot +welcome .*preludes=true' "$WORK/mtk.match"; then
+	no match-takeover "the bot that took over seat 1 did not enable preludes"
+	mt=0
+fi
 want match-takeover "$WORK/mtk.match" "diverged=0 rejects=0" \
 	"the room saw a divergence or a rejection" || mt=0
 w=$(field "$WORK/mtk.match" winner)
@@ -1225,7 +1245,7 @@ case $w in
 	mt=0
 	;;
 esac
-[ $mt -eq 1 ] && ok match-takeover "account 32 left at $REJOIN_AT, the room handed the seat to a bot, winner=$w"
+[ $mt -eq 1 ] && ok match-takeover "account 32 left at $REJOIN_AT, a prelude-enabled bot took over, winner=$w"
 
 # ── 30. match-grace ─────────────────────────────────────────────
 #
@@ -1303,6 +1323,75 @@ zero match-dup "$c1code" "account 52" || md=0
 want match-dup "$WORK/dup.c0" "hash  $GOLDEN  OK" \
 	"the first account 51 did not finish its match" || md=0
 [ $md -eq 1 ] && ok match-dup "account 51 queued twice: 409, exit 2, the first one still played"
+
+# ── 40. match-rules（复用这里还在运行的 dev gated）─────────────
+
+port
+printf 'weapon.0.damage = -1\n' >"$WORK/match-rules-invalid.txt"
+timeout "$LIMIT" "$MATCHD" -dev -listen "127.0.0.1:$P" -ticket-key "$KEY_PUB" \
+	-roomd "$ROOMD" -wasm "$WASM" -bot-seat "$BOT_SEAT" -rules "$WORK/match-rules-invalid.txt" \
+	>"$WORK/match-rules-invalid.log" 2>&1
+badcode=$?
+mr=1
+if [ "$badcode" -ne 2 ]; then
+	no match-rules "invalid rules exited $badcode, want 2"
+	mr=0
+fi
+want match-rules "$WORK/match-rules-invalid.log" "rules text: the result is out of range" \
+	"invalid rules were not diagnosed by sim" || mr=0
+
+port
+timeout "$LIMIT" "$MATCHD" -dev -listen "127.0.0.1:$P" -ticket-key "$KEY_PUB" \
+	-roomd "$ROOMD" -wasm "$WASM" -bot-seat "$BOT_SEAT" -record-dir "$WORK/match-rules-invalid.txt" \
+	>"$WORK/match-record-invalid.log" 2>&1
+badcode=$?
+if [ "$badcode" -ne 2 ]; then
+	no match-rules "a file used as a recording directory exited $badcode, want 2"
+	mr=0
+fi
+want match-rules "$WORK/match-record-invalid.log" "matchd: -record-dir" \
+	"the invalid recording directory was not diagnosed" || mr=0
+
+cp content/rules-example.txt "$WORK/match rules.txt"
+start_matchd match-rules -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 \
+	-rules "$WORK/match rules.txt" -record-dir "$RECORDINGS"
+# 修改源文件后，已启动的 matchd 仍用校验过的原文。
+printf 'fall_speed = 0\n' >"$WORK/match rules.txt"
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 61 -expect "" \
+	>"$WORK/match-rules.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 62 -expect "" \
+	>"$WORK/match-rules.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+stop_matchd match-rules
+zero match-rules "$c0code" "account 61" || mr=0
+zero match-rules "$c1code" "account 62" || mr=0
+want match-rules "$WORK/match-rules.match" "diverged=0 rejects=0" "the room diverged or rejected an input" || mr=0
+MRH=$(field "$WORK/match-rules.match" hash)
+MRT=$(field "$WORK/match-rules.match" tick)
+if [ -z "$MRH" ] || [ "$MRH" = "$GOLDEN" ]; then
+	no match-rules "the room did not finish with the custom rules hash"
+	mr=0
+fi
+for f in c0 c1; do
+	want match-rules "$WORK/match-rules.$f" "tick=$MRT hash=$MRH" \
+		"$f did not finish on the same tick and hash as roomd" || mr=0
+done
+recordings=("$RECORDINGS"/*.wrpl)
+if [ "${#recordings[@]}" -eq 2 ] && [ -f "$PAIR_RECORD" ]; then
+	for recording in "${recordings[@]}"; do
+		[ "$recording" = "$PAIR_RECORD" ] && continue
+		timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$recording" -expect "$MRH" >"$WORK/match-rules.replay" 2>&1
+		zero match-rules "$?" "replay of the second archived room 1" || mr=0
+		want match-rules "$WORK/match-rules.replay" "hash  $MRH  OK" "archived custom match did not replay" || mr=0
+	done
+else
+	no match-rules "expected two distinct recordings across matchd restarts"
+	mr=0
+fi
+[ $mr -eq 1 ] && ok match-rules "rejected invalid rules and archive path, replayed custom rules from the archive: $MRH"
 
 # ── 32–37. 账号（M5 第三刀）──────────────────────────────────────
 #
@@ -1429,21 +1518,21 @@ kill "$ACCT_PID" 2>/dev/null
 wait "$ACCT_PID" 2>/dev/null
 ACCT_PID=
 
-kill "$GATED_PID" 2>/dev/null
-GATED_PID=
-
 # ── 38. custom-rules ────────────────────────────────────────────
 #
-# 内容（武器表 + 规则表）是开局契约的一部分：服务端用 `-rules` 换了规则，
+# 内容（武器表 + 规则表）是开局契约的一部分：服务端用 `-rules` 换了两张表的数值，
 # 客户端从 `Welcome` 里拿到**同一份字节**装进去。席位 0 是 roomcli（wasm），
 # 席位 1 是 room-check（原生）—— 两种构建、两份手抄的协议，都要装对。
 #
 # 判据：三方终局哈希一致、`diverged=0 rejects=0`，而且那个哈希**不是** golden
-# （规则真的起作用了：摔伤阈值抬到 48，golden 那一局里那次 3 点的落地伤害没了）。
+# 再检查录像里的火箭伤害确实是示例文件的 24。
 # 只看"没分叉"的话，一个把规则悄悄丢掉、三方都用默认值的实现照样绿。
 
 port
-"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -rules content/rules-example.txt \
+RULES_INPUT=$WORK/custom-rules.txt
+RULES_REPLAY=$WORK/custom-rules.wrpl
+cp content/rules-example.txt "$RULES_INPUT"
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -rules "$RULES_INPUT" -record "$RULES_REPLAY" \
 	>"$WORK/rules.srv" 2>&1 &
 srv=$!
 sleep 1
@@ -1462,7 +1551,7 @@ cr=1
 zero custom-rules "$srvcode" "roomd" || cr=0
 zero custom-rules "$c0code" "seat 0 (roomcli, wasm)" || cr=0
 zero custom-rules "$c1code" "seat 1 (room-check, native)" || cr=0
-want custom-rules "$WORK/rules.srv" "rules    content/rules-example.txt applied" \
+want custom-rules "$WORK/rules.srv" "custom-rules.txt applied" \
 	"roomd did not apply the rules file" || cr=0
 want custom-rules "$WORK/rules.srv" "diverged=0 rejects=0" \
 	"the room saw a divergence or a rejection" || cr=0
@@ -1476,7 +1565,30 @@ if [ "$RH" = "$GOLDEN" ]; then
 	no custom-rules "the match ended on the golden hash — the rules file changed nothing"
 	cr=0
 fi
-[ $cr -eq 1 ] && ok custom-rules "rules travelled in Welcome to a wasm and a native client, all on $RH (not golden)"
+if [ -n "$MRH" ] && [ "$MRH" != "$RH" ]; then
+	no custom-rules "direct roomd and matchd-launched roomd disagreed: $RH vs $MRH"
+	cr=0
+fi
+rm -f "$RULES_INPUT"
+if [ "$cr" -eq 1 ]; then
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$RULES_REPLAY" -expect "$RH" >"$WORK/rules.replay" 2>&1
+	zero custom-rules "$?" "roomcli -replay without the source rules file" || cr=0
+	want custom-rules "$WORK/rules.replay" "hash  $RH  OK" "custom-content replay disagreed" || cr=0
+	# V2 文件的最后 320 字节是 Content，火箭槽的伤害位于偏移 8，
+	# 用两个独立字节检查小端布局。
+	damage_bytes=$(tail -c 320 "$RULES_REPLAY" | od -An -j 8 -N 2 -t u1 | xargs)
+	if [ "$damage_bytes" != "24 0" ]; then
+		no custom-rules "the archived rocket damage is not the configured 24 (bytes: $damage_bytes)"
+		cr=0
+	fi
+	head -c 128 "$RULES_REPLAY" >"$WORK/rules-truncated.wrpl"
+	timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$WORK/rules-truncated.wrpl" \
+		>"$WORK/rules-truncated.log" 2>&1
+	nonzero custom-rules "$?" "replaying a version 2 header with no content" || cr=0
+	want custom-rules "$WORK/rules-truncated.log" "replay content block" \
+		"the missing content block was not diagnosed" || cr=0
+fi
+[ $cr -eq 1 ] && ok custom-rules "Welcome and standalone replay used the configured rules and rocket damage, all on $RH"
 
 # ── 39. bot-move ────────────────────────────────────────────────
 #
@@ -1495,27 +1607,48 @@ fi
 
 port
 MV_REPLAY=$WORK/mv.wrpl
-"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
-	-record "$MV_REPLAY" >"$WORK/mv.srv" 2>&1 &
-srv=$!
-sleep 1
-timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 0 --preludes >"$WORK/mv.c0" 2>&1 &
-c0=$!
-timeout $BOT_LIMIT "$BOT_SEAT" --addr "127.0.0.1:$P" --seat 1 --preludes >"$WORK/mv.c1" 2>&1
-c1code=$?
-wait $c0
-c0code=$?
-wait $srv
+ticket mv.t0 501 0
+ticket mv.t1 502 1
+# Tickets are signed. Stop the gate and wait for Windows to release its executable.
+kill "$GATED_PID" 2>/dev/null
+wait "$GATED_PID" 2>/dev/null
+GATED_PID=
+mt0=$WORK/mv.t0
+mt1=$WORK/mv.t1
+if [ "$EXE" = .exe ]; then
+	mt0=$(cygpath -m "$mt0")
+	mt1=$(cygpath -m "$mt1")
+fi
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-record "$MV_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" -bot-preludes \
+	-fill 0,1 -bot "0=$mt0" -bot "1=$mt1" >"$WORK/mv.srv" 2>&1
 srvcode=$?
 
 mv=1
 zero bot-move "$srvcode" "roomd" || mv=0
-zero bot-move "$c0code" "seat 0 (bot)" || mv=0
-zero bot-move "$c1code" "seat 1 (bot)" || mv=0
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/mv.srv" >"$WORK/mv.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/mv.srv"; then
+		no bot-move "seat $seat did not report a clean exit"
+		mv=0
+	fi
+done
 bot_endgame bot-move "$WORK/mv.srv" "$WORK/mv.c0" "$WORK/mv.c1" || mv=0
+# 保留两边的最大决策耗时和锁步落后量，供 runner 与本机对照。
 # `bot      preludes N of M decisions` 那一行里的 N。
 moved=
 for f in c0 c1; do
+	if ! awk -v seat="$f" '
+		$1 == "bot" && $2 == "think" { think = $0 }
+		$1 == "bot" && $2 == "lag" { lag = $0 }
+		END {
+			if (!think || !lag) exit 1
+			printf "         bot-move %s  %s\n         bot-move %s  %s\n", seat, think, seat, lag
+		}
+	' "$WORK/mv.$f"; then
+		no bot-move "$f did not report think and lag metrics"
+		mv=0
+	fi
 	n=$(grep -oE 'preludes [0-9]+' "$WORK/mv.$f" | tail -1 | cut -d' ' -f2)
 	if [ "${n:-0}" -ge 1 ]; then
 		moved="$moved $f=$n"
@@ -1545,4 +1678,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (19 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (20 green + 20 that had to be red)"

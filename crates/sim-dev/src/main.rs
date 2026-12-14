@@ -7,11 +7,12 @@
 //! 它是 sim 的**第三个宿主**（另两个是 Go+wazero 和 Unity），
 //! 这件事本身有价值：三个宿主意味着没有任何宿主能偷偷成为 sim 的隐含依赖。
 //!
-//! ## 两种模式
+//! ## 本机、联机与录像
 //!
 //! ```text
 //! cargo run -p sim-dev                                    热座：一个窗口，一个时钟
 //! cargo run -p sim-dev -- --connect 127.0.0.1:7801 --seat 1   加入一局 roomd 的锁步对战
+//! cargo run -p sim-dev -- --replay match.wrpl               打开录像
 //! ```
 //!
 //! 热座模式和第一刀逐字节一致。联机模式的全部网络逻辑在 `roomnet` 里，
@@ -84,12 +85,14 @@
 mod controls;
 mod draw;
 mod online;
+mod replay_view;
 
 use loc::{fmt1, fmt2, Lang, Msg};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use sim::content::{apply_content_text, Content};
 use sim::terrain::Terrain;
 use sim::worm::team_of;
 use sim::{
@@ -139,15 +142,17 @@ struct Harness {
     /// 这一局的地图种子。`reset` 和 `L`（重放校验）**必须**用同一个 ——
     /// 否则重放在另一张图上跑，哈希对不上，而那不是 sim 的错。
     map_seed: u64,
+    content: Content,
 }
 
-/// 开一局：golden 的开局契约 + 这张图。经典图（golden 那张）就是 `golden::setup`。
-fn setup(s: &mut State, map_seed: u64) {
-    sim::replay::open(s, &golden::spec(), map_seed);
+/// 开一局：golden 的开局契约 + 选定的地图和内容。
+fn setup(s: &mut State, map_seed: u64, content: &Content) {
+    sim::replay::open_with_content(s, &golden::spec(), map_seed, content)
+        .expect("the hot-seat content was validated before opening the match");
 }
 
 impl Harness {
-    fn new(map_seed: u64) -> Harness {
+    fn new(map_seed: u64, content: Content) -> Harness {
         let mut h = Harness {
             // `zeroed_box` 而不是 `Box::new(State::…)`：后者先在栈上造一份
             // 530 KB 的临时量再搬进堆里。
@@ -159,6 +164,7 @@ impl Harness {
             pending: Vec::new(),
             log: Vec::new(),
             map_seed,
+            content,
         };
         h.reset();
         h
@@ -167,7 +173,7 @@ impl Harness {
     fn reset(&mut self) {
         // 一份实现，矩阵和窗口共用（`golden::setup` = `init` + 铺同一张图
         // + 同一张武器表 + 摆虫子）。
-        setup(&mut self.state, self.map_seed);
+        setup(&mut self.state, self.map_seed, &self.content);
         self.events.clear();
         self.pending.clear();
         self.log.clear();
@@ -207,7 +213,7 @@ impl Harness {
     /// 这里只有 1 次，但它在**每次手动改参数之后立刻可用**。
     fn verify_replay(&self) -> (u64, u64, u32) {
         let mut s = bytemuck::zeroed_box::<State>();
-        setup(&mut s, self.map_seed);
+        setup(&mut s, self.map_seed, &self.content);
         // 预填 0xFF 而不是 0：如果 sim 读了自己未写入的 scratch 字节，
         // 这里就会和实时跑出来的哈希不一样（scratch.rs 的不变量）。
         let mut scratch = bytemuck::zeroed_box::<Scratch>();
@@ -241,6 +247,8 @@ struct Args {
     room: u64,
     /// `Some(url)` = 先在撮合器排队，房间 / 席位 / 票都由它给。
     matchq: Option<String>,
+    replay: Option<String>,
+    rules: Option<String>,
     account: u64,
     /// `--name`：在 `--gate` 以 dev 平台登录，带会话排队（账号模式）。
     name: Option<String>,
@@ -277,6 +285,8 @@ fn parse_args() -> Args {
         seat: 0,
         room: 1,
         matchq: None,
+        replay: None,
+        rules: None,
         account: 0,
         name: None,
         gate: "http://127.0.0.1:7900".to_string(),
@@ -291,7 +301,16 @@ fn parse_args() -> Args {
         let mut value = String::new();
         if matches!(
             name.as_str(),
-            "connect" | "seat" | "room" | "match" | "account" | "name" | "gate" | "api"
+            "connect"
+                | "seat"
+                | "room"
+                | "match"
+                | "account"
+                | "name"
+                | "gate"
+                | "api"
+                | "replay"
+                | "rules"
         ) {
             i += 1;
             match args.get(i) {
@@ -304,6 +323,8 @@ fn parse_args() -> Args {
             "seat" => a.seat = num(lang, &value, &name),
             "room" => a.room = num(lang, &value, &name),
             "match" => a.matchq = Some(value),
+            "replay" => a.replay = Some(value),
+            "rules" => a.rules = Some(value),
             "account" => a.account = num(lang, &value, &name),
             "name" => a.name = Some(value),
             "gate" => a.gate = value,
@@ -316,6 +337,12 @@ fn parse_args() -> Args {
             _ => bail(lang, fmt1(Msg::ArgUnknown.get(lang), &args[i])),
         }
         i += 1;
+    }
+    if a.replay.is_some() && (a.connect.is_some() || a.matchq.is_some() || a.islands) {
+        bail(lang, Msg::DevUsage.get(lang).to_string());
+    }
+    if a.rules.is_some() && (a.connect.is_some() || a.matchq.is_some() || a.replay.is_some()) {
+        bail(lang, Msg::DevRulesLocalOnly.get(lang).to_string());
     }
     if a.matchq.is_some() && (a.connect.is_some() || (a.account == 0) == a.name.is_none()) {
         // 排队给的就是地址和席位：两个都给的话不知道该听谁的。身份要么是
@@ -340,6 +367,9 @@ fn bail(lang: Lang, msg: String) -> ! {
 
 fn main() -> ExitCode {
     let a = parse_args();
+    if let Some(path) = &a.replay {
+        return replay_view::run(a.lang, path);
+    }
     if let Some(url) = &a.matchq {
         let mut acct = None;
         let who = match &a.name {
@@ -372,11 +402,11 @@ fn main() -> ExitCode {
         // 联机。退出码有意义（和 `room-check` 同一套），所以 `main` 返回
         // `ExitCode` 而不是 `()`：一局以分叉结束的对战必须让 shell 知道。
         Some(addr) => online::run(a.lang, addr, a.room, a.seat, None, None),
-        None => hot_seat(a.lang, a.islands),
+        None => hot_seat(a.lang, a.islands, a.rules.as_deref()),
     }
 }
 
-fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
+fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
     // `--islands`：同一个种子的岛屿版（海峡 + 水）。不带它就是 golden 那张图 ——
     // 和 12 格矩阵是同一张，`L` 校验的意义才完整。
     let map_seed = if islands {
@@ -384,7 +414,25 @@ fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
     } else {
         golden::M0_MAP_SEED
     };
-    let mut h = Harness::new(map_seed);
+    let mut content = Content::default_content();
+    if let Some(path) = rules {
+        let result = std::fs::read_to_string(path)
+            .map_err(|err| err.to_string())
+            .and_then(|text| {
+                apply_content_text(&mut content, &text)
+                    .map_err(|line| fmt1(Msg::DevRulesLine.get(lang), &line.to_string()))
+            })
+            .and_then(|()| {
+                content
+                    .validate()
+                    .map_err(|err| fmt1(Msg::DevRulesInvalid.get(lang), &format!("{err:?}")))
+            });
+        if let Err(err) = result {
+            eprintln!("sim-dev: {path}: {err}");
+            return ExitCode::from(2);
+        }
+    }
+    let mut h = Harness::new(map_seed, content);
     let mut canvas = Canvas::new();
     // 开局把整张地形铺进背景层。**这是全程唯一一次全图重画**，
     // 之后只有爆炸矩形。`Rect` 是左闭右开，所以整图就是 `[0,TW) × [0,TH)`。
@@ -539,4 +587,29 @@ fn hot_seat(lang: Lang, islands: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_seat_reset_and_replay_keep_custom_content() {
+        let mut content = Content::default_content();
+        apply_content_text(&mut content, "weapon.0.damage = 24").unwrap();
+        let mut game = Harness::new(golden::M0_MAP_SEED, content);
+        for tick in 0..185 {
+            for input in golden::M0_SCRIPT.iter().filter(|input| input.tick == tick) {
+                game.push(*input);
+            }
+            game.step();
+        }
+        assert_eq!(game.state.worms[1].hp, 86);
+        let (live, replayed, tick) = game.verify_replay();
+        assert_eq!(tick, 185);
+        assert_eq!(live, replayed);
+        game.reset();
+        assert_eq!(game.state.tick, 0);
+        assert_eq!(game.state.weapons.slots[0].damage, 24);
+    }
 }

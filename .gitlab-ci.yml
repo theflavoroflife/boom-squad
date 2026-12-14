@@ -363,5 +363,5 @@ roomd:gates:
         exit 1
       fi
 
-    # 十九条绿 + 二十条**必须红**。后二十条红不了，前十九条绿就不说明任何事情。
+    # 二十条绿 + 二十条**必须红**。
     - bash scripts/roomd-gates.sh

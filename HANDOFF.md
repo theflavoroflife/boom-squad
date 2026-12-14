@@ -1,13 +1,24 @@
 # 交接文档（给接手的人 / 模型）
 
-> 写于 2026-11-30，最后更新 2026-12-10（到提交 `00d85ca`）。**先读这一份**，再读
-> `README.md`（怎么跑、每一块为什么这样做）。`OVERVIEW.md` 是当前设计的权威说明，
-> `ARCHITECTURE.md` 是推理过程与落选方案 —— 两份合起来 370 KB，**不必通读，按需查**。
-> 做 bot 的再读 `BOT-POSITION.md`。这份文档只讲：现在做到哪、怎么安全地往下做、
-> 哪些坑已经踩过。换模型 / 换工具的注意事项在 §9。
->
-> **动手之前先看两件事**：`git status -sb`（2026-12-10 时本地 `main` 比远端多 7 个
-> 没有推送的提交：bot 那六刀和这次交接，只存在于这台机器上）和 §7（推送要先问用户）。
+> 2026-12-14 交接。操作入口见 [README](README.md)，
+> 架构约束见 [OVERVIEW](OVERVIEW.md)，bot 的实验数据见 [BOT-POSITION](BOT-POSITION.md)。
+> [ARCHITECTURE](ARCHITECTURE.md) 保存设计推理和落选方案，按需查阅。
+
+## 接手先看
+
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 位于
+   `dc653fc`，领先 `origin/main` 7 个提交。后续开发改动保存在工作区。
+   写权限更新后，`git add` 仍然因无法创建 `.git/index.lock` 被拒绝。
+2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
+   其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
+   `crates/sim-dev/src/replay_view.rs` 和 `worms/record_test.go`。恢复命令见压缩包内
+   `RESTORE.txt`。推送规则见 §7。
+3. 先用 `cargo run -p sim-dev` 跑热座。要在本机跑联机和撮合，用
+   `./scripts/dev-match.sh`，再打开 `cargo run -p sim-dev -- --match http://127.0.0.1:7950 --name alice`。
+   开发脚本支持 `RULES`、`RECORD_DIR`、`BOT_PRELUDES=1`，分别用来加载自定义内容、
+   保存录像和启用托管 bot 的开火前移动。已归档的录像用 `sim-dev --replay 文件.wrpl` 查看。
+4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
+   完整闸表。远端尚未验证本次交接的开发改动。
 
 ## 1. 项目一句话
 
@@ -27,8 +38,8 @@
 | 目录 | 是什么 | 语言 |
 |---|---|---|
 | `crates/sim` | **全部游戏规则**。`no_std`、Q16.16 定点、零浮点。`State` 是一块 `Pod` 内存（531,504 B）。内容（武器表 + 规则表）在 `content.rs` / `rules.rs` | Rust |
-| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 60 个 | Rust |
-| `crates/sim-dev` | 开发窗口（minifb）：热座 / `--connect` / `--match` / `--islands`。**这是今天唯一的"客户端"**，画的是几何图形 | Rust |
+| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 61 个 | Rust |
+| `crates/sim-dev` | 开发窗口（minifb）：热座（可用 `--rules`、`--islands`）、`--connect`、`--match`、`--replay`，画的是几何图形 | Rust |
 | `crates/sim-check` | 确定性矩阵的一格 | Rust |
 | `crates/roomnet` | 锁步客户端协议 + `room-check`（原生客户端）+ 排队 / 登录（std-only HTTP） | Rust |
 | `crates/bot`、`crates/bot-seat` | rollout 搜索 bot；`bot-match`（无头平衡量具）在 `bot` 里；`bot-seat` 是坐在一个席位上的 bot 进程 | Rust |
@@ -44,13 +55,14 @@
 | `svc/pgschema` | **全部** PG 表的唯一迁移序列（`schema/00N_*.sql`，嵌进二进制） | Go + SQL |
 | `svc/econ` | 经济库（只有 PG 实现） | Go |
 | `content/` | 内容文件（装饰物 id 表，**只许追加**；规则文件示例 `rules-example.txt`） | 文本 |
-| `scripts/` | `roomd-gates.sh`（39 条联机闸）、`dev-match.sh`、`matrix.sh`、`append-only.sh` | bash |
-| `.github/workflows/ci.yml` | 现在用的 CI（跑什么见 §3） | YAML |
-| `.gitlab-ci.yml` | 老的公司 GitLab CI，保留但不再主推。**只有它跑 `bot-match`** | YAML |
+| `unity/Assets/BoomSquad/` | 本地对局的 C# 模拟桥，读取渲染投影和地形 | C# |
+| `scripts/` | `roomd-gates.sh`（40 条联机闸）、`dev-match.sh`、`matrix.sh`、`append-only.sh` | bash |
+| `.github/workflows/ci.yml` | 现在用的 CI（跑什么见 §3），Linux 原生列跑 `bot-match` 基线 | YAML |
+| `.gitlab-ci.yml` | 老的公司 GitLab CI，保留但不再主推 | YAML |
 
 依赖方向：`core/ ← worms/ ← hosts/`，`core` 不许 import 游戏逻辑（CI 检查）。
 数据流：`match → battle → api`，battle 从不回头问 match（OVERVIEW §2）。
-仓库里**没有** C# 代码、图片、音频：Unity 客户端和美术一行都还没开始（§5）。
+正式客户端先做了 C# 模拟桥。Unity 场景、纹理上传、美术和音频待开发（§5）。
 
 ## 3. 怎么验证一次改动（按改动类型）
 
@@ -78,9 +90,9 @@ go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务 / bot-seat 的任何东西：闸表（本机约 4–5 分钟，机器空着跑）
 cargo build --release -p roomnet -p bot-seat   # 闸表不自己编这两个
-bash scripts/roomd-gates.sh                    # 最后一行必须是 "39 gates passed"
+bash scripts/roomd-gates.sh                    # 最后一行必须是 "40 gates passed"
 
-# 只量 bot 的强弱（不在 CI 里，见下）
+# bot 的固定角度基线和手动平衡对照
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v          # 对固定角度的基线
 cargo run --release -p bot --bin bot-match -- --foe-position-weight 0 \
     --position-weight 2 --islands --seeds 128                        # 每格 256 局，几分钟
@@ -90,8 +102,9 @@ cargo run --release -p bot --bin bot-match -- --foe-position-weight 0 \
 三平台的测试（debug 和 release 各一遍）；wasm 两列（wasip1、FFI）；闸表 + Go 测试 +
 **PostgreSQL 上的账号测试**；12 格确定性矩阵。
 
-- **GitHub Actions 不跑 `bot-match`**（带不带开关都不跑）。只有老的 `.gitlab-ci.yml` 的
-  `native:linux` 那一列跑 `--seeds 8 -v`。`README.md` 里凡是说"CI 会抓"的，先确认是哪一份 CI。
+- GitHub Actions 的 x86_64 Linux 原生列和 GitLab 的 `native:linux` 都配置了
+  `bot-match --seeds 8 -v`。GitHub 的新增步骤已在本机用同一条命令验证，远端 runner 待跑。
+  自定义位置参数和各水位的对照仍在本地手跑。碰到无赢家的超时局，量具返回失败。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -112,7 +125,7 @@ cargo run --release -p bot --bin bot-match -- --foe-position-weight 0 \
 5. 跑 §3 的确定性三件套 + 闸表
 
 当前值（2026-12-10 核对过）：`M0_HASH = 0x5ff25e9b7c0b34c6`，内容指纹 `0x27c31ef82f829d7f`，
-`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 60 个。
+`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 61 个。
 bot 那几刀不碰 `sim`，这些值没有变。
 
 **改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
@@ -129,21 +142,26 @@ bot 那几刀不碰 `sim`，这些值没有变。
 | M0–M3 | 规则模拟、可破坏地形、回合制、确定性验收、录像 | 全部完成 |
 | M4 / M4.5 | 联机对战、bot | 全部完成 |
 | M5 | 身份票据、撮合、账号、经济、结算、等级分 | 功能都有；几处还是简化版（见下） |
-| M6 | 美术 / UI / 音效 / 打磨 | **只做了玩法**：新武器、跳跃、传送、岛屿地图和水、bot |
+| M6 | 美术 / UI / 音效 / 打磨 | 玩法和 C# 模拟桥已实现。Unity 场景、UI、美术和音效待开发 |
 | M7 | Steam 发布 | 没开始（只有服务端的 Steam 登录做了） |
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
 等级分 + 战绩、装饰物 bitset）；M6 第一刀的玩法（击退、手雷弹跳、集束炸弹、岛屿地图 + 水、
-规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5，传送 = 武器槽 6）；内容经 `Welcome` 下发（`roomd -rules`）；`sim-dev` 显示账号；Steam 平台的
+规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5，传送 = 武器槽 6）；内容经
+`Welcome` 下发（`roomd -rules`）。`matchd -rules` 启动前用同一模拟器验证并保留副本，每个房间
+加载这份规则，开发脚本用 `RULES` 指定文件。 `sim-dev` 显示账号；Steam 平台的
 服务端。据上一次的记录，GitHub Actions 上全绿（含 darwin 的那一格）—— 那次查的是哪个
 提交没有记下来，这次交接**没有重新查**（本机没有 `gh`，查法见 §6 第 8 条）；本地多出来的
 那几个提交（bot 那六刀和交接）也还没进过 CI。
 
 **还没开发的**（按大小排）：
 
-1. **客户端 —— 最大的一块。** Unity 客户端一行都没开始：仓库里没有 C#、没有图片、没有
-   音频。渲染、界面、音效、美术资源、录像播放界面都要做。文档里定的方案
-   （`OVERVIEW.md` §9：C# 只读 `RenderView`，不读 `State`）还没有代码验证过。
+1. **客户端。** `SimMatch` 已经能经原生插件开本地局、发送输入、读取 `RenderView` 和
+   地形脏矩形。Windows 独立 C# 宿主跑完 900 tick，得到 3 次地形更新和基线哈希
+   `0x5ff25e9b7c0b34c6`。目前是手写 ABI 绑定，启动会校验版本和结构大小。
+   Unity 编辑器导入、热座场景、纹理上传、客户端联机、界面、美术和音频待做。
+   测试入口为 `./scripts/unity-bridge-smoke.ps1`，已加入 GitHub Actions 的 Windows 列，
+   这次只在本机运行过。开发窗口已有回放功能。
 2. **Steam 接入的另一半。** 服务端那一半做了，只在假 Steam API 上测过；客户端拿票
    （Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key。
 3. **服务端的几处简化版**：一局一个 `roomd` 进程（不是多房间 + gRPC `StartBattle`）；
@@ -157,10 +175,29 @@ bot 那几刀不碰 `sim`，这些值没有变。
 明确推迟、不在当前范围内的（`OVERVIEW.md` §0.5）：移动端、本地化框架、国内发行、多币种。
 
 **bot 现在的样子**（最近 6 个提交都在这儿，设计文档 `BOT-POSITION.md`）：着法可以是
-"先跳 / 后空翻 / 走一步，落稳，再开火"，一个回合最多动一次；分数 = 伤害差 + λ · 位置价值的
-变化，**λ 默认是 0**（2026-12-10 量过：开着在每个有水的图上都亏 0.8–2.1% 的净伤害，
-数在 `BOT-POSITION.md` §8）。代码留着，`BotConfig { position_weight: 2, .. }` 打开。
-`bot-seat` 默认不开前奏（`--preludes` 才开）。
+"先跳 / 后空翻 / 走一步，落稳，再开火"，一个回合最多动一次。先比较伤害得分，同分时
+按缩放取整的位置增益排序。`BotConfig { position_weight: 2, .. }` 可打开位置项，默认是 0。
+换边复测 768 局，回放零分叉。开启的一方较关闭的一方在经典图净伤害 +23、默认岛屿
+−832、岛屿水面抬到第 440 行时 −1,431。各组胜场和淹死数见 `BOT-POSITION.md` §8。
+`bot-match --water-drop` 可实验用到最近可直落水面的距离评估风险。四组岛屿换边共
+1,024 局，回放零分叉。相对按脚底高度评估少淹死 6 只、14 只，相对关闭位置项仍
+分别落后 556、1,086 净伤害，保持试验开关。
+`bot-seat` 默认不开前奏（`--preludes` 才开）。托管补位和接管可从 `roomd -bot-preludes`、
+`matchd -bot-preludes` 或开发脚本的 `BOT_PRELUDES=1` 启用。
+服务端的 `-bot-nodes`（开发脚本 `BOT_NODES`）把节点预算传给 `bot-seat --nodes`。
+默认 0 表示搜索完整网格。联机 bot 计算剩余瞄准时间时扣除已确认的落后量。
+两次发帧的提前量容不下时，它将直接搜索站着开火。若是搜索期间失去了前奏的时间，
+下一次决策只搜站着开火，仍有足够提前量时才发帧。
+当前改动的 40 条联机闸通过，第 28 条确认补位进程收到 900 节点预算，第 29 条
+验证前奏配置仍随接管传递。第 39 条两席各移动两次，终局录像复放到
+`0x2c7da33fce4439e7`。本机这个 480 Hz 样本的最大搜索耗时为 74、76 ms，
+思考结束后两席最多落后 35 tick。bot-seat 的截止时间单测、Clippy 和 Go 测试通过。
+本机联机闸表 40 条全部通过，账号用内存存储。第 28、29 条确认补位 bot 和接管 bot
+都收到前奏配置。第 39 条由 `roomd` 启动两个 bot，两边各移动两次，终局录像复放到
+`0xf23c47a4c8a668db`。480 Hz 下两席最大决策耗时都是 41 ms，思考结束后的最大
+落后量分别为 53、77 tick，房间无意图拒绝。全表首次收尾时 Windows 尚未释放票据
+服务的可执行文件。补上签票后的关停等待后，定向复跑第 39 条通过且清理无报错，
+两席最大决策耗时均为 40 ms，思考结束后最多落后 17 tick。远端 runner 的样本待采集。
 
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
@@ -171,18 +208,23 @@ bot 那几刀不碰 `sim`，这些值没有变。
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
 5. Steam 用户说"先放一放"；之后选的是玩法：~~跳跃 + 空袭~~ ✅、~~传送~~ ✅、
-   ~~bot 搜空袭 / 传送~~ ✅、~~bot 学会跳 + 评估位置~~ ✅、~~量位置价值、定 λ~~ ✅。
-   **下一刀等用户选**（候选见 §8）。
+   ~~bot 搜空袭 / 传送~~ ✅、~~bot 学会跳 + 评估位置~~ ✅、~~量位置价值、定 λ~~ ✅、
+   ~~同伤害排序并换边复测~~ ✅、~~把固定角度基线接入 GitHub Actions~~ ✅、
+   ~~落水距离对照~~ ✅、~~撮合规则配置~~ ✅、~~录像自带内容~~ ✅、
+   ~~撮合录像归档~~ ✅、~~开发窗口回放~~ ✅、~~武器数值文本配置~~ ✅、
+   ~~托管 bot 前奏开关~~ ✅。
+   用户已同意继续按交接顺序推进。
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的）：
 
 - 经济 / 结算 / 等级分 / 装饰物（清单在 `README.md`「经济 → 待验证」）：PG 测试只在 CI 跑；
   §20.10 的配对验证（拆掉机制必须变红）没有为经济做；`apid` 的 HTTP 层没有测试；
   matchd → apid → roomd 端到端结算链路没有测试。
-- bot（清单在 `README.md`「位置价值 → 待验证」）：位置价值换一种形状还亏不亏；两条新闸
+- bot（清单在 `README.md`「位置价值 → 待验证」）：同伤害排序还可以量其他权重和水位 452。
+  两条闸
   （数淹死、抬高水面）和"墙后"那条闸的变异验证；`bot-seat --preludes` 在 qemu / CI runner
-  上的耗时（闸表第 39 条是 `d3f3875` 加的，还没推送，所以 CI 还没跑过它）；
-  `bot-match` 没有接进 GitHub Actions。
+  上的耗时（第 39 条现在把每个席位的最大决策耗时、最大锁步落后量和思考后落后量写进日志）；
+  新增的 GitHub Actions 基线步骤尚未在远端 runner 上运行。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -225,9 +267,10 @@ bot 那几刀不碰 `sim`，这些值没有变。
 ## 7. 和用户合作的方式
 
 - 用户用中文交流；程序的用户可见输出是英文 + `loc` 表里的中文
-- **每次推送都要用户点头**（"推送"）。提交可以自己做，直接提交在 `main` 上
-- 用户希望连续开发、少停下来问：一整刀（实现 → 测试 → 文档 → 提交）做完再停。
-  方向（下一刀做什么）由用户选，给 2–4 个选项并标推荐
+- **每次推送都要用户点头**（"推送"）。如果新的工作环境允许写入 `.git`，本地提交
+  可以直接做在 `main`。接手先保留和检查现有的未提交工作。
+- 用户希望连续开发、少停下来问：一整刀做完实现、测试、文档和本地提交后继续推进。
+  已同意按交接顺序持续开发。客户端或发布这类需要另定范围的大方向仍单独讨论。
 - 现阶段"先快速开发、验证靠后"：编译 + 现有测试 + 最少量新测试 + 提交；跳过的验证写进
   提交信息和 README 的「待验证」清单，**不要声称验证过没验证的东西**
 - 回复先说结论，再给数；哪些验证做了、哪些跳过了要分开写
@@ -248,16 +291,12 @@ bot 那几刀不碰 `sim`，这些值没有变。
 
 **bot 方向的下一刀**（都不碰 `sim`，golden 不变）：
 
-1. **位置价值换一种形状再量**（推荐先做这个，量具是现成的）：亏的原因看得见（`BOT-POSITION.md` §8
-   "为什么亏"），所以有两条路 —— 只在**伤害相同**的候选之间当次序，不许"炮更差"的前奏赢；
-   或者把危险特征改成"离最近的落水点多远"。量具已经有了：
-   `bot-match --foe-position-weight 0 --position-weight N --islands [--water-y N]`。
-2. **给 `bot-seat` 默认开前奏**：先在 qemu / CI runner 上量一次决策的耗时（本机 release
-   是 38–72 ms）。
-3. **对手应着**（一层 minimax，`BOT-POSITION.md` §3.3 的 v1）：每个候选多一整次搜索，
+1. **评估托管前奏成本**：服务已支持显式开启。要评估是否改默认值，先在 CI runner 上
+   看第 39 条的完成情况、最大决策耗时和思考结束时的落后量。本机两次样本的落后量
+   有明显波动，当前数据只覆盖 Windows。
+2. **对手应着**（一层 minimax，`BOT-POSITION.md` §3.3 的 v1）：每个候选多一整次搜索，
    工作量大；bot 拿真伤害换位置好处的那个问题正好由它解决。
-4. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。
-5. **小活：把 `bot-match` 接进 GitHub Actions**（今天只有老的 GitLab CI 跑它）。
+3. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
 正式版。每一块都远大于上面任何一刀，要用户先定方向。
@@ -267,17 +306,31 @@ bot 那几刀不碰 `sim`，这些值没有变。
 - **调手感**（用户说放最后）：`content/rules-example.txt` 的格式就是调手感的入口 ——
   `roomd -rules` 换一份规则文件就能对比，不用重编。占位值：`KNOCK_PER_HP`、`BOUNCE_KEEP`、
   `CLUSTER_FAN`（最后这个还在代码里，没进规则表）
-- **武器表的文本格式**：今天只能换规则表；武器表能整块换（`sim_content_set`），但没有人
-  写得出那 256 个字节
-- **录像自带内容**：用了非默认内容的录像，用默认内容放会被 `ContentHash` 拒
-- **matchd 选内容 / 地图**：`matchd -map-seed` 有了，`-rules` 还没有
+- **武器数值文本配置**：`-rules` 文件支持 `weapon.<槽位>.<字段>`。热座也可用
+  `sim-dev --rules`，重开和重放校验复用启动时的内容。字段见 README。
+- **录像版本归档**：默认内容录像用容器版本 1，自定义内容录像用版本 2，后者自带
+  320 字节的内容。`matchd -record-dir` 归档完成的对局，`sim-dev --replay` 提供
+   开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
+   分批推进以保持窗口响应。按录像选择历史模拟器版本仍需实现。
+
+- **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
 - **窗口里买东西、换装饰物**（M6 的 UI）
 - **欠下的验证**：见 §5
 
+本机验证了两种录像格式。第 38 条闸删掉源文件后复放到 `0xa05b4a39e402e6dd`，
+验证录像所存的火箭伤害为 24，并拒绝了缺少内容块的文件。第 27、40 条用两次独立
+启动的撮合进程归档和回放两场 1 号房对局。开发窗口此前用真实自定义规则录像跑完
+900 tick，两种格式都做了逐 tick 回放测试。桌面回放按键还未做实机验证。
+交接前 Rust 测试 203 项通过、2 项忽略，格式、Clippy、Go 静态检查和 Go 测试
+通过。上一轮的原生和两条 WASM 路径 900 tick 基准一致。本机的 PostgreSQL
+用例依赖 `PG_TEST_URL`，远端 CI 和 PostgreSQL 测试仍待验证。
+
 ## 9. 换模型 / 换工具要知道的
 
-- **这台开发机**：Windows 10，shell 是 Git Bash（POSIX 语法：`/dev/null`、正斜杠、`$VAR`）。
-  一条命令里的 `cd` 会改变之后命令的当前目录 —— 用绝对路径，或者 `cd` 回仓库根目录。
+- **这台开发机**：Windows 10。当前工具默认 PowerShell，`scripts/*.sh` 需要 Git Bash。
+  实测 Git Bash 是 `D:\Program Files\Git\bin\bash.exe`。系统的 `bash.exe` 走 WSL，
+  这次会话访问 WSL 被拒。默认 Go 构建缓存不可写时，把 `GOCACHE` 指到仓库的
+  `target/go-build` 后再跑 `go vet ./...` 和 `go test ./...`。
 - **工具链**（2026-12-10 实测）：Go 1.25.7；rustc 1.99.1，装了 `x86_64-pc-windows-msvc`、
   `wasm32-unknown-unknown`、`wasm32-wasip1` 三个目标；Python 3.14；Node 24。
   没有 PostgreSQL、没有 `gh`、没有 `tokei` / `cloc`。
@@ -288,5 +341,5 @@ bot 那几刀不碰 `sim`，这些值没有变。
   `rtk` 会藏 clippy 的错误（§6 第 1 条）、连续开发（§7）、先快后验（§7）。
 - **行尾**：仓库里存的是 LF；Windows 上 `git add` 时的
   "LF will be replaced by CRLF" 警告无害。
-- **新接手的第一步**：读完这一份和 `README.md` 的「跑起来」；跑一遍 `cargo test` 和
-  `WORMS_REQUIRE_WASM=1 go test ./...` 确认环境是好的（各要一两分钟）；然后等用户选下一刀。
+- **新接手的基线**：读 `README.md` 的「跑起来」，确认 Git 状态，运行 `cargo test` 和
+  `WORMS_REQUIRE_WASM=1 go test ./...`。按 §8 选择当前任务范围内的下一项。

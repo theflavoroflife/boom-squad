@@ -55,7 +55,7 @@ fn small(budget: u32) -> BotConfig {
         preludes: true,
         // 和默认配置同一个值：位置价值默认关着（量过，见 `README.md`「位置价值」）。
         // 要开着的那两条闸用 [`valuing_position`]。
-        position_weight: BotConfig::default().position_weight,
+        ..BotConfig::default()
     }
 }
 
@@ -1072,8 +1072,8 @@ fn feet_above_water_at_turn_end(start: &State, o: &driver::Outcome, turn: u32) -
 /// 1. **前提**：分数里只有伤害时（`position_weight: 0`），敌人一点血都不掉，
 ///    而且 bot 原地开火 —— 也就是说这个局面对"只看伤害的 bot"到处都一样，
 ///    它没有任何理由动。
-/// 2. 分数里加上位置价值：回合结束时 bot 的虫子比开局离水更远。带传送的武器表
-///    和不带的各打一局 —— 传送没有伤害，位置价值是它在分数里唯一的东西；
+/// 2. 伤害同分时比较位置价值：回合结束时 bot 的虫子比开局离水更远。带传送的武器表
+///    和不带的各打一局 —— 传送没有伤害，靠位置优势排在其他零伤害候选前面；
 ///    不带传送的话它只能先动一步再开火。
 ///
 /// 它不断言动的是哪一步，也不要求"更远"是多少（见本文件头注释）。
@@ -1137,10 +1137,9 @@ fn a_worm_by_the_water_moves_away_when_nothing_is_worth_shooting() {
 /// **不为位置价值自伤**：血量刚过"一炮打得死"那条线的虫子，在一炮都伤不到敌人的
 /// 时候不擦伤自己。
 ///
-/// 血少的虫子位置权重更大（[`bot::position_value`]）。那个权重要是取**推演结束时**
-/// 的血，一发擦伤自己的炮就把虫子压过线、位置价值翻倍 —— 台地上那一份 93 像素
-/// 按 λ = 1/8 值 11 点血，自伤 5 点以内的炮都成了赚钱的买卖。所以权重只认推演
-/// **之前**的血：位置那一项量的是"站的地方变了"，不是"虫子变脆了"。
+/// 血少的虫子位置权重更大（[`bot::position_value`]）。旧版把位置和伤害相加时，
+/// 一发擦伤自己的炮曾经靠把虫子压过那条血量线来抬高位置得分。现在伤害优先，
+/// 位置权重取推演**之前**的血。
 ///
 /// 前提是只看伤害的 bot 在同一个局面里一点血都不掉 —— 也就是说这里没有任何
 /// 自伤的理由，有的话只可能是位置那一项给的。
@@ -1270,6 +1269,24 @@ fn raising_the_water_leaves_the_worms_where_they_were() {
         driver::open_water(&sp, seed, sim::state::WORLD_H).is_err(),
         "a water line at the bottom edge of the world is not valid content"
     );
+}
+
+#[test]
+fn bot_match_rejects_unfinished_games_even_when_damage_and_wins_are_tied() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"))
+        .args([
+            "--seeds",
+            "1",
+            "--foe-position-weight",
+            "0",
+            "--max-ticks",
+            "1",
+        ])
+        .output()
+        .expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("stalled 2"), "{report}");
+    assert_eq!(output.status.code(), Some(1), "{report}");
 }
 
 // ── 不是闸：那几个数的来源 ──────────────────────────────────────

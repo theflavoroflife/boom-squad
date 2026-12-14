@@ -63,19 +63,24 @@ func main() {
 		"hand a seat to a bot once it has been disconnected this long after the match "+
 			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
+	botPreludes := flag.Bool("bot-preludes", false, "allow room-managed bots to move before firing")
+	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per managed bot decision (0 = whole search)")
 	bots := botTickets{}
 	flag.Var(bots, "bot", "SEAT=TICKETFILE: the ticket a bot uses if it ever sits in this "+
 		"seat (repeatable)")
 	fill := flag.String("fill", "",
 		"comma-separated seats that bots take from the start (each needs a -bot ticket)")
 	rulesPath := flag.String("rules", "",
-		"a rules file (`key = value` lines, see content/rules-example.txt) applied over the default "+
-			"rules; it travels to every client in Welcome")
+		"a rules and weapon settings file (`key = value` lines, see content/rules-example.txt) "+
+			"applied over the default content and sent in Welcome")
 	battleID := flag.String("battle-id", "", "this match's battle_record id (from matchd)")
 	settleURL := flag.String("settle", "", "apid's address: report the outcome there when the match ends")
 	serviceTok := flag.String("service-token", "", "the service credential for -settle")
 	verbose := flag.Bool("v", false, "print the layout, the window and every turn hash")
 	flag.Parse()
+	if *botNodes > uint(^uint32(0)) {
+		die("-bot-nodes must fit in 32 bits")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -143,7 +148,7 @@ func main() {
 	var rec core.Recorder
 	if *record != "" {
 		r := worms.NewInputOnlyRecorder(in, *record, logf)
-		r.SetScenario(cfg.Spec, cfg.MapSeed)
+		r.SetScenario(cfg.Spec, cfg.MapSeed, cfg.Content)
 		rec = r
 	}
 
@@ -219,7 +224,7 @@ func main() {
 	var workers *botworker
 	if len(bots) > 0 {
 		workers = &botworker{exe: *botSeatExe, addr: ln.Addr().String(), room: cfg.RoomID,
-			tickets: bots}
+			tickets: bots, preludes: *botPreludes, nodes: *botNodes}
 		host.OnAbandoned(func(seat int) { workers.spawn(seat, true) })
 		for s := range fillSeats {
 			workers.spawn(s, false)

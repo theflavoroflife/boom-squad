@@ -476,7 +476,7 @@ func (in *Instance) DefaultContent() ([]byte, error) {
 	return append([]byte(nil), in.read(in.l.content, in.sizes.Content)...), nil
 }
 
-// ApplyRulesText 把一段规则文本（`key = value`）覆盖到 `content` 上，返回新的内容。
+// ApplyRulesText 把规则和武器数值（`key = value`）覆盖到 `content` 上。
 //
 // 解析在 sim 里（`sim_content_rules_text`）：这个仓库只有一个规则文本解析器，
 // 宿主不写第二个。返回值的含义见那个导出：正数是读不懂的那一行。
@@ -708,8 +708,7 @@ func (in *Instance) GoldenScript() []byte {
 
 // GoldenReplayHeader 是 golden 那一局作为一份录像的 128 字节头部。
 //
-// `worms.InputOnlyRecorder` 拿它当模板，覆盖掉该变的字段 —— 这样
-// magic 和 `FORMAT_VER` 就不是宿主手抄的了（§10）。
+// `worms.InputOnlyRecorder` 拿它当模板，再写入场景字段和必要的容器版本。
 func (in *Instance) GoldenReplayHeader() []byte {
 	if rc := in.i32("sim_golden_replay_header", uint64(in.l.rpHdr)); rc != 0 {
 		panic(fmt.Sprintf("simhost: sim_golden_replay_header returned %d", rc))
@@ -717,7 +716,13 @@ func (in *Instance) GoldenReplayHeader() []byte {
 	return append([]byte(nil), in.read(in.l.rpHdr, in.l.rpHdrLen)...)
 }
 
-// ReplayFileSize 是一份 n 帧的录像有多少字节。**向 sim 问**，不自己算。
+// 录像读写共用的容器字段，和 sim::replay::ReplayHeader 对齐。
+const (
+	ReplayFormatOffset      = 4 // u16
+	ReplayFormatWithContent = 2
+)
+
+// ReplayFileSize 是一份 n 帧的版本 1 录像的长度。版本 2 再加 Sizes.Content。
 //
 // 宿主自己算 `128 + 20*n` 的那天，算错的症状是读最后一帧时少 20 个
 // 字节 —— 一局少放一次开火，然后回放报 `StateHash`，一条指向物理的诊断。
@@ -742,7 +747,7 @@ func (in *Instance) ensureReplay(n uint32) {
 //
 // 放之前把 scratch 刷成垃圾：一份录像要能在一个**脏实例**上放出同一个
 // 结果，否则它作为取证手段一文不值。
-func (in *Instance) ReplayRun(hdr, frames []byte) (int32, uint64, uint64) {
+func (in *Instance) ReplayRun(hdr, frames, content []byte) (int32, uint64, uint64) {
 	if uint32(len(hdr)) != in.l.rpHdrLen {
 		panic(fmt.Sprintf("simhost: the replay header is %d bytes, sim says %d",
 			len(hdr), in.l.rpHdrLen))
@@ -754,10 +759,21 @@ func (in *Instance) ReplayRun(hdr, frames []byte) (int32, uint64, uint64) {
 	if n > 0 {
 		in.write(in.l.rpFrames, frames)
 	}
-	code := in.i32("sim_replay_run",
-		uint64(in.l.rpHdr), uint64(in.l.rpFrames), uint64(n),
+	fn := "sim_replay_run"
+	args := []uint64{uint64(in.l.rpHdr), uint64(in.l.rpFrames), uint64(n)}
+	if len(content) != 0 {
+		if uint32(len(content)) != in.sizes.Content {
+			panic(fmt.Sprintf("simhost: the replay content is %d bytes, sim says %d",
+				len(content), in.sizes.Content))
+		}
+		in.write(in.l.content, content)
+		fn = "sim_replay_run_with_content"
+		args = append(args, uint64(in.l.content))
+	}
+	args = append(args,
 		uint64(in.l.state), uint64(in.l.scratch), uint64(in.l.events),
 		uint64(in.l.rpHash))
+	code := in.i32(fn, args...)
 	pair := in.read(in.l.rpHash, 16)
 	return code, binary.LittleEndian.Uint64(pair), binary.LittleEndian.Uint64(pair[8:])
 }

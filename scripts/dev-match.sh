@@ -16,6 +16,10 @@
 #   FILL_AFTER     等多久填 bot（默认 10s，0 = 永远不填）
 #   ABANDON_AFTER  掉线多久交给 bot（默认 15s，0 = 永远不交）
 #   MAP            classic（默认，golden 那张图）或 islands（岛屿 + 水）
+#   RULES          规则文件路径（默认使用内建规则）
+#   RECORD_DIR     将完成的对局保存到此目录（默认不录制）
+#   BOT_PRELUDES   设为 1 时，允许补位和接管的 bot 在开火前走或跳
+#   BOT_NODES      每次决策的推演上限（默认 0，搜索整张网格）
 #
 # **这是一个开发工具，不是部署方式**：账号存在内存里（Ctrl-C 就没了），
 # dev 平台谁报什么名字就是谁，钥匙和服务凭据放在 target/dev-match/ 里。
@@ -27,6 +31,11 @@ FILL_AFTER=${FILL_AFTER:-10s}
 ABANDON_AFTER=${ABANDON_AFTER:-15s}
 MAP_SEED=
 [ "${MAP:-classic}" = islands ] && MAP_SEED=0x01000000a17e0001
+RULES=${RULES:-}
+RECORD_DIR=${RECORD_DIR:-}
+BOT_PRELUDES_ARG=
+[ "${BOT_PRELUDES:-0}" = 1 ] && BOT_PRELUDES_ARG=-bot-preludes
+BOT_NODES=${BOT_NODES:-0}
 DIR=target/dev-match
 mkdir -p "$DIR"
 
@@ -52,11 +61,25 @@ GATED=$!
 	-service-token "$DIR/service.token" \
 	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" \
 	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" \
-	${MAP_SEED:+-map-seed "$MAP_SEED"} &
+	${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} ${RECORD_DIR:+-record-dir "$RECORD_DIR"} \
+	${BOT_PRELUDES_ARG:+-bot-preludes} -bot-nodes "$BOT_NODES" &
 MATCHD=$!
 trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
 
-sleep 1
+wait_for_port() {
+	local pid=$1 port=$2 service=$3
+	local tries=0
+	while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 100 ]; do
+		if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+			return 0
+		fi
+		sleep 0.1
+		tries=$((tries + 1))
+	done
+	echo "dev-match: $service did not start on port $port" >&2
+	return 1
+}
+wait_for_port "$GATED" 7900 gated && wait_for_port "$MATCHD" 7950 matchd || exit 2
 cat <<EOF
 
 dev-match: ready. In another terminal:

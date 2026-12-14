@@ -1,7 +1,7 @@
 //! 录像容器 `.wrpl` —— 一局游戏在磁盘上的样子（OVERVIEW §10、§12）。
 //!
 //! ```text
-//! 录像 = { 开局契约, 地图种子, 内容指纹, 输入帧序列, 期望答案 }
+//! 录像 = { 开局契约, 地图种子, 内容指纹, 输入帧序列, 期望答案, 可选内容块 }
 //! 一局 20 分钟（72 000 tick）≈ 几 KB
 //! ```
 //!
@@ -35,8 +35,8 @@
 //!
 //! ## 容器版本和 sim 版本是两件事
 //!
-//! [`FORMAT_VER`] 管的是这 128 个字节的布局，几年才动一次，动了可以写
-//! 转换器。[`ReplayHeader::abi_version`] 管的是 sim 的协议版本
+//! [`FORMAT_VER`] 用内建内容，[`FORMAT_WITH_CONTENT`] 在帧后存完整内容块。
+//! [`ReplayHeader::abi_version`] 管的是 sim 的协议版本
 //! （[`crate::SIM_VERSION`]），每次发布都可能动，靠**版本归档**解决
 //! （§16.1：播放器加载录像声明的那个版本的 wasm，**永远不写迁移代码**）。
 //!
@@ -46,6 +46,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::content::Content;
 use crate::event::EventSink;
 use crate::hash;
 use crate::input::InputFrame;
@@ -56,8 +57,11 @@ use crate::step::sim_step;
 /// 文件头四个字节。`WRPL` = **W**orms **R**e**PL**ay。
 pub const MAGIC: [u8; 4] = *b"WRPL";
 
-/// 容器格式版本。改头部布局才动这个数，改 sim 不动。
+/// 容器版本 1：头部 + 输入帧，播放时加载内建内容。
 pub const FORMAT_VER: u16 = 1;
+
+/// 容器版本 2：版本 1 的布局，帧后附一份完整的 [`Content`]。
+pub const FORMAT_WITH_CONTENT: u16 = 2;
 
 /// 头部字节数。宿主按它定位第一帧。
 pub const HEADER_BYTES: usize = 128;
@@ -65,7 +69,7 @@ pub const HEADER_BYTES: usize = 128;
 /// 一帧输入的字节数。宿主遍历帧数组的步长。
 pub const FRAME_BYTES: usize = core::mem::size_of::<InputFrame>();
 
-/// 一份 `n` 帧的录像有多少字节。
+/// 一份 `n` 帧的版本 1 录像有多少字节。版本 2 在此基础上附一份内容块。
 ///
 /// 宿主**不该自己算** `128 + 20 * n`：那两个常量在它那边各是一份手抄，
 /// 而算错的症状是读到最后一帧时少 20 个字节 —— 一局少放一次开火，
@@ -95,7 +99,7 @@ pub const fn file_bytes(frame_count: u32) -> usize {
 pub struct ReplayHeader {
     /// 必须是 [`MAGIC`]。
     pub magic: [u8; 4],
-    /// 必须是 [`FORMAT_VER`]。
+    /// [`FORMAT_VER`] 或 [`FORMAT_WITH_CONTENT`]。
     pub format_ver: u16,
     pub _pad0: u16,
     /// 录的时候那个 sim 的 [`crate::SIM_VERSION`]。不等就拒绝放。
@@ -202,6 +206,8 @@ pub enum ReplayErrorKind {
     TerrainHash = 10,
     /// 内容一样、输入一样，但结果不一样 —— 物理变了。
     StateHash = 11,
+    /// 内容块缺失、出现在错误的版本，或未通过内容校验。
+    ContentBlock = 12,
 }
 
 impl ReplayErrorKind {
@@ -221,6 +227,7 @@ impl ReplayErrorKind {
             ReplayErrorKind::ContentHash => "ContentHash",
             ReplayErrorKind::TerrainHash => "TerrainHash",
             ReplayErrorKind::StateHash => "StateHash",
+            ReplayErrorKind::ContentBlock => "ContentBlock",
         }
     }
 
@@ -239,13 +246,14 @@ impl ReplayErrorKind {
             9 => ReplayErrorKind::ContentHash,
             10 => ReplayErrorKind::TerrainHash,
             11 => ReplayErrorKind::StateHash,
+            12 => ReplayErrorKind::ContentBlock,
             _ => return None,
         })
     }
 }
 
 /// [`ReplayErrorKind`] 的最大合法值。宿主用它把 1..=N 逐个问一遍。
-pub const MAX_ERROR_KIND: u8 = ReplayErrorKind::StateHash as u8;
+pub const MAX_ERROR_KIND: u8 = ReplayErrorKind::ContentBlock as u8;
 
 /// 错误 + 两个数。
 ///
@@ -293,10 +301,10 @@ impl ReplayHeader {
                 u32::from_le_bytes(self.magic) as u64,
             ));
         }
-        if self.format_ver != FORMAT_VER {
+        if !matches!(self.format_ver, FORMAT_VER | FORMAT_WITH_CONTENT) {
             return Err(ReplayError::new(
                 ReplayErrorKind::FormatVersion,
-                FORMAT_VER as u64,
+                FORMAT_WITH_CONTENT as u64,
                 self.format_ver as u64,
             ));
         }
@@ -478,9 +486,48 @@ pub fn replay(
     scratch: &mut Scratch,
     events: &mut EventSink,
 ) -> Result<u64, ReplayError> {
+    replay_with_content(h, frames, None, state, scratch, events)
+}
+
+/// 放一份录像。版本 2 必须提供文件末尾的内容块，版本 1 使用内建内容。
+pub fn replay_with_content(
+    h: &ReplayHeader,
+    frames: &[InputFrame],
+    content: Option<&Content>,
+    state: &mut State,
+    scratch: &mut Scratch,
+    events: &mut EventSink,
+) -> Result<u64, ReplayError> {
+    open_checked(h, frames, content, state)?;
+    drive(state, scratch, events, frames, h.tick_count);
+    verify_result(h, state)
+}
+
+/// 校验开局契约和输入，在第一帧之前比对内容和地图指纹。
+/// 可见播放器用它从 tick 0 开始绘制，再按自己的时钟推进。
+pub fn open_checked(
+    h: &ReplayHeader,
+    frames: &[InputFrame],
+    content: Option<&Content>,
+    state: &mut State,
+) -> Result<(), ReplayError> {
     h.validate(frames)?;
 
-    if open(state, &h.spec, h.map_seed) == 0 {
+    let needs_content = h.format_ver == FORMAT_WITH_CONTENT;
+    if needs_content != content.is_some() {
+        return Err(ReplayError::new(
+            ReplayErrorKind::ContentBlock,
+            u64::from(needs_content),
+            u64::from(content.is_some()),
+        ));
+    }
+    let placed = if let Some(content) = content {
+        open_with_content(state, &h.spec, h.map_seed, content)
+            .map_err(|_| ReplayError::new(ReplayErrorKind::ContentBlock, 0, 0))?
+    } else {
+        open(state, &h.spec, h.map_seed)
+    };
+    if placed == 0 {
         return Err(ReplayError::new(ReplayErrorKind::NoWorms, 0, 0));
     }
 
@@ -502,8 +549,11 @@ pub fn replay(
         ));
     }
 
-    drive(state, scratch, events, frames, h.tick_count);
+    Ok(())
+}
 
+/// 校验播到录像结束时的终局状态。
+pub fn verify_result(h: &ReplayHeader, state: &State) -> Result<u64, ReplayError> {
     let got = hash::hash_state(state);
     if got != h.expected_hash {
         return Err(ReplayError::new(

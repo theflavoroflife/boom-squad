@@ -106,7 +106,7 @@ fn corruptions() -> Vec<Corruption> {
         Corruption {
             what: "容器格式是将来的版本",
             kind: ReplayErrorKind::FormatVersion,
-            hdr: |h| h.format_ver = replay::FORMAT_VER + 1,
+            hdr: |h| h.format_ver = replay::FORMAT_WITH_CONTENT + 1,
             frames: no_frames,
         },
         Corruption {
@@ -167,6 +167,12 @@ fn corruptions() -> Vec<Corruption> {
             what: "内容一样、输入一样，物理变了",
             kind: ReplayErrorKind::StateHash,
             hdr: |h| h.expected_hash ^= 1,
+            frames: no_frames,
+        },
+        Corruption {
+            what: "版本 2 没有附内容块",
+            kind: ReplayErrorKind::ContentBlock,
+            hdr: |h| h.format_ver = replay::FORMAT_WITH_CONTENT,
             frames: no_frames,
         },
     ]
@@ -298,6 +304,57 @@ fn a_recorded_replay_plays_back() {
     assert_ne!(got, golden::M0_HASH);
     assert_ne!(h.terrain_hash, golden::M0_TERRAIN_HASH, "地图种子没起作用");
     assert_eq!(h.content_hash, golden::M0_WEAPONS_HASH, "武器表是同一张");
+}
+
+#[test]
+fn an_embedded_content_block_is_used_and_checked_before_replaying() {
+    let mut h = golden::header();
+    h.format_ver = replay::FORMAT_WITH_CONTENT;
+    let frames = &golden::M0_SCRIPT;
+    let mut content = sim::content::Content::default_content();
+    content.rules.fall_safe = 48;
+
+    let mut rec = Bufs::new();
+    replay::open_with_content(&mut rec.state, &h.spec, h.map_seed, &content).unwrap();
+    h.content_hash = hash::hash_segments(&rec.state)[replay::SEG_CONTENT];
+    assert_ne!(h.content_hash, golden::M0_WEAPONS_HASH);
+    replay::drive(
+        &mut rec.state,
+        &mut rec.scratch,
+        &mut rec.events,
+        frames,
+        h.tick_count,
+    );
+    h.expected_hash = hash::hash_state(&rec.state);
+    assert_ne!(h.expected_hash, golden::M0_HASH);
+
+    let mut player = Bufs::new();
+    let mut play = |header: &ReplayHeader, content: &sim::content::Content| {
+        replay::replay_with_content(
+            header,
+            frames,
+            Some(content),
+            &mut player.state,
+            &mut player.scratch,
+            &mut player.events,
+        )
+    };
+    assert_eq!(play(&h, &content), Ok(h.expected_hash));
+    assert_eq!(
+        play(&h, &sim::content::Content::default_content())
+            .unwrap_err()
+            .kind,
+        ReplayErrorKind::ContentHash
+    );
+    assert_eq!(
+        play(&golden::header(), &content).unwrap_err().kind,
+        ReplayErrorKind::ContentBlock
+    );
+    content.rules.fall_speed = 0;
+    assert_eq!(
+        play(&h, &content).unwrap_err().kind,
+        ReplayErrorKind::ContentBlock
+    );
 }
 
 /// 翻一帧输入里的一个位，回放必须拒绝。

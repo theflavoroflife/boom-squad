@@ -119,6 +119,11 @@ jobs:
       - name: tests (release)
         run: cargo test --release --workspace --exclude sim-dev
 
+      # 用固定种子换边打 16 局，检查胜场、伤害和每局回放。
+      - name: bot vs fixed-angle baseline
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo run --release -p bot --bin bot-match -- --seeds 8 -v
+
       # 一列 = 3 格。`RESULT PASS` 蕴含三种预填相等**且**等于 M0_HASH。
       - name: matrix column (3 prefills)
         run: cargo run --release -p sim-check -- -v
@@ -131,6 +136,11 @@ jobs:
       # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
       - name: cdylib links
         run: cargo build --release -p sim-ffi
+
+      - name: C# simulator bridge
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: ./scripts/unity-bridge-smoke.ps1
 
   wasm:
     name: wasm via wazero (wasip1 + ffi)
@@ -188,7 +198,7 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (19 green + 20 that must be red)
+    name: roomd gates (20 green + 20 that must be red)
     runs-on: ubuntu-latest
     # 账号存储的 PostgreSQL（M5 第三刀）。开发机上不装 PG，所以 `pgStore`
     # 那条路径唯一跑的地方是 CI。
@@ -243,7 +253,7 @@ jobs:
             exit 1
           fi
 
-      # 十九条绿 + 二十条**必须红**。后二十条红不了，前十九条绿就不说明任何事情。
+      # 二十条绿 + 二十条**必须红**。
       - name: roomd gate table
         run: bash scripts/roomd-gates.sh
 

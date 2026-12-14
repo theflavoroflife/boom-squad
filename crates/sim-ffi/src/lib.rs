@@ -22,7 +22,7 @@
 //! 服务端跑的是 wasm，越界在 wasm 里是 trap，而不是踩别人的内存。
 //! 客户端进程里只有玩家自己，踩坏了只影响他自己。
 
-use sim::content::{apply_rules_text, Content};
+use sim::content::{apply_content_text, Content};
 use sim::fx::Vec2;
 use sim::trig::Angle;
 use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
@@ -99,10 +99,10 @@ pub unsafe extern "C" fn sim_content_set(state: *mut u8, content: *const u8) -> 
     }
 }
 
-/// 把一段规则文本（`key = value`）覆盖到 `content` 那块内存的规则表上，然后验整份内容。
+/// 把一段内容文本（`key = value`）覆盖到 `content` 的规则和武器数值上，再验整份内容。
 ///
 /// 返回 [`OK`]；读不懂的行返回那一行的行号（从 1 数，正数）；读懂了但不合法返回
-/// [`ERR_BAD_CONTENT`]。文本的解析只有这一份实现（`sim::content::apply_rules_text`）
+/// [`ERR_BAD_CONTENT`]。文本的解析只有这一份实现（`sim::content::apply_content_text`）
 /// —— Go 那边不写第二个解析器。
 ///
 /// # Safety
@@ -118,11 +118,15 @@ pub unsafe extern "C" fn sim_content_rules_text(
     }
     let n = core::mem::size_of::<Content>();
     let mut c: Content = bytemuck::pod_read_unaligned(core::slice::from_raw_parts(content, n));
-    let txt = core::slice::from_raw_parts(text, len as usize);
+    let txt = if len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(text, len as usize)
+    };
     let Ok(txt) = core::str::from_utf8(txt) else {
         return 1;
     };
-    if let Err(line) = apply_rules_text(&mut c.rules, txt) {
+    if let Err(line) = apply_content_text(&mut c, txt) {
         return line as i32;
     }
     if c.validate().is_err() {
@@ -261,6 +265,19 @@ pub extern "C" fn sim_max_proj_view() -> u32 {
 }
 
 // ── 生命周期 ────────────────────────────────────────────────────
+
+/// Write the default specification for a local match.
+///
+/// # Safety
+/// `out` must point to a writable, aligned `SimSpec`.
+#[no_mangle]
+pub unsafe extern "C" fn sim_local_spec(seed: u64, out: *mut SimSpec) -> i32 {
+    if out.is_null() {
+        return ERR_NULL;
+    }
+    *out = SimSpec::m0_default(seed);
+    OK
+}
 
 /// 初始化 `State`。宿主先按 `sim_state_size()` 分配好内存。
 ///
@@ -858,7 +875,7 @@ pub extern "C" fn sim_replay_header_size() -> u32 {
     sim::replay::HEADER_BYTES as u32
 }
 
-/// 一份 `n` 帧的录像有多少字节。
+/// 一份 `n` 帧的版本 1 录像有多少字节。版本 2 再加 `sim_content_size()`。
 ///
 /// 宿主**不该自己算** `128 + 20 * n`：那两个常量在它那边各是一份手抄，
 /// 而算错的症状是读最后一帧时少 20 个字节 —— 一局少放一次开火，
@@ -888,12 +905,12 @@ pub unsafe extern "C" fn sim_golden_replay_header(out: *mut ReplayHeader) -> i32
     OK
 }
 
-/// 这份录像本身合法吗（**不跑模拟**）。合法返回 [`OK`]，否则返回
+/// 头部和帧的结构合法吗（**不跑模拟**）。合法返回 [`OK`]，否则返回
 /// `-(kind as i32)`。
 ///
 /// 宿主在读完文件、分配 531 KB 的 `State` **之前**先问这一句。
 /// 检查的是 magic、容器格式版本、sim 协议版本、帧数、帧序、帧是否
-/// 落在局内 —— 全是不需要 `State` 就能回答的事。
+/// 落在局内。内容块由 [`sim_replay_run_with_content`] 在开局时校验。
 ///
 /// 错误码取负是为了和 [`ERR_NULL`] 同一个约定：负数 = 失败。
 /// `kind` 的名字向 [`sim_replay_error_name`] 问，别在宿主侧抄一份。
@@ -944,6 +961,34 @@ pub unsafe extern "C" fn sim_replay_run(
     events: *mut u8,
     out_hash: *mut u64,
 ) -> i32 {
+    sim_replay_run_with_content(
+        hdr,
+        frames,
+        n,
+        core::ptr::null(),
+        state,
+        scratch,
+        events,
+        out_hash,
+    )
+}
+
+/// 放一份带有可选内容块的录像。空指针表示版本 1 的内建内容。
+///
+/// # Safety
+/// 同 [`sim_replay_run`]。非空的 `content` 须指向至少 `sim_content_size()`
+/// 个可读字节，可以未对齐。
+#[no_mangle]
+pub unsafe extern "C" fn sim_replay_run_with_content(
+    hdr: *const ReplayHeader,
+    frames: *const InputFrame,
+    n: u32,
+    content: *const u8,
+    state: *mut u8,
+    scratch: *mut u8,
+    events: *mut u8,
+    out_hash: *mut u64,
+) -> i32 {
     if hdr.is_null() || state.is_null() || scratch.is_null() || events.is_null() {
         return ERR_NULL;
     }
@@ -956,10 +1001,17 @@ pub unsafe extern "C" fn sim_replay_run(
     let scr = &mut *(scratch as *mut Scratch);
     let ev = &mut *(events as *mut EventSink);
 
-    let (code, a, b) = match sim::replay::replay(&*hdr, f, s, scr, ev) {
-        Ok(h) => (OK, h, 0),
-        Err(e) => (-(e.kind as i32), e.expected, e.found),
-    };
+    let content: Option<Content> = (!content.is_null()).then(|| {
+        bytemuck::pod_read_unaligned(core::slice::from_raw_parts(
+            content,
+            core::mem::size_of::<Content>(),
+        ))
+    });
+    let (code, a, b) =
+        match sim::replay::replay_with_content(&*hdr, f, content.as_ref(), s, scr, ev) {
+            Ok(h) => (OK, h, 0),
+            Err(e) => (-(e.kind as i32), e.expected, e.found),
+        };
     if !out_hash.is_null() {
         let dst = core::slice::from_raw_parts_mut(out_hash, 2);
         dst[0] = a;

@@ -963,17 +963,28 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string) 
 	if len(file) < hdrLen {
 		die("%s is %d bytes, the header alone is %d", path, len(file), hdrLen)
 	}
+	if uint64(len(file)) > uint64(^uint32(0)) {
+		die("%s exceeds the maximum WASM replay size", path)
+	}
 	body := file[hdrLen:]
+	var content []byte
+	if binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]) == simhost.ReplayFormatWithContent {
+		contentSize := int(sizes.Content)
+		if len(body) < contentSize {
+			die("%s is missing its %d-byte replay content block", path, contentSize)
+		}
+		body, content = body[:len(body)-contentSize], body[len(body)-contentSize:]
+	}
 	if len(body)%worms.InputFrameBytes != 0 {
 		die("%s has %d bytes after the header, not a multiple of %d",
 			path, len(body), worms.InputFrameBytes)
 	}
 	n := uint32(len(body) / worms.InputFrameBytes)
-	if want := in.ReplayFileSize(n); uint32(len(file)) != want {
-		die("%s is %d bytes, sim_replay_file_size(%d) is %d", path, len(file), n, want)
+	if want := uint64(in.ReplayFileSize(n)) + uint64(len(content)); uint64(len(file)) != want {
+		die("%s is %d bytes, expected %d for %d frames and content", path, len(file), want, n)
 	}
 
-	code, got, exp := in.ReplayRun(file[:hdrLen], body)
+	code, got, exp := in.ReplayRun(file[:hdrLen], body, content)
 	if code < 0 {
 		fmt.Printf("replay   FAIL  %s  header says %#016x, sim computed %#016x\n",
 			in.ReplayErrorName(code), got, exp)

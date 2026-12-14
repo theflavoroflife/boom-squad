@@ -15,11 +15,13 @@
 
 ```bash
 cargo run -p sim-dev        # 开窗，看 sim 在跑
-cargo test                  # 194 过、2 忽略，4 秒（bot 那 17 条闸占 2.8 秒）
+cargo run -p sim-dev -- --rules content/rules-example.txt  # 热座试配内容
+cargo run -p sim-dev -- --replay match.wrpl  # 打开录像
+cargo test                  # Rust 工作区测试
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（39 条：19 绿 + 20 必须红），本机 4–5 分钟
+./scripts/roomd-gates.sh    # 联机闸表（40 条：20 绿 + 20 必须红），本机约 5 分钟
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
@@ -44,6 +46,11 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 
 `L` 用输入日志从头跑一遍再比对哈希 —— 窗口里那一局和矩阵里那一格
 必须是同一个东西。
+
+用 `--replay 路径.wrpl` 可在窗口里回放默认规则录像或自带内容的新版录像。
+`P` 暂停或继续，暂停时按 `.` 前进一 tick，`←` / `→` 前后跳转 5 秒，
+`1` / `2` / `4` 切换播放倍速，`R` 从头播放。跳转保持暂停或播放状态。
+播到结尾会比对终局哈希，通过后画面停在最后一帧，标题栏显示校验结果。
 
 同一个窗口也能加入一局联机对战（`--connect`，见下）。那时上表只有三处
 不同：`P` / `.` 不接（时钟归服务端，一次本机暂停只会让 `lag` 涨上去然后
@@ -272,7 +279,7 @@ client   hash  0xe77e7b8f50af16a3  OK
 `--drop-frame` / `--skip-intent`，再加上 `takeover-off`，以及票据的五条
 `no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`，
 撮合器的 `match-dup`，以及账号的 `acct-spoof` / `acct-forged` / `acct-other` /
-`acct-service-human` / `acct-no-service`）。它们红不了，前十九条绿就不说明任何事情 —— 写这张表的时候 `-skip-intent` 真的没红过
+`acct-service-human` / `acct-no-service`）。这些负向检查在写闸表时已经抓到过问题：`-skip-intent` 真的没红过
 （另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
 
 另外两条值得知道的：
@@ -301,6 +308,22 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 `sim_muzzle`，"这个席位现在能不能操作"问 `sim_accepts_input`，
 身体框问 `body_box`，队伍问 `team_of`。窗口里的准星和弹丸的出生点
 于是不可能分叉 —— 它们是同一个函数。
+
+### Windows C# 模拟桥
+
+`unity/Assets/BoomSquad/` 下的 `SimMatch` 可开本地局、发送 `SimInput`、读取虫子和
+弹丸的投影以及读取地形。开局用 `MapBounds` 读取整张地形，每步用 `CarvedRect` 取得
+更新范围。收到非零 `DroppedEvents` 时，表现层可以重新读取整张地形恢复同步。
+
+用 Windows x64 的 Visual Studio C# 构建工具和 PowerShell 运行：
+
+```powershell
+./scripts/unity-bridge-smoke.ps1
+```
+
+脚本编译原生 DLL 和独立 C# 程序。程序跑完 900 tick 并核对基线哈希，同时比较逐矩形
+更新后的地形与整张地形。C# 绑定是手写的，加载时会检查模拟版本和结构大小。Unity 编辑器
+内的插件导入、场景和纹理上传仍待接入。
 
 ## 投机与回滚
 
@@ -408,10 +431,9 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 
 `bot-match` 是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」的第一块地基：一条命令、
 一堆种子、几个数字（胜场 / 伤害 / `nodes` / `tiles_peak`），改了评估函数之后能和上一次比。
-**现在用的 GitHub Actions 不跑它** —— 只有老的 `.gitlab-ci.yml` 在 `native:linux` 那一列
-跑 `--seeds 8 -v`（arm64 那一列不加：bot 在确定性边界之外，换指令集本来就不要求同一个
-结果，而那一列整套测试跑在 qemu 里，慢一个数量级）。把它接进 GitHub Actions 是欠着的
-一件事。
+GitHub Actions 的 x86_64 Linux 原生列和 GitLab 的 `native:linux` 都配置了
+`--seeds 8 -v`。固定角度基线检查 16 局的胜场、伤害和回放。GitHub 新步骤已在本机
+用同一条命令验证，远端 runner 待跑。打到 tick 上限仍无人获胜时，`bot-match` 会失败。
 
 ### 要目标列的武器（空袭、传送）怎么搜
 
@@ -457,11 +479,10 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 
 ### 位置价值
 
-分数 = 伤害差 + λ ·（结束时的位置价值 − 推演之前的），λ = `position_weight / 16`。
-**默认 λ = 0：这一项关着** —— 经典图量了五个 λ、有水的图量了三种水面，没有一个
-赢过"关着"（下面那张表），BOT-POSITION §3.3 给它定的验收（"胜率和伤害比都涨才算数"）
-没过。代码留着，
-要用得手动打开：`BotConfig { position_weight: 2, .. }`（λ = 1/8）。位置价值只看自己
+bot 先比较推演的伤害得分。同伤害时，按位置增益 × `position_weight / 16` 的整数值排序。
+两项都相同时保留先搜索到的候选。站着打和先动一步用同一套排序。
+**`position_weight` 默认是 0**。实验可用 `BotConfig { position_weight: 2, .. }` 打开。
+位置价值只看自己
 这一队**活着的**虫子，每只一份，单位是像素：离水多远（封顶 96 行；没有水的图量到
 世界底边）、头顶 32 行内有没有掩护（值 16）、离最近的敌人多近（48 行以内线性扣分）。
 一炮打得死的虫子（血量 ≤ 武器表里最大的一发伤害）算两份 —— 权重建在推演**之前**的血上。
@@ -470,14 +491,34 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 
 ```bash
 cargo run --release -p bot --bin bot-match -- \
-    --foe-position-weight 0 --position-weight 2 --islands [--water-y 440]
+    --foe-position-weight 0 --position-weight 2 --seeds 128 --islands
 ```
 
 `--islands` 打有水的图，`--water-y N` 再把同一张图的水面往上挪（虫子的摆位不变）。
 默认那类图没有水，"离水多远"在那儿是个常数；默认的岛屿图最低的地离水面也有 44 行，
 而"离水多远"到 96 行就封顶 —— 站在离水 96 行和 190 行，在它眼里一样安全。
 
-实测（release，每格 128 张图 × 换边 = 256 局，2026-12-10），表里是**净伤害**
+`--water-drop` 可让受测的一方按最近可直落水面的距离评估风险。遇到挡住下落的地形，
+会继续向左右找，距离仍封顶 96 像素。两边都用权重 2，即可单独比较水风险算法。
+把对手的权重改为 0，则可检查新算法和当前位置项关闭的默认评分之间的差别。
+
+```bash
+cargo run --release -p bot --bin bot-match -- \
+    --water-drop --position-weight 2 --foe-position-weight 2 --seeds 128 --islands
+```
+
+直落距离方案在两种水位下分别比纯高度方案少淹死 6 只、14 只。对上关闭位置项的
+默认评分，累计净伤害分别是 −556 和 −1,086，因此继续作为手动实验。四组共
+1,024 局全部复放一致。 [详细成绩](BOT-POSITION.md#直落水面距离复测)
+
+同伤害排序复测（release，每组 128 个种子、换边共 256 局）：开启位置价值的一方
+在经典图 129 胜 127 负、净伤害 +23，在默认岛屿图 129 胜 127 负、净伤害 −832，
+在水面抬到第 440 行的岛屿图 127 胜 129 负、净伤害 −1,431。768 局的回放哈希全部一致。
+两组岛屿对照都未达到量具的伤害门槛，默认权重继续为 0。详细数据见
+[`BOT-POSITION.md` §8](BOT-POSITION.md#同伤害排序复测)。
+
+旧版把伤害和位置增益直接相加。旧版实测（release，每格 128 张图 × 换边 = 256 局，
+2026-12-10），表里是**净伤害**
 （打出 − 挨）：
 
 | 图 | λ = 1/8 | λ = 1/2 | λ = 2 |
@@ -505,7 +546,7 @@ cargo run --release -p bot --bin bot-match -- \
 λ = 1/8，其余和默认一样）—— 它们钉的是"打开之后它按设计工作"，不是"打开更强"。
 测试里其余的 bot 都跟着默认（λ = 0）。
 
-`--vs old` 那一组（旧 bot = 不先动、分数只看伤害；每格 32 张图 × 换边 = 64 局）量的是
+`--vs old` 的历史对照（旧 bot = 不先动、分数只看伤害；每格 32 张图 × 换边 = 64 局）量的是
 前奏和位置价值**合起来**：
 
 | 图 | λ | 胜 : 负 | 打出 / 挨 |
@@ -527,19 +568,16 @@ cargo run --release -p bot --bin bot-match -- \
 
 待验证（这一刀跳过的）：
 
-- **位置价值换一种形状还亏不亏。** 亏在哪看得见（上面），所以下一版有三个候选：
-  ① 只在**伤害相同**的候选之间当次序，不许"炮更差"的前奏赢；② 危险特征改成"离最近
-  的落水点多远"，而不是"站得多高"；③ 推演里加一步对手的回击。量具就是上面那条命令。
-  这一刀只量了现在这一种形状。
+- **同伤害排序的其他配置。** 本轮只复测权重 2，未复测第 452 行水位。
+- **对手的回击。** 位置收益只用当前回合的推演估算，尚未试过加入对手的一轮回击。
 - **淹死到底是怎么发生的。** 上面只用到"淹死的虫子开局不在水边"；它是被炮轰下岛的、
   还是脚下的地被炸掉之后掉下去的，没有逐只看过。
-- **位置价值只量竖直方向。** 头顶有盖、旁边就是水的坑和水道，它看不出危险。
+- **下落距离的适用范围。** 实验只检查直落水面的通道，尚未量击退斜飞和地形被炸掉之后的风险。
 - **两条新闸没有做变异验证**（`only_worms_that_drowned_are_counted_as_drowned`、
   `raising_the_water_leaves_the_worms_where_they_were`）；挪过水面的开局只验了"把同一
   份日志从同一个开局再放一遍"，没有走录像头部那三道校验。
-- **`bot-match` 没有接进 GitHub Actions**（连不带开关的 `--seeds 8` 也没有；只有老的
-  GitLab CI 跑它）：上面那张表是手跑的。
-- **`bot-seat --preludes` 在 qemu / CI runner 上的耗时**（闸表第 39 条在 CI 上还没跑过；
+- **位置价值的对照实验仍在本机手跑。** CI 的 `bot-match` 步骤使用固定角度对手。
+- **`bot-seat --preludes` 在 qemu / CI runner 上的耗时**（第 39 条现在输出两边的耗时和落后量；
   一次决策 988 次推演，本机 release 量是 38 ms，联机实测想完那一刻落后服务端 17 个 tick）。
 
 ### bot-seat：bot 现在是一个进程
@@ -573,7 +611,7 @@ cargo run --release -p bot --bin bot-match -- \
 | 这一局真的在打 | `winner=` ∈ {0,1}，每个 bot 自报 `turns>=2 nodes>0` | 上面三条，一个「永远 EndTurn」的 bot 全能过 |
 | bot 真的先动过（只有第 39 条） | 每个 bot 自报 `preludes N of M decisions`，N ≥ 1 | 两个从没想过要动的 bot 照样全过上面四条 |
 
-第 39 条（`bot-move`）是两个 `bot-seat --preludes` 打的一局：先跳 / 先走的那些帧
+第 39 条（`bot-move`）由 `roomd -bot-preludes` 拉起两个 bot 打完一局：先跳 / 先走的那些帧
 也要提前 `LEAD_TICKS` 盖戳，走路的"松开"盖在更远的 tick 上，落稳之后才想开火。
 实测（release，本机）：**2,557 tick、11 个回合、约 5 秒**；每个 bot 7–8 次决策，
 其中 **2 次先动**；一次决策最长 **41–43 ms**（不开前奏是 ≤12 ms），想完那一刻
@@ -582,7 +620,16 @@ cargo run --release -p bot --bin bot-match -- \
 动过一次"那条非空性判据不是碰巧绿的。位置价值默认关掉（λ = 0）之后又连打了
 12 局：还是每一局每个 bot 2 次 —— 默认配置下得分只有伤害差，而一个前奏要赢，得分
 必须**严格**更高，所以这几次先动不是为了站位，是换一个落点才打得到 / 打得更狠。
-**qemu / CI runner 上没量过**，所以 `--preludes` 在 `bot-seat` 里仍然默认关着。
+直接创建房间时可用 `roomd -bot-preludes` 给托管进程启用 `--preludes`。撮合房间通过
+`matchd -bot-preludes` 设置，开发脚本用 `BOT_PRELUDES=1`。该开关适用于开局补位
+和掉线接管。默认关闭，远端 runner 的耗时仍待采集。
+房间和撮合都支持 `-bot-nodes N`，开发脚本用 `BOT_NODES=N`。它限制一次决策实际
+推演的候选数。省略或设为 0 时搜索完整网格。超过站着开火的网格预算后，搜索才
+会考虑先走或跳。若剩余瞄准时间容不下两次发送的提前量，bot 会跳过前奏搜索。
+思考完会用最新确认 tick 再判断，并计入走路的松开帧。
+闸表将两席的最大决策耗时和锁步落后量写入日志。本机 480 Hz 的托管样本中，
+最大决策耗时为 40–41 ms。两次测试思考结束后的最大落后量分别为 77 和 17 tick，
+两局都顺利打完。
 
 实测（release，120 Hz 服务端 / `BOT_HZ=480`）：一局 **6,931–6,949 tick、
 41 个回合、14 秒**；那次 531 KB 的拷贝 **59–120 µs**，一局只发生
@@ -691,6 +738,16 @@ cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 （`--name alice` 和 `--name bob`）就是人对人；打到一半关掉一个，15 秒后那个
 席位由 bot 接手。`FILL_AFTER` / `ABANDON_AFTER` 两个环境变量改这两个数。
 
+用 `RULES=content/rules-example.txt ./scripts/dev-match.sh` 给这一套撮合房间换规则，
+直接启动撮合服务时用 `matchd -rules content/rules-example.txt`。撮合器启动时用
+房间的 WASM 模拟器校验文件并保存副本，每个房间再通过 `Welcome` 把内容发给客户端。
+修改源文件后，重启撮合器生效。
+
+`RECORD_DIR=target/match-replays ./scripts/dev-match.sh` 为完成的撮合对局保留录像。
+直接启动服务时用 `matchd -record-dir target/match-replays`。录像按对局 ID 命名，
+写完才以 `.wrpl` 出现在目录里，服务重启后也能用 `sim-dev --replay` 或
+`roomcli -replay` 打开。撮合器会在开放排队前检查目录能否写入。
+
 **分工是 OVERVIEW §2 那条箭头定的**（`match → battle`，battle 从不回头问
 match）：
 
@@ -705,16 +762,23 @@ match）：
 `1<<62 | 房间号<<8 | 席位`，日志里的 `as account 4611686018427388417` 能反解成
 "第 2 局、席位 1 的 bot"。
 
+用 `BOT_PRELUDES=1 ./scripts/dev-match.sh` 试用会先移动再开火的托管 bot。
+第 28、29 条分别验证补位和掉线接管的子进程都收到这项配置，第 28 条还检查
+900 节点预算确实传到了子进程。
+
 **还是替身的东西**（都写在代码注释里）：一局一个 `roomd` 进程（不是 §6.5 的
 多房间 battle + gRPC `StartBattle`）；botworker 是本机 `exec`（不是 Redis
-Stream）；队列在内存里（`matchd` 重启 = 队列清空）；每局都是 golden 的开局
-（于是 `match-pair` 能用那个常量当判据）；交给 bot 的席位不还给回来的人
+Stream）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
+golden 开局；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
 
 闸表第 27–31 条：四条绿（`match-pair` 凑局打出 golden；`match-fill` 独自排队、
 bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 bot、打到有人赢；
 `match-grace` 断开 150 ms 就回来、**不许**被交出去）+ 一条必须红
 （`match-dup`：同一个账号排两次，第二次 `409`）。
+第 40 条 `match-rules` 检查无效规则在启动时被拒、源文件后续改动不会影响已启动的撮合，
+并验证两位玩家经撮合进入房间后和服务器得到同一个终局哈希。第 27、40 条共用
+同一个录像目录，验证两次启动的撮合器各自开的 1 号房保存为不同文件，且均可独立回放。
 
 四条变异验证（每条都跑 `go test` + 整张 31 条的表）：
 
@@ -976,6 +1040,7 @@ MAP=islands ./scripts/dev-match.sh         # 撮合开的房间全用岛屿地�
 
 ```bash
 go run ./hosts/roomd -rules content/rules-example.txt -v
+cargo run -p sim-dev -- --rules content/rules-example.txt
 ```
 
 - **内容 = 武器表 + 规则表**（`sim::content::Content`，320 字节）。它是开局契约的一部分：
@@ -984,20 +1049,27 @@ go run ./hosts/roomd -rules content/rules-example.txt -v
   2 → 3 —— 没升级的客户端拿到的是一次准确的 `VersionSkew`，而不是一次 `BadLength`
 - 装内容**先验后装**（`Content::validate`）：`fall_speed = 0`（虫子永远悬着）、保留位非零、
   一把能选的武器都没有…… 在装的那一刻被拒，什么都不改
-- 规则文件是 `key = value` 文本（`content/rules-example.txt`）。值是整数、分数（`1/10`）
-  或至多 4 位小数，**不经过浮点**。解析器只有一份（`sim::content::apply_rules_text`），
-  Go 经 FFI（`sim_content_rules_text`）用它，不写第二个
+- 内容文件是 `key = value` 文本。[示例](content/rules-example.txt) 同时修改摔伤、击退和
+  火箭筒伤害。武器字段用 `weapon.<槽位>.<字段>`，例如 `weapon.0.damage = 24`。
+  槽位从 0 开始。0 是火箭筒，1 是手雷，2 是迫击炮，3 是集束炸弹，4 是集束子弹，
+  5 是空袭，6 是传送。
+- 可配置的武器数值为 `max_power`（初速上限）、`blast_r`（外半径）、`blast_core`
+  （核心半径）、`damage`（爆心伤害）、`fuse`（引信 tick）和 `carve`（挖除强度）。
+  `max_power` 支持分数和至多 4 位的小数，其余武器字段用整数。各槽位的武器类型
+  沿用内建配置，未写的字段沿用原值。热座和服务端通过同一份 Rust 解析器加载内容。
 - FFI 新增 `sim_content_size` / `sim_content_default` / `sim_content_set` /
   `sim_content_rules_text`（导出 56 → 60）；Go 侧协议镜像多查一项 `sim_content_size`
-- 闸 38 `custom-rules`：`-rules` 换了摔伤阈值，wasm 客户端和原生客户端三方同一个哈希、
+- 闸 38 `custom-rules`：`-rules` 换了摔伤阈值和火箭伤害，录像中保存了设定的火箭伤害
+  值 24。WASM 客户端、原生客户端和房间三方同一个哈希、
   `diverged=0`，而且那个哈希**不是** golden（规则真起作用了）。写这道闸时揪出一个老 bug：
   `room-check --expect ""`（不比终局哈希）从来没跑通过，那条分支一直到不了
-- 录像：一份用了非默认内容的录像，用默认内容放会被录像头的内容指纹拒掉（响亮的
-  `ContentHash`）。录像自带内容是下一步
+- 自定义规则用 `roomd -rules content/rules-example.txt -record match.wrpl` 录制，
+  用 `roomcli -replay match.wrpl -expect ""` 独立回放。录像容器版本 2 在输入帧
+  后附上 320 字节的完整内容块。播放器校验内容块和头部指纹后才开始模拟。
+  默认规则录像沿用版本 1。闸 38 删掉源规则文件后重放，并检查缺失内容块会被拒绝。
 
-还没做：武器表的文本格式（今天只能换规则表；武器表能经 `sim_content_set` 整块换，但没有
-人写得出那 256 个字节）、按地图 / 模式自动选内容（`matchd` 还不传 `-rules`）。在窗口里打几炮看看
-（`cargo run -p sim-dev`），太飘或太沉就改那一个常量 —— 改了会再改一次 golden 哈希。
+`matchd -rules` 给该撮合服务开的房间使用同一份内容。热座重开和 `L` 重放校验也都
+使用启动时加载的内容。
 
 ### 跳跃 + 空袭（M6 第二刀）
 
@@ -1085,8 +1157,8 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 39 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
-  17–19 和 39 是 bot 的，20–26 是票据的，27–31 是撮合器的，32–37 是账号的
+  检查、以及闸表那 40 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  17–19 和 39 是 bot 的，20–26 是票据的，27–31 和 40 是撮合器的，32–37 是账号的
   （闸表在这台开发机上 1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒 →
   4 分 35 秒（37 条）→ 约 4 分 40 秒（38 条）→ 4 分 04 秒（39 条；整表的耗时
   看机器忙不忙，多出来的那一局本身约 5 秒）；**CI runner 上那个数还没重新量过**，上面 672/746 是加 bot

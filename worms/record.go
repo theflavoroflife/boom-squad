@@ -1,6 +1,7 @@
 package worms
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -17,7 +18,7 @@ import (
 // 前者来自 `sim_golden_replay_header()` 的字节数，后者来自
 // `sim_replay_file_size()`。抄错一个偏移的症状是一份能通过 magic
 // 检查但带着垃圾哈希的文件 —— 所以头部本身不是手拼的，是拿那份
-// 模板再覆盖该变的字段（magic 和 `FORMAT_VER` 于是永远不是手抄的），
+// 模板再覆盖该变的字段（含内容的版本由录像器指定），
 // 而 `Begin` 先断言模板至少装得下这几个偏移。
 const (
 	hdrFrameCount   = 12 // u32
@@ -85,6 +86,7 @@ type InputOnlyRecorder struct {
 	// 让它含上就是把游戏逻辑渗进 `core` 的第一步。
 	scenSpec    []byte
 	scenMapSeed uint64
+	scenContent []byte
 
 	begun bool
 }
@@ -109,8 +111,7 @@ func (rec *InputOnlyRecorder) Begin(spec core.RoomSpec) error {
 		return fmt.Errorf("worms: the replay header is %d bytes, the fields alone need %d",
 			len(hdr), hdrMin)
 	}
-	// 模板给的是 golden 那一局的头部，所以除了 magic / format_ver /
-	// abi_version / 保留区之外的每一个字段都要被覆盖掉。漏掉一个的
+	// 模板给的是 golden 那一局的头部，场景信息在 End 里覆盖。漏掉一个的
 	// 症状是一份带着**别的一局**的哈希的文件，而那会被当成一次回归。
 	rec.hdr = hdr
 
@@ -152,6 +153,9 @@ func (rec *InputOnlyRecorder) End(out core.BattleOutcome) error {
 		return fmt.Errorf("worms: SetScenario was never called, "+
 			"the recorder has %d spec bytes instead of %d", len(rec.scenSpec), SpecBytes)
 	}
+	if n := len(rec.scenContent); n != 0 && n != int(rec.in.Sizes().Content) {
+		return fmt.Errorf("worms: the recorder got %d content bytes, want %d", n, rec.in.Sizes().Content)
+	}
 	frames := rec.order(out.Tick)
 
 	hdr := append([]byte(nil), rec.hdr...)
@@ -163,23 +167,45 @@ func (rec *InputOnlyRecorder) End(out core.BattleOutcome) error {
 	binary.LittleEndian.PutUint64(hdr[hdrTerrainHash:], rec.terrainHash)
 	binary.LittleEndian.PutUint64(hdr[hdrExpectedHash:], out.Hash)
 	copy(hdr[hdrSpec:hdrSpec+SpecBytes], rec.scenSpec)
+	if len(rec.scenContent) != 0 {
+		binary.LittleEndian.PutUint16(hdr[simhost.ReplayFormatOffset:], simhost.ReplayFormatWithContent)
+	}
 	// `sim_semver` 留零（见 hdrSemver）。模板已经是零，这里只是不去碰它。
 
 	// 文件长度**向 sim 问**，不自己算 `128 + 20*n`：算错的症状是读最后
 	// 一帧时少 20 个字节 —— 一局少放一次开火，然后回放报 `StateHash`，
 	// 一条指向物理的诊断。
-	want := rec.in.ReplayFileSize(n)
-	file := append(hdr, frames...)
-	if uint32(len(file)) != want {
-		return fmt.Errorf("worms: the recording is %d bytes, sim_replay_file_size(%d) is %d",
+	want := uint64(rec.in.ReplayFileSize(n)) + uint64(len(rec.scenContent))
+	file := append(append(hdr, frames...), rec.scenContent...)
+	if uint64(len(file)) != want {
+		return fmt.Errorf("worms: the recording is %d bytes, expected %d frames to occupy %d bytes including header and content",
 			len(file), n, want)
 	}
-	if err := os.WriteFile(rec.path, file, 0o644); err != nil {
+	if err := publishReplay(rec.path, file); err != nil {
 		return fmt.Errorf("worms: cannot write %s: %w", rec.path, err)
 	}
 	rec.logf("record   %s  %d bytes  %d frames  %d ticks  expected=%#016x",
 		rec.path, len(file), n, out.Tick, out.Hash)
 	return nil
+}
+
+// Publish the file only after its complete contents have been written. Keep
+// the temporary file in the same directory so the final move stays on one volume.
+func publishReplay(path string, data []byte) error {
+	tmp := filepath.Join(filepath.Dir(path), ".replay-"+rand.Text()+".tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // order 把帧按 tick 排序并去掉跑完之后才生效的那些。
@@ -230,14 +256,15 @@ func (rec *InputOnlyRecorder) order(tickCount uint32) []byte {
 	return out
 }
 
-// SetScenario 告诉录像器这一局的开局契约和地图种子。
+// SetScenario 告诉录像器这一局的开局契约、地图种子及可选的自定义内容。
 //
 // **必须在 `End` 之前调。** 它是一个单独的方法而不是构造参数，因为
 // 录像器的构造发生在 `roomd` 的命令行解析那一层，而契约是房间的东西。
 // 没调的症状是一份 `map_seed = 0`、`spec` 全零的文件 —— 所以 `End`
 // 会在那种情况下响亮地失败，而不是写出一份放不出来的录像。
-func (rec *InputOnlyRecorder) SetScenario(spec BattleSpec, mapSeed uint64) {
+func (rec *InputOnlyRecorder) SetScenario(spec BattleSpec, mapSeed uint64, content []byte) {
 	rec.scenSpec, rec.scenMapSeed = spec.Encode(), mapSeed
+	rec.scenContent = slices.Clone(content)
 }
 
 // 编译期断言：这个类型真的实现了那个接缝。

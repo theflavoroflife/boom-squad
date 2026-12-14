@@ -7,8 +7,12 @@
 # 键：max_step max_fall fall_speed fall_safe fall_damage_div
 #     knock_per_hp knock_max bounce_keep water_y
 #     jump_vx jump_vy flip_vx flip_vy（跳跃 / 后空翻的初速度，像素/tick）
+#
+# 武器数值：weapon.<槽位>.<字段>。槽位从 0 开始，0 是火箭筒，4 是集束子弹。
+# 海绵火箭筒：降低爆心伤害，保持弹道和挖土强度。
+weapon.0.damage = 24
 
-# 低重力派对：摔不疼、炸得远。
+# 降低摔伤，增加击退。
 fall_safe = 48
 knock_per_hp = 1/5
 knock_max = 12

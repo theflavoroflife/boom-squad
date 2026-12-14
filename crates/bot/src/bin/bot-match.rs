@@ -23,11 +23,11 @@
 //! |---|---|---|
 //! | `--vs baseline`（默认） | 固定角度 + 默认力度 | 胜场 ≥ 3/4，伤害 > 4 倍 |
 //! | `--vs old` | 上一版的 bot：开火前不动，分数只看伤害 | 胜场 ≥ 对手，伤害 ≥ 对手 |
-//! | `--foe-position-weight N` | **同一个 bot**，只把 λ 换成另一个数 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--foe-position-weight N` | **同一个 bot**，同伤害时用不同的位置权重 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //!
 //! 后两行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
 //! bot 弄弱。`--position-weight`、`--islands` 和 `--water-y` 是为它们配的三个旋钮：
-//! 第一个调位置价值的权重 λ，后两个换到有水的图、再把水面往上挪 —— 默认那类图没有
+//! 第一个调同伤害时位置增益的取整粒度，后两个换到有水的图、再把水面往上挪 —— 默认那类图没有
 //! 水，位置价值里最大的那一项在那儿是个常数（见 [`map_seed`]）；而默认的岛屿图上
 //! 最低的地离水面也有 44 行，那一项只在 44..96 行之间变。
 //!
@@ -60,13 +60,10 @@
 //! 两样合起来好不好。只量位置价值，用 `--foe-position-weight 0`：对手是同一个 bot，
 //! 只把这一项关掉，两个开关（它和 `--vs`）一起给是用法错误。
 //!
-//! 最先做的那次对照是笨办法：`--vs old` 打两遍，新 bot 的 `--position-weight` 一次是
-//! 1/8、一次是 0。实测（2026-12-10，32 图 × 2 边，岛屿图）两跑都是 43 : 21 ——
-//! 收益没有量出来。换成这个对手、再用 `--islands` / `--water-y` 把虫子放到水边之后
-//! （同一天，128 图 × 2 边 = 256 局一格），量出来的是**亏**：岛屿图上 λ = 1/8 / 1/2 / 2
-//! 的净伤害（打出 − 挨）是 −832 / −576 / −975，水面抬到第 440 行是 −1,433 / −1,161 /
-//! −693，胜场都在 125 : 131 和 130 : 126 之间。于是默认值改成了 0（见
-//! `BotConfig::position_weight`）；整张表在 `BOT-POSITION.md` §8。
+//! 位置增益只在伤害同分时参与排序。旧版把两项相加的结果和同伤害排序的复测见
+//! `BOT-POSITION.md` §8。
+//! `--water-drop` 将己方的水风险改为到敞开水面的距离；对手仍按垂直高度估算。
+//! 用相同的非零位置权重可只量这一项，例如 `--position-weight 2 --foe-position-weight 2`。
 
 use loc::{fmt1, fmt2, Lang, Msg};
 
@@ -115,7 +112,7 @@ enum Foe {
     Baseline,
     /// 上一版的 bot：开火前不动，分数只看伤害。
     Old,
-    /// **同一个 bot**，只把位置价值的权重 λ 换成另一个数。
+    /// **同一个 bot**，只换同伤害时使用的位置权重。
     ///
     /// 两边只差这一项，于是这一跑量出来的差别只可能来自它。上一版的 bot
     /// （[`Foe::Old`]）差着两样，量不出这个。
@@ -131,9 +128,10 @@ fn main() {
     // `--islands`：打有水的岛屿图，而不是经典图。
     let mut islands = false;
     let mut vs: Option<Foe> = None;
-    // 位置价值的权重 λ = N / 16。`None` = 默认值。
+    // 同伤害时比较按 N / 16 缩放取整的位置增益。`None` = 默认值。
     let mut position_weight: Option<u16> = None;
     let mut foe_position_weight: Option<u16> = None;
+    let mut water_drop_distance = false;
     // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
     // 这条线在那儿不起作用。
     let mut water_y: Option<i32> = None;
@@ -157,6 +155,7 @@ fn main() {
             "--budget" => budget = num(&mut it, "--budget", lang),
             "--max-ticks" => max_ticks = num(&mut it, "--max-ticks", lang),
             "--islands" => islands = true,
+            "--water-drop" => water_drop_distance = true,
             "--vs" => {
                 vs = Some(match it.next().as_deref() {
                     Some("baseline") => Foe::Baseline,
@@ -204,6 +203,7 @@ fn main() {
         // 和 `BotConfig::default()` 同一个开关（见那里的注释）。
         preludes: true,
         position_weight: position_weight.unwrap_or_else(|| BotConfig::default().position_weight),
+        water_drop_distance,
     };
     // 两个开关都是选对手的：一起给，没人说得清这一跑的对手是谁。
     let foe_kind = match (vs, foe_position_weight) {
@@ -226,7 +226,7 @@ fn main() {
     }
 
     // 对手和 bot 差几样，就是每一种对手的定义：`old` 差两样（不先动、分数只看伤害），
-    // `Position` 只差 λ 一样 —— 于是量出来的差别只可能来自差的这几样。
+    // `Position` 只差同伤害时的位置权重。
     let foe = match foe_kind {
         Foe::Baseline => Seat::Baseline,
         Foe::Old => Seat::Bot(BotConfig {
@@ -236,6 +236,7 @@ fn main() {
         }),
         Foe::Position(w) => Seat::Bot(BotConfig {
             position_weight: w,
+            water_drop_distance: false,
             ..cfg
         }),
     };
@@ -252,9 +253,14 @@ fn main() {
 
     let shown = if budget == 0 { grid as u32 } else { budget };
     let water = water_y.map_or_else(String::new, |wy| format!("  water-y {wy}"));
+    let water_metric = if water_drop_distance {
+        "  water-drop"
+    } else {
+        ""
+    };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}  lang={}",
+         position-weight {}{water}{water_metric}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
@@ -372,17 +378,18 @@ fn main() {
     );
     if !strong {
         let hint = if foe_kind == Foe::Baseline {
-            fmt1(Msg::MatchHintNotBetter.get(lang), "--position-weight N")
-        } else {
             fmt2(
                 Msg::MatchHintWeak.get(lang),
                 &bot_dealt.to_string(),
                 &foe_dealt.to_string(),
             )
+        } else {
+            Msg::MatchHintNotBetter.get(lang).to_owned()
         };
         println!("         {hint}");
     }
     if stalled != 0 {
+        pass = false;
         println!("         {}", Msg::MatchHintStalled.get(lang));
     }
 

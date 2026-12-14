@@ -287,23 +287,21 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 盖出去的戳会落到下一个回合里。所以闸表里要用它得配 `--nodes`，
         // 或者只在本机跑。
         preludes: a.preludes,
-        // 和 `BotConfig::default()` 同一个值（位置价值默认关着，量过 —— 见
-        // `bot::BotConfig::position_weight`）。以前这里手抄着一个 2，默认值
-        // 改了它不会跟着变。
-        position_weight: BotConfig::default().position_weight,
+        ..BotConfig::default()
     };
     let grid = bot::search_size(c.state(), &cfg);
 
     println!(
         "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
-         grid={grid} budget={}",
+         grid={grid} budget={} preludes={}",
         c.seat(),
         c.tick(),
         if a.nodes == 0 {
             "all".to_string()
         } else {
             a.nodes.to_string()
-        }
+        },
+        cfg.preludes
     );
 
     // ── 搜索场地 ────────────────────────────────────────────────
@@ -363,12 +361,14 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
         // ── 想 ──────────────────────────────────────────────────
         let turn_index = c.state().turn.index;
+        let remaining = aiming_ticks_left(turn_ticks, c.state().turn.phase_ticks, c.lag());
         // 帧盖在 `stamp`，在走出 `stamp + 1` 那一步时才生效。
         let prelude_pending = prelude_at.is_some_and(|t| c.tick() <= t);
         if c.state().turn.accepts_from(a.seat)
             && final_sent != Some(turn_index)
             && !prelude_pending
             && !mid_prelude(c.state())
+            && remaining > LEAD_TICKS
         {
             // **搜索跑在拷贝上，不是跑在 `c.state()` 上。** 一次 531 KB 的
             // memcpy，一个回合一次（动了的那两回合是两次）。换来的是
@@ -382,6 +382,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
             frames.clear();
             let rep = {
+                let decision_cfg = BotConfig {
+                    preludes: cfg.preludes && prelude_fits(remaining, 0),
+                    ..cfg
+                };
                 let mut arena = Arena::new(
                     &mut arena_state,
                     &mut scratch,
@@ -389,7 +393,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
                     &mut undo,
                     a.seat,
                 );
-                decide(&mut arena, &cfg, &mut mem, &mut frames)
+                decide(&mut arena, &decision_cfg, &mut mem, &mut frames)
             };
             m.decisions += 1;
             m.nodes += rep.nodes;
@@ -417,6 +421,19 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             }
             let behind = c.lag().max(0);
             m.think_lag_max = m.think_lag_max.max(behind);
+            let remaining = aiming_ticks_left(turn_ticks, c.state().turn.phase_ticks, c.lag());
+            if c.done()
+                || c.state().turn.index != turn_index
+                || !c.state().turn.accepts_from(a.seat)
+                || remaining <= LEAD_TICKS
+            {
+                continue;
+            }
+            if rep.prelude && !prelude_fits(remaining, frames.last().map_or(0, |f| f.tick)) {
+                // decide marked this turn's prelude as used. The next search
+                // can still send a standing shot if the turn has time for it.
+                continue;
+            }
             let stamp = c.tick() + behind as u32 + LEAD_TICKS;
             for f in frames.iter_mut() {
                 f.tick += stamp;
@@ -548,6 +565,31 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 }
 
 /// 把一条通知变成输出 —— 或者变成一条失败。
+fn aiming_ticks_left(turn_ticks: u32, phase_ticks: u32, lag: i64) -> u32 {
+    turn_ticks
+        .saturating_sub(phase_ticks)
+        .saturating_sub(lag.max(0) as u32)
+}
+
+fn prelude_fits(remaining: u32, last_frame: u32) -> bool {
+    // The second decision can run at the earliest on the tick after the
+    // last movement frame takes effect. Both sends need a lead.
+    remaining.saturating_sub(last_frame) > 2 * LEAD_TICKS + 1
+}
+
+#[cfg(test)]
+#[test]
+fn prelude_requires_time_for_both_sends_after_the_last_movement_frame() {
+    assert_eq!(aiming_ticks_left(300, 166, 12), 122);
+    assert_eq!(aiming_ticks_left(300, 166, -1), 134);
+    assert_eq!(aiming_ticks_left(300, 299, 12), 0);
+    let earliest = 2 * LEAD_TICKS + 1;
+    assert!(prelude_fits(earliest + 1, 0));
+    assert!(!prelude_fits(earliest, 0));
+    assert!(prelude_fits(earliest + 31, 30));
+    assert!(!prelude_fits(earliest + 30, 30));
+}
+
 fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {
     match n {
         Notice::Confirmed { upto, frames } => {

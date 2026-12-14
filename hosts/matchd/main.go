@@ -30,6 +30,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -45,6 +46,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
 // botAccount 是 bot 的账号：最高的那两位里的第二位置 1，再编进房间号和席位。
@@ -63,18 +66,22 @@ func botAccount(room uint64, seat int) uint64 {
 const BotTicketTTL = 60 * time.Minute
 
 type launcher struct {
-	gate      string
-	ticketKey string
-	roomd     string
-	wasm      string
-	botSeat   string
-	seats     int
-	hz        int
-	ticks     uint
-	abandon   time.Duration
-	mapSeed   string
-	workDir   string
-	nextPort  atomic.Int64
+	gate        string
+	ticketKey   string
+	roomd       string
+	wasm        string
+	botSeat     string
+	botPreludes bool
+	botNodes    uint
+	seats       int
+	hz          int
+	ticks       uint
+	abandon     time.Duration
+	mapSeed     string
+	rulesPath   string
+	recordDir   string
+	workDir     string
+	nextPort    atomic.Int64
 	// service 是向 gated 要 **bot** 票的凭据（账号模式）。nil = `-dev` 模式：
 	// gated 谁问就给谁签，matchd 直接报账号号码。
 	service     []byte
@@ -107,8 +114,20 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.mapSeed != "" {
 		args = append(args, "-map-seed", l.mapSeed)
 	}
+	if l.rulesPath != "" {
+		args = append(args, "-rules", l.rulesPath)
+	}
+	if l.recordDir != "" {
+		args = append(args, "-record", filepath.Join(l.recordDir, battle+".wrpl"))
+	}
 	if l.abandon > 0 {
 		args = append(args, "-abandon-after", l.abandon.String())
+	}
+	if l.botPreludes {
+		args = append(args, "-bot-preludes")
+	}
+	if l.botNodes != 0 {
+		args = append(args, "-bot-nodes", strconv.FormatUint(uint64(l.botNodes), 10))
 	}
 	var fill []string
 	var who []string
@@ -259,6 +278,8 @@ func main() {
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
+	botPreludes := flag.Bool("bot-preludes", false, "allow bots in these rooms to move before firing")
+	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per bot decision (0 = whole search)")
 	seats := flag.Int("seats", 2, "seats per match")
 	hz := flag.Int("hz", 60, "simulation rate of each room")
 	ticks := flag.Uint("ticks", 36000, "tick limit of each room (36000 = 10 minutes at 60 Hz)")
@@ -269,6 +290,8 @@ func main() {
 	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
 	mapSeed := flag.String("map-seed", "",
 		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map")
+	rules := flag.String("rules", "", "a rules and weapon settings file checked at startup and applied to every room")
+	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
 	dev := flag.Bool("dev", false,
 		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
 			"queueing needs a session and bot tickets need -service-token")
@@ -276,11 +299,29 @@ func main() {
 	api := flag.String("api", "",
 		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
 	flag.Parse()
+	if *botNodes > uint(^uint32(0)) {
+		die("-bot-nodes must fit in 32 bits")
+	}
 
 	for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
 		if v == "" {
 			die("%s is required", name)
 		}
+	}
+	var rulesText []byte
+	if *rules != "" {
+		var err error
+		rulesText, err = validatedRules(*rules, *wasm)
+		if err != nil {
+			die("-rules %s: %v", *rules, err)
+		}
+	}
+	if *recordDir != "" {
+		dir, err := prepareRecordDir(*recordDir)
+		if err != nil {
+			die("-record-dir %s: %v", *recordDir, err)
+		}
+		*recordDir = dir
 	}
 	work, err := os.MkdirTemp("", "matchd-")
 	if err != nil {
@@ -289,8 +330,21 @@ func main() {
 	defer os.RemoveAll(work)
 
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
-		botSeat: *botSeat, seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
-		mapSeed: *mapSeed, workDir: work}
+		botSeat: *botSeat, botPreludes: *botPreludes, botNodes: *botNodes,
+		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
+		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work}
+	if l.recordDir != "" {
+		logf("record  saving completed rooms to %s", l.recordDir)
+	}
+	if *rules != "" {
+		// 房间共用启动时校验过的原文，源文件修改只在 matchd 重启后生效。
+		l.rulesPath = filepath.Join(work, "rules.txt")
+		if err := os.WriteFile(l.rulesPath, rulesText, 0o600); err != nil {
+			_ = os.RemoveAll(work)
+			die("-rules: cannot save the validated file: %v", err)
+		}
+		logf("rules    %s validated for every room", *rules)
+	}
 	l.nextPort.Store(int64(*portBase))
 	if !*dev {
 		if *serviceTok == "" {
@@ -325,6 +379,51 @@ func main() {
 	if err := http.ListenAndServe(*listen, nil); err != nil {
 		die("%v", err)
 	}
+}
+
+// prepareRecordDir checks that a room can create a file before players can queue.
+func prepareRecordDir(path string) (string, error) {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	probe, err := os.CreateTemp(dir, ".write-check-*")
+	if err != nil {
+		return "", err
+	}
+	return dir, errors.Join(probe.Close(), os.Remove(probe.Name()))
+}
+
+// validatedRules 用房间将加载的同一份 sim 检查配置，避免排到一局才发现规则无效。
+func validatedRules(path, wasm string) ([]byte, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if wasm == "" {
+		wasm = simhost.DefaultWasmPath()
+	}
+	ctx := context.Background()
+	mod, err := simhost.Load(ctx, wasm)
+	if err != nil {
+		return nil, err
+	}
+	defer mod.Close(ctx)
+	in, err := mod.Instance(ctx, "rules")
+	if err != nil {
+		return nil, err
+	}
+	content, err := in.DefaultContent()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := in.ApplyRulesText(content, text); err != nil {
+		return nil, err
+	}
+	return text, nil
 }
 
 // queue 是 `POST /v1/queue?account=N`：一直等到被凑进一局。

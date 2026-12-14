@@ -1,0 +1,132 @@
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace BoomSquad
+{
+    public enum Intent : byte { Move = 1, Aim = 2, Fire = 3, UseItem = 4, EndTurn = 5, Jump = 6 }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SimInput
+    {
+        public uint Tick;
+        public ushort Angle, Power;
+        public short X, Y;
+        public ushort Weapon;
+        public Intent Kind;
+        public byte Slot;
+        private uint reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SimSpec
+    {
+        public ulong Seed;
+        public int Gravity, WindMax;
+        public uint TurnTicks;
+        public byte Teams, WormsPerTeam;
+        public ushort WormHp;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TurnView
+    {
+        public uint PhaseTicks, Index;
+        public ushort Aim, Power;
+        public byte Worm, Phase, Weapon, Fired;
+        public sbyte Walk;
+        private byte reserved0, reserved1, reserved2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WormView
+    {
+        public short X, Y;
+        public ushort Hp;
+        public byte Team, Alive;
+        public sbyte Facing;
+        private byte reserved0, reserved1, reserved2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ProjectileView
+    {
+        // The simulation uses Q16.16 for projectile coordinates and velocity.
+        public int X, Y, VelocityX, VelocityY;
+        public ushort Kind, Alive;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TerrainRect
+    {
+        public ushort X0, Y0, X1, Y1;
+
+        public int Width => Math.Max(0, X1 - X0);
+        public int Height => Math.Max(0, Y1 - Y0);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RenderHeader
+    {
+        public uint Tick, ProjectileCount;
+        public TurnView Turn;
+    }
+
+    // SafeHandle keeps each disjoint, 8-byte aligned block alive during native calls.
+    internal sealed class SimBuffer : SafeHandleZeroOrMinusOneIsInvalid
+    {
+        internal SimBuffer(uint size) : base(true)
+        {
+            SetHandle(Marshal.AllocHGlobal(checked((int)size)));
+            if ((handle.ToInt64() & 7) != 0)
+            {
+                Dispose();
+                throw new InvalidOperationException("Simulator buffer is misaligned.");
+            }
+        }
+
+        protected override bool ReleaseHandle()
+        {
+            Marshal.FreeHGlobal(handle);
+            return true;
+        }
+    }
+
+    internal static class SimNative
+    {
+        internal const string Library = "sim_ffi";
+        internal const CallingConvention Convention = CallingConvention.Cdecl;
+
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_version();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_state_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_scratch_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_spec_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_input_frame_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_event_buf_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_event_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_rect_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_render_view_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_turn_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_worm_view_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_proj_view_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_max_worms();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_max_proj_view();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_w();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_h();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_solid();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_local_spec(ulong seed, out SimSpec spec);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_init(SimBuffer state, ref SimSpec spec);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_load_test_map(SimBuffer state, ulong seed);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_load_default_weapons(SimBuffer state);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_place_worms(SimBuffer state, ref SimSpec spec);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_step_ffi(
+            SimBuffer state, SimBuffer scratch, [In] SimInput[] inputs, uint count, SimBuffer events);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_game_over(SimBuffer state);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_accepts_input(SimBuffer state, byte slot);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern ulong sim_hash(SimBuffer state);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_render_view(SimBuffer state, SimBuffer view);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_carved_rect(IntPtr ev, out TerrainRect rect);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_blit(
+            SimBuffer state, uint x0, uint y0, uint x1, uint y1, [Out] byte[] bytes, uint length);
+    }
+}

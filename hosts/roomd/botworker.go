@@ -23,10 +23,12 @@ import (
 // 票是开局契约的一部分（matchd 开局时一次性给的，§6.4），所以房间不需要
 // 回头问任何人要票 —— 箭头只朝一个方向（§2）。
 type botworker struct {
-	exe     string
-	addr    string
-	room    uint64
-	tickets map[int]string // seat → 票据文件
+	exe      string
+	addr     string
+	room     uint64
+	tickets  map[int]string // seat → 票据文件
+	preludes bool
+	nodes    uint
 
 	mu    sync.Mutex
 	procs []botProc
@@ -80,6 +82,12 @@ func (w *botworker) spawn(seat int, resume bool) {
 		"--seat", strconv.Itoa(seat), "--ticket", ticket}
 	if resume {
 		args = append(args, "--resume")
+	}
+	if w.preludes {
+		args = append(args, "--preludes")
+	}
+	if w.nodes != 0 {
+		args = append(args, "--nodes", strconv.FormatUint(uint64(w.nodes), 10))
 	}
 	cmd := exec.Command(w.exe, args...)
 	out, err := cmd.StdoutPipe()

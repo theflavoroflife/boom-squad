@@ -78,7 +78,8 @@
 use std::time::Instant;
 
 use sim::input::{InputFrame, IntentKind};
-use sim::state::WORLD_H;
+use sim::state::{WORLD_H, WORLD_W};
+use sim::terrain::Terrain;
 use sim::trig::ANGLE_STEPS;
 use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
 use sim::undo::UndoLog;
@@ -103,28 +104,7 @@ const SELF_PENALTY: i32 = 2;
 
 /// [`BotConfig::position_weight`] 的默认值：**0 —— 位置价值默认关着**。
 ///
-/// 位置价值那一项的原始单位是"像素"，伤害是血；λ = 1/8 的意思是"离水远 32 像素
-/// ≈ 4 点血"。设计的时候指望它小到只在"没有炮值得打"的回合里才改变行为。
-///
-/// **量过了：开着不赚。** 实测（2026-12-10，`bot-match --foe-position-weight 0`
-/// —— 对手是同一个 bot、只把这一项关掉；128 张图 × 换边 = 256 局一格）。
-/// 数是"打出的伤害 − 挨的伤害"，负数 = 开着更亏：
-///
-/// | 图 | λ = 1/8 | λ = 1/2 | λ = 2 |
-/// |---|---|---|---|
-/// | 岛屿（有水） | −832 | −576 | −975 |
-/// | 岛屿，水面抬到第 440 行 | −1,433 | −1,161 | −693 |
-/// | 经典（没有水） | +75 | +27 | −523 |
-///
-/// 岛屿图上试的 5 个 λ（1/8 … 2）**全是负数**，胜场都是 125–130 : 126–131，
-/// 自己淹死的虫子也没有变少（λ = 1/8：526 只，对面 519 只）。原因看得见：
-/// 位置那一项是加在分数上的，于是一发"打得差一点、但落点高一点"的前奏赢得了
-/// 站着打的最好一炮 —— 它拿真伤害去买一个推演里兑现不了的好处（推演只走自己
-/// 这一步，对手的应着不在里面）。
-///
-/// 所以默认关。代码留着，"水边"和"不自伤"两条场景闸验的是**开着**的时候它做
-/// 对了什么。要打开：`BotConfig { position_weight: 2, .. }`；量具是
-/// `bot-match --foe-position-weight 0 --position-weight N`。
+/// 位置价值只在伤害同分时参与排序。实验结果见 `BOT-POSITION.md` §8。
 const POSITION_WEIGHT: u16 = 0;
 
 /// 离水（没有水的图：离世界底边）这么远就算"够远"，再远不再加分（像素）。
@@ -137,7 +117,7 @@ const SAFE_ABOVE_WATER: i32 = 96;
 /// 头顶这么深以内有实体格算"有掩护"（像素）。
 const COVER_DEPTH: i32 = 32;
 
-/// 有掩护值多少"像素"：和离水远 16 像素一样值钱，也就是默认权重下的 2 点血。
+/// 有掩护和离水远 16 像素一样值钱。
 ///
 /// 取得小是故意的：掩护挡得住空袭和高抛，也挡得住**自己**的高抛 —— 后者是
 /// 推演里每一炮真打出来的，已经在伤害那一项里，这里只补对手回合的那一半。
@@ -400,9 +380,11 @@ pub struct BotConfig {
     /// 开火之前先动一步（跳、后空翻、走），见 [`Prelude`]。`false` = 只搜
     /// "站着就打"，也就是加这一项之前的 bot。
     pub preludes: bool,
-    /// 位置价值的权重：λ = `position_weight / 16`。`0` = 分数只看伤害差
-    /// （**默认**；量出来的理由见 `POSITION_WEIGHT` 上面的注释）。
+    /// 同伤害时按位置增益 × `position_weight / 16` 的整数值排序。
+    /// `0`（默认）跳过位置评估。同分时保持搜索顺序。
     pub position_weight: u16,
+    /// 位置评估使用到最近可直落水面的距离。默认使用脚底到水面的高度。
+    pub water_drop_distance: bool,
 }
 
 impl Default for BotConfig {
@@ -435,6 +417,7 @@ impl Default for BotConfig {
             // （`tests/bot.rs::preludes_cost_at_most_twice_the_plain_search`）。
             preludes: true,
             position_weight: POSITION_WEIGHT,
+            water_drop_distance: false,
         }
     }
 }
@@ -578,6 +561,7 @@ pub struct Report {
     pub candidates: u32,
     /// 单次推演存下过的最多瓦片数。
     pub tiles_peak: u32,
+    /// 选中候选的伤害得分。
     pub best: Option<i32>,
     pub chosen: Option<Candidate>,
     /// 这一次发出去的是**前奏**，不是开火。开火要等虫子落稳、下一次调用
@@ -621,6 +605,15 @@ pub fn decide(
         return rep;
     }
 
+    // 所有候选从同一局面出发。血量权重和位置基准在推演前取一次。
+    let position = (cfg.position_weight != 0).then(|| {
+        let weights = hp_weights(arena.view(), seat);
+        let before = spot_values(arena.view(), seat, &weights, cfg.water_drop_distance)
+            .iter()
+            .sum();
+        (weights, before)
+    });
+
     // ── 第一层：站着打，整张网格 ────────────────────────────────
     let mut grid = candidates(arena.view(), cfg);
     rep.candidates = grid.len() as u32;
@@ -628,7 +621,7 @@ pub fn decide(
         shuffle(&mut grid, seed);
     }
 
-    let mut best: Option<(i32, Candidate)> = None;
+    let mut best: Option<(CandidateRank, Candidate)> = None;
     for g in grid.iter() {
         // 预算在**每个候选之前**查一次，所以任何时刻停下来都已经有一个
         // 答案 —— 这就是 anytime。`Nodes(0)` 走的是"一个都没评"那条分支。
@@ -641,7 +634,7 @@ pub fn decide(
             prelude: Prelude::None,
             ..*g
         };
-        if let Score::Known(v) = evaluate(arena, c, cfg) {
+        if let Some(v) = evaluate(arena, c, cfg, position.as_ref()) {
             // 严格大于才换：分数一样时留着先看过的那个。
             if best.is_none_or(|(b, _)| v > b) {
                 best = Some((v, c));
@@ -655,7 +648,7 @@ pub fn decide(
     //
     // 要配置开着，**而且这个回合还没动过**（[`BotMemory`]）—— 落稳之后重新想
     // 的那一次只剩站着打，否则它会再想"跳一下更好"，一直跳到回合超时。
-    let mut landing: Option<(i32, Candidate)> = None;
+    let mut landing: Option<(CandidateRank, Candidate)> = None;
     if cfg.preludes && !mem.used && !rep.budget_exhausted {
         let mut coarse = coarse_grid(arena.view(), cfg);
         rep.candidates += PRELUDES.len() as u32 * coarse.len() as u32;
@@ -670,9 +663,9 @@ pub fn decide(
                 }
                 rep.nodes += 1;
                 let c = Candidate { prelude, ..*g };
-                match evaluate(arena, c, cfg) {
-                    Score::Unknown => rep.unknown += 1,
-                    Score::Known(v) => {
+                match evaluate(arena, c, cfg, position.as_ref()) {
+                    None => rep.unknown += 1,
+                    Some(v) => {
                         // 每个前奏都记下它**落点上最好的一炮**；分数一样时留着
                         // 先看过的那个（跳在走前面，短走在长走前面）。
                         if landing.is_none_or(|(b, _)| v > b) {
@@ -695,7 +688,7 @@ pub fn decide(
 
     if move_first {
         let (v, c) = landing.expect("move_first was just checked against landing");
-        rep.best = Some(v);
+        rep.best = Some(v.damage);
         rep.chosen = Some(c);
         // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
         // 推演里的落点）上用整张网格重新搜一遍，于是粗网格漏掉的好炮不会
@@ -711,7 +704,7 @@ pub fn decide(
     }
     match best {
         Some((v, c)) => {
-            rep.best = Some(v);
+            rep.best = Some(v.damage);
             let c = apply_noise(c, arena.view(), cfg.noise);
             rep.chosen = Some(c);
             out.push(InputFrame::select(0, seat, c.weapon));
@@ -845,48 +838,61 @@ pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     }
 }
 
-/// 推演一个候选并给它打分：这一炮的伤害差，加上**位置价值的变化**。
-///
-/// `score = 伤害差 + λ · (结束时的位置价值 − 推演之前的)`，λ = `position_weight / 16`。
-/// 权重是 0 的时候位置那一项整段不算 —— 那就是加这一项之前的 bot。
-///
-/// 量的是**变化**而不是"结束时站在哪"：什么都没发生的一炮分数是 0，和以前一样；
-/// 而一只虫子死了，它原来那一份位置就从账上消失。
-fn evaluate(arena: &mut Arena<'_>, c: Candidate, cfg: &BotConfig) -> Score {
+/// 按字段顺序比较。只有伤害得分相同，位置增益才决定先后。
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CandidateRank {
+    damage: i32,
+    position: i32,
+}
+
+#[cfg(test)]
+#[test]
+fn damage_precedes_position_in_candidate_ranking() {
+    let higher_damage = CandidateRank {
+        damage: 1,
+        position: -16,
+    };
+    let better_position = CandidateRank {
+        damage: 0,
+        position: 16,
+    };
+    assert!(higher_damage > better_position);
+    assert!(
+        CandidateRank {
+            damage: higher_damage.damage,
+            ..better_position
+        } > higher_damage
+    );
+}
+
+/// 推演一个候选。事件溢出时伤害统计不完整，返回 `None`。
+fn evaluate(
+    arena: &mut Arena<'_>,
+    c: Candidate,
+    cfg: &BotConfig,
+    position: Option<&([i32; MAX_WORMS], i32)>,
+) -> Option<CandidateRank> {
     let seat = arena.seat();
     // 这一段推演还能走多少 tick。前奏算在里面 —— `max_rollout_ticks` 是
     // "一个候选一共多少"，不是"开火之后多少"。
     let mut left = cfg.max_rollout_ticks.max(1);
-    // 血量权重在推演**之前**取定，两头用同一份。取推演之后的血的话，一发擦伤
-    // 自己的炮会把虫子压过"一炮打得死"那条线、位置价值翻倍 —— 自伤成了赚钱的
-    // 买卖（`tests/bot.rs::position_value_does_not_pay_for_hurting_your_own_worm`）。
-    let weights = if cfg.position_weight == 0 {
-        [1; MAX_WORMS]
-    } else {
-        hp_weights(arena.view(), seat)
-    };
-    let before = if cfg.position_weight == 0 {
-        0
-    } else {
-        spot_values(arena.view(), seat, &weights).iter().sum()
-    };
     arena.rollout(|r| {
-        let net = match play(r, c, seat, &mut left).known() {
-            Some(net) => net,
-            None => return Score::Unknown,
-        };
-        let gain = if cfg.position_weight == 0 {
-            0
-        } else {
-            spot_values(r.view(), seat, &weights).iter().sum::<i32>() - before
-        };
-        // λ = `position_weight / 16`：像素换成血。
-        Score::Known(net.saturating_add(gain.saturating_mul(i32::from(cfg.position_weight)) / 16))
+        let damage = play(r, c, seat, &mut left).known()?;
+        let gain = position.map_or(0, |(weights, before)| {
+            spot_values(r.view(), seat, weights, cfg.water_drop_distance)
+                .iter()
+                .sum::<i32>()
+                - before
+        });
+        Some(CandidateRank {
+            damage,
+            position: gain.saturating_mul(i32::from(cfg.position_weight)) / 16,
+        })
     })
 }
 
 /// 推演一个候选：先走前奏（如果有）、等它落稳，再喂 `select` / `aim` / `fire`，
-/// 步进到落地，读分数。**只算伤害**；位置价值在 [`evaluate`] 里加。
+/// 步进到落地，读取伤害得分。
 ///
 /// **前奏和开火在同一段推演里从头跑**，粗网格的每个候选都把前奏重跑一遍
 /// （`BOT-POSITION.md` §3.1 的方案 (b)：`UndoLog` 不能嵌套，所以"在落点上开
@@ -931,7 +937,7 @@ fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
 
 // ── 位置价值 ────────────────────────────────────────────────────
 
-/// 一个局面里 `seat` 这一队站得怎么样，单位是"像素"（乘上 λ 才变成血）。
+/// 一个局面里 `seat` 这一队按默认高度方案评估的位置价值，单位是像素。
 ///
 /// 只看**自己这一队活着的虫子**，每只各算一份再加起来：
 ///
@@ -948,7 +954,7 @@ fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
 /// 血量那一条对照的是**武器表**而不是一个写死的满血：规则表里没有"满血"这个数，
 /// 而"一炮打得死"本来就是说某一发武器的伤害。
 pub fn position_value(state: &State, seat: u8) -> i32 {
-    spot_values(state, seat, &hp_weights(state, seat))
+    spot_values(state, seat, &hp_weights(state, seat), false)
         .iter()
         .sum()
 }
@@ -980,9 +986,15 @@ fn hp_weights(state: &State, seat: u8) -> [i32; MAX_WORMS] {
 ///
 /// 死的和空的槽位是 0。于是"这一炮之后和之前差多少"只量两件事：虫子挪了，
 /// 或者虫子没了。
-fn spot_values(state: &State, seat: u8, weights: &[i32; MAX_WORMS]) -> [i32; MAX_WORMS] {
-    // 没有水的图上，掉出世界底边（`DEATH_VOID`）是同一种死法。
-    let floor = match state.water_level() {
+fn spot_values(
+    state: &State,
+    seat: u8,
+    weights: &[i32; MAX_WORMS],
+    water_drop_distance: bool,
+) -> [i32; MAX_WORMS] {
+    let water = state.water_level();
+    // 没有水的图保持原来的世界底边评估。
+    let floor = match water {
         0 => WORLD_H,
         water => water,
     };
@@ -992,7 +1004,11 @@ fn spot_values(state: &State, seat: u8, weights: &[i32; MAX_WORMS]) -> [i32; MAX
             continue;
         }
         let (x, y) = (i32::from(w.x), i32::from(w.y));
-        let high = (floor - y).clamp(0, SAFE_ABOVE_WATER);
+        let water_safety = if water_drop_distance && water > 0 {
+            water_drop_safety(&state.terrain, x, y, water)
+        } else {
+            (floor - y).clamp(0, SAFE_ABOVE_WATER)
+        };
         // 身体左、中、右三列，任意一列头顶有实体格就算有掩护。
         let covered = [-WORM_HALF_W, 0, WORM_HALF_W]
             .into_iter()
@@ -1005,10 +1021,43 @@ fn spot_values(state: &State, seat: u8, weights: &[i32; MAX_WORMS]) -> [i32; MAX
             .map(|(_, e)| (i32::from(e.x) - x).abs() + (i32::from(e.y) - y).abs())
             .min()
             .map_or(0, |d| (TOO_CLOSE - d).max(0));
-        let value = (high + if covered { COVER_VALUE } else { 0 } - near).max(0);
+        let value = (water_safety + if covered { COVER_VALUE } else { 0 } - near).max(0);
         out[slot] = value * weights[slot];
     }
     out
+}
+
+/// 到一列敞开水面的曼哈顿距离，封顶 96 像素。每列从脚底高度向下检查到
+/// 水面，途中的实心格会挡住坠落。横向距离是估计项，供同伤害的候选排序。
+fn water_drop_safety(terrain: &Terrain, x: i32, y: i32, water: i32) -> i32 {
+    let height = (water - y).clamp(0, SAFE_ABOVE_WATER);
+    if height == 0 {
+        return 0;
+    }
+    for offset in 0..SAFE_ABOVE_WATER - height {
+        if [x - offset, x + offset].into_iter().any(|col| {
+            (0..WORLD_W).contains(&col)
+                && !terrain.is_solid(col, water)
+                && (y..water).all(|row| !terrain.is_solid(col, row))
+        }) {
+            return height + offset;
+        }
+    }
+    SAFE_ABOVE_WATER
+}
+
+#[cfg(test)]
+#[test]
+fn water_drop_safety_prefers_distance_from_unobstructed_water() {
+    let mut terrain = bytemuck::zeroed_box::<Terrain>();
+    // 所有站位在同一高度。左侧水面下落通道被一层地挡住，右侧敞开。
+    for col in 0..200 {
+        terrain.cells[451 * WORLD_W as usize + col] = 255;
+    }
+    assert_eq!(water_drop_safety(&terrain, 190, 450, 472), 32);
+    assert_eq!(water_drop_safety(&terrain, 160, 450, 472), 62);
+    assert_eq!(water_drop_safety(&terrain, 0, 450, 472), SAFE_ABOVE_WATER);
+    assert_eq!(water_drop_safety(&terrain, 190, 472, 472), 0);
 }
 
 /// 推演里走一个 tick，并从这一段的预算里扣掉一个。

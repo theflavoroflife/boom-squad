@@ -1,6 +1,6 @@
 //! 内容（武器表 + 规则表）：验证、规则文本、装卸往返。
 
-use sim::content::{apply_rules_text, Content, ContentError};
+use sim::content::{apply_content_text, apply_rules_text, Content, ContentError};
 use sim::fx::Fx;
 use sim::state::State;
 use sim::{golden, hash, replay};
@@ -75,6 +75,75 @@ fn unreadable_rules_text_names_the_line() {
     assert_eq!(apply_rules_text(&mut r, "fall_safe 16"), Err(1));
     assert_eq!(apply_rules_text(&mut r, "knock_max = 0.12345"), Err(1));
     assert_eq!(apply_rules_text(&mut r, "knock_max = 1/0"), Err(1));
+}
+
+#[test]
+fn weapon_text_updates_only_the_named_slots_and_fields() {
+    let default = Content::default_content();
+    let mut c = default;
+    apply_content_text(
+        &mut c,
+        "fall_safe = 48\nweapon.0.max_power = 19/2\nweapon.0.damage = 24\n\
+         weapon.0.blast_r = 28\nweapon.0.blast_core = 14\nweapon.0.carve = 200\nweapon.1.fuse = 65",
+    )
+    .unwrap();
+    let mut expected = default;
+    expected.rules.fall_safe = 48;
+    expected.weapons.slots[0].max_power = Fx::ratio(19, 2);
+    expected.weapons.slots[0].damage = 24;
+    expected.weapons.slots[0].blast_r = 28;
+    expected.weapons.slots[0].blast_core = 14;
+    expected.weapons.slots[0].carve = 200;
+    expected.weapons.slots[1].fuse = 65;
+    assert_eq!(bytemuck::bytes_of(&c), bytemuck::bytes_of(&expected));
+    assert_eq!(c.validate(), Ok(()));
+}
+
+#[test]
+fn invalid_weapon_text_leaves_the_content_unchanged() {
+    let default = Content::default_content();
+    for bad in [
+        "weapon.16.damage = 1",
+        "weapon.-1.damage = 1",
+        "weapon.0.flags = 1",
+        "weapon.0.damage = 1/2",
+        "weapon.0.fuse = -1",
+        "weapon.0.carve = 256",
+        "weapon.0.max_power = .",
+        "weapon.0.max_power = ",
+        "weapon.0.max_power = --2",
+    ] {
+        let mut c = default;
+        assert_eq!(
+            apply_content_text(&mut c, &format!("fall_safe = 48\n{bad}")),
+            Err(2),
+            "{bad}"
+        );
+        assert_eq!(bytemuck::bytes_of(&c), bytemuck::bytes_of(&default));
+    }
+}
+
+#[test]
+fn the_example_weapon_damage_changes_the_golden_rocket_hit() {
+    let after_impact = |content: &Content| {
+        let mut st = bytemuck::zeroed_box::<State>();
+        let mut sc = bytemuck::zeroed_box::<sim::Scratch>();
+        let mut ev = sim::EventSink::default();
+        replay::open_with_content(&mut st, &golden::spec(), golden::M0_MAP_SEED, content).unwrap();
+        golden::resume(&mut st, &mut sc, &mut ev, 185);
+        st.worms[1].hp
+    };
+    let default = Content::default_content();
+    let mut example = default;
+    apply_content_text(
+        &mut example,
+        include_str!("../../../content/rules-example.txt"),
+    )
+    .unwrap();
+    let mut rules_only = example;
+    rules_only.weapons = default.weapons;
+    assert_eq!(after_impact(&rules_only), 74);
+    assert_eq!(after_impact(&example), 86);
 }
 
 /// 换了规则，同一局打出另一个哈希 —— 规则真的在起作用；而用同一份内容

@@ -12,12 +12,13 @@
 //! 规则表会让虫子永远悬在半空、回合永远等不到结束 —— 那种 bug 看起来像"回合状态机
 //! 坏了"，而原因在一个内容文件里。所以它在装的那一刻响亮地被拒。
 //!
-//! ## 规则的文本格式
+//! ## 内容的文本格式
 //!
-//! [`apply_rules_text`]：`key = value`，一行一条，`#` 开头是注释。值是整数、分数
+//! [`apply_content_text`]：`key = value`，一行一条，`#` 开头是注释。值是整数、分数
 //! （`1/10`）或者有限位小数（`0.25`）—— **不经过浮点**：小数按 10 的幂换成分数，
 //! 再走 `Fx::ratio`，于是同一行文本在每个平台上换成同一个定点数。没写的键保持原值，
 //! 所以一个规则文件可以只写它要改的那几行。
+//! 武器数值用 `weapon.<槽位>.<字段>` 指定，例如 `weapon.0.damage = 24`。
 
 use crate::fx::Fx;
 use crate::rules::Rules;
@@ -140,6 +141,23 @@ impl State {
 /// 不验范围 —— 那是 [`Content::validate`] 的事（一份规则可以分几个文件写，中间态
 /// 不必合法）。这里只拒绝**读不懂**的行：不认识的键、读不懂的值。
 pub fn apply_rules_text(r: &mut Rules, text: &str) -> Result<(), usize> {
+    apply_text(r, None, text)
+}
+
+/// 覆盖规则和武器数值。语法错误时保留原内容，返回从 1 数起的行号。
+/// 装载前由 [`Content::validate`] 校验完整内容。
+pub fn apply_content_text(content: &mut Content, text: &str) -> Result<(), usize> {
+    let mut updated = *content;
+    apply_text(&mut updated.rules, Some(&mut updated.weapons), text)?;
+    *content = updated;
+    Ok(())
+}
+
+fn apply_text(
+    r: &mut Rules,
+    mut weapons: Option<&mut WeaponTable>,
+    text: &str,
+) -> Result<(), usize> {
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -162,10 +180,25 @@ pub fn apply_rules_text(r: &mut Rules, text: &str) -> Result<(), usize> {
             "jump_vy" => r.jump_vy = fx(v).ok_or(bad)?,
             "flip_vx" => r.flip_vx = fx(v).ok_or(bad)?,
             "flip_vy" => r.flip_vy = fx(v).ok_or(bad)?,
-            _ => return Err(bad),
+            _ => apply_weapon_field(weapons.as_deref_mut().ok_or(bad)?, k, v).ok_or(bad)?,
         }
     }
     Ok(())
+}
+
+fn apply_weapon_field(weapons: &mut WeaponTable, key: &str, value: &str) -> Option<()> {
+    let (slot, field) = key.strip_prefix("weapon.")?.split_once('.')?;
+    let weapon = weapons.slots.get_mut(slot.parse::<usize>().ok()?)?;
+    match field {
+        "max_power" => weapon.max_power = fx(value)?,
+        "blast_r" => weapon.blast_r = value.parse().ok()?,
+        "blast_core" => weapon.blast_core = value.parse().ok()?,
+        "damage" => weapon.damage = value.parse().ok()?,
+        "fuse" => weapon.fuse = value.parse().ok()?,
+        "carve" => weapon.carve = value.parse().ok()?,
+        _ => return None,
+    }
+    Some(())
 }
 
 fn int(v: &str) -> Option<i32> {
@@ -180,10 +213,13 @@ fn fx(v: &str) -> Option<Fx> {
     }
     let (neg, body) = match v.strip_prefix('-') {
         Some(rest) => (true, rest),
-        None => (false, v),
+        None => (false, v.strip_prefix('+').unwrap_or(v)),
     };
     let (ip, fp) = body.split_once('.').unwrap_or((body, ""));
-    if fp.len() > 4 || !fp.bytes().all(|c| c.is_ascii_digit()) {
+    if (ip.is_empty() && fp.is_empty())
+        || fp.len() > 4
+        || !ip.bytes().chain(fp.bytes()).all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     let ip: i32 = if ip.is_empty() { 0 } else { ip.parse().ok()? };

@@ -150,7 +150,6 @@ pub enum Msg {
     /// `{0}` = bot 打出的总伤害，`{1}` = 基线打出的总伤害
     MatchHintWeak,
     MatchHintStalled,
-    /// `{0}` = `--position-weight N`（调 λ 的那个开关）
     MatchHintNotBetter,
 
     // ── sim-dev ─────────────────────────────────────────────────
@@ -163,6 +162,17 @@ pub enum Msg {
     DevEventOverflow,
     /// 标题栏里的暂停标记，前后带空格。
     DevPaused,
+    DevReplayHeader,
+    DevReplayContent,
+    DevReplayLength,
+    DevReplayTitle,
+    DevReplayKeys,
+    DevReplayVerified,
+    DevReplayDone,
+    DevReplaySeeking,
+    DevRulesLocalOnly,
+    DevRulesLine,
+    DevRulesInvalid,
 
     // ── sim-dev 的联机模式 ──────────────────────────────────────
     /// `{0}` = 地址，`{1}` = 服务端给的席位
@@ -221,8 +231,10 @@ impl Msg {
                  都必须给出同一个哈希。",
             ],
             Msg::DevUsage => [
-                "usage: sim-dev [--islands] [--connect HOST:PORT] [--seat N] [--room N] [--lang en|zh]\n\
+                "usage: sim-dev [--islands] [--rules FILE] [--lang en|zh]\n\
+                 \x20      sim-dev --connect HOST:PORT [--seat N] [--room N] [--lang en|zh]\n\
                  \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20      sim-dev --replay FILE.wrpl [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
                  clock, every turn played on the same keyboard.\n\
@@ -238,8 +250,10 @@ impl Msg {
                  says and sends intents. Your own crosshair is drawn from the aim you\n\
                  have already requested, not from the confirmed state, so it tracks\n\
                  the keyboard; everything else is one confirmation window behind.",
-                "用法：sim-dev [--islands] [--connect 主机:端口] [--seat N] [--room N] [--lang en|zh]\n\
+                "用法：sim-dev [--islands] [--rules 文件] [--lang en|zh]\n\
+                 \x20     sim-dev --connect 主机:端口 [--seat N] [--room N] [--lang en|zh]\n\
                  \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20     sim-dev --replay 文件.wrpl [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
                  都在同一个键盘上打。\n\
@@ -257,7 +271,7 @@ impl Msg {
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
-                 [--islands] [--water-y N] [-v|--verbose] [--lang en|zh]\n\
+                 [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
                  rollout search beats its opponent, and that the intent log of\n\
@@ -274,14 +288,16 @@ impl Msg {
                  --islands plays maps with water: only there does standing near\n\
                  the water cost something. --water-y N puts the water line at\n\
                  row N (on islands the default is 472): same maps, same worm\n\
-                 positions, closer to the water.\n\
+                 positions, closer to the water. --water-drop scores distance\n\
+                 to open water for the bot under test with a nonzero\n\
+                 --position-weight. The opponent keeps the height metric.\n\
                  \n\
                  The search runs outside the determinism boundary, so what has to\n\
                  reproduce is the intents it emits -- not the thinking behind them.\n\
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
-                 [--islands] [--water-y N] [-v|--verbose] [--lang en|zh]\n\
+                 [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
                  以及每一局的意图日志能不能放回同一个终局哈希。\n\
@@ -295,6 +311,8 @@ impl Msg {
                  --islands 打有水的岛屿图：只有在那上面，「站在水边」才是一件有\n\
                  代价的事。--water-y N 把水面挪到第 N 行（岛屿图上默认是 472，\n\
                  这个数越小水面越高）：图和虫子的摆位都不变，只是离水更近。\n\
+                 --water-drop 配合非零 --position-weight，按到敞开水面的距离\n\
+                 给受测的一方评分。对手仍按脚底到水面的高度评分。\n\
                  \n\
                  搜索在确定性边界之外，所以必须可复现的是它**吐出的意图**，\n\
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
@@ -327,23 +345,18 @@ impl Msg {
 
             // ── bot-match 的诊断 ──
             Msg::MatchHintWeak => [
-                "^ the rollout search is not beating a fixed angle (dealt {0} vs {1}). \
-                 Either the search is broken or scoring reads the wrong team.",
-                "↑ rollout 搜索没有打过固定角度（打出 {0}，基线 {1}）。\
-                 要么搜索坏了，要么打分读错了队伍。",
+                "^ the bot must win at least 75% of games and deal more than four \
+                 times the fixed-angle baseline's damage (dealt {0} vs {1}).",
+                "↑ bot 须赢下至少 75% 的对局，且伤害超过固定角度基线的 4 倍\
+                 （实际打出 {0}，基线 {1}）。",
             ],
             Msg::MatchHintStalled => [
-                "^ a match hit the tick ceiling without a winner. Two baselines do \
-                 that by design; two searching bots should not.",
-                "↑ 有一局打到 tick 上限还没分出胜负。两个基线对打本来就会这样，\
-                 两个会搜索的 bot 不该。",
+                "^ every match must have a winner before the tick limit.",
+                "↑ 每局都必须在 tick 上限前分出胜负。",
             ],
             Msg::MatchHintNotBetter => [
-                "^ the new bot is not better than the old one: it must win at least \
-                 as many games and deal at least as much damage. Tune with {0}, \
-                 or turn the new part off and see whether this run was the cause.",
-                "↑ 新 bot 没有赢过旧 bot：胜场不能更少，打出的伤害也不能更少。\
-                 用 {0} 调，或者把新加的那一项关掉，看是不是它造成的。",
+                "^ the bot must at least match its opponent's wins and total damage.",
+                "↑ bot 的胜场和总伤害都至少要与对手持平。",
             ],
 
             // ── sim-dev ──
@@ -363,6 +376,35 @@ impl Msg {
                 "!! 事件缓冲溢出，丢弃={0}",
             ],
             Msg::DevPaused => ["  [PAUSED]", "  [已暂停]"],
+            Msg::DevReplayHeader => [
+                "replay header needs {0} bytes",
+                "录像头部需要 {0} 字节",
+            ],
+            Msg::DevReplayContent => [
+                "missing the {0}-byte replay content block",
+                "缺少 {0} 字节的录像内容块",
+            ],
+            Msg::DevReplayLength => [
+                "replay has {0} input bytes, expected {1}",
+                "录像有 {0} 字节的输入，预期为 {1}",
+            ],
+            Msg::DevReplayTitle => ["sim-dev replay", "sim-dev 录像回放"],
+            Msg::DevReplayKeys => [
+                "P pause or resume   . step while paused   Left/Right jump 5s   1/2/4 speed   R restart   Esc quit",
+                "P 暂停或继续   . 暂停时单步   左右方向键跳转 5 秒   1/2/4 倍速   R 从头播放   Esc 退出",
+            ],
+            Msg::DevReplayVerified => ["replay verified: {0}", "录像校验通过：{0}"],
+            Msg::DevReplayDone => ["  [VERIFIED]", "  [已校验]"],
+            Msg::DevReplaySeeking => ["  [SEEKING]", "  [跳转中]"],
+            Msg::DevRulesLocalOnly => [
+                "--rules applies to local hot-seat play",
+                "--rules 适用于本机热座模式",
+            ],
+            Msg::DevRulesLine => [
+                "invalid content text on line {0}",
+                "第 {0} 行的内容配置有误",
+            ],
+            Msg::DevRulesInvalid => ["invalid opening content ({0})", "开局内容不合法（{0}）"],
 
             // ── sim-dev 的联机模式 ──
             Msg::DevOnlineJoined => [
@@ -469,6 +511,17 @@ mod tests {
             Msg::LangUnknown,
             Msg::CheckUsage,
             Msg::DevUsage,
+            Msg::DevReplayHeader,
+            Msg::DevReplayContent,
+            Msg::DevReplayLength,
+            Msg::DevReplayTitle,
+            Msg::DevReplayKeys,
+            Msg::DevReplayVerified,
+            Msg::DevReplayDone,
+            Msg::DevReplaySeeking,
+            Msg::DevRulesLocalOnly,
+            Msg::DevRulesLine,
+            Msg::DevRulesInvalid,
             Msg::MatchUsage,
             Msg::MatchBothFoes,
             Msg::MatchBadWater,
