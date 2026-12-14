@@ -7,7 +7,7 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   11 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   12 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -101,6 +101,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-reply off --seeds 12
                                                                     # 只量对手的应着，同上
 cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --seeds 256
                                                                     # 同上，换成默认配置的网格（慢十倍）
+cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
+    --position-weight 2 --seeds 128 --islands                       # 位置价值和应着一起开，几分钟
 ```
 
 **CI 实际跑什么**（`.github/workflows/ci.yml`）：fmt + clippy；linux / windows / macos-arm64
@@ -199,6 +201,10 @@ bot 那几刀不碰 `sim`，这些值没有变。
 默认网格上不算应着一次决策约 0.1 秒，算应着的回合约 0.2–0.3 秒（release，本机）。
 默认没有开：粗网格上量出来是正的，但默认网格上净伤害只多 5–9%、一次决策的时间是
 两到三倍，远端 runner 上的耗时没量。
+和位置价值一起开也量了（两边都算回击、只差位置权重，粗网格，每组 256 局）：经典图
+净伤害 +219，岛屿图 −217（水面抬到 440 是 −775，直落距离是 −505）。比只开位置价值时
+（+23、−832、−1,431、−556）亏得少，但没有翻正，自己淹死的也没有变少；位置价值继续默认关。
+1,280 局回放一致，其中两边配置相同的对照是 128 : 128。
 `bot-seat` 默认不开前奏（`--preludes` 才开）。托管补位和接管可从 `roomd -bot-preludes`、
 `matchd -bot-preludes` 或开发脚本的 `BOT_PRELUDES=1` 启用。应着跟着它走：`bot-seat --reply`，
 `roomd -bot-reply`、`matchd -bot-reply`、`BOT_REPLY=1`（要和前奏的开关一起给；`--nodes`
@@ -334,8 +340,8 @@ bot 那几刀不碰 `sim`，这些值没有变。
    粗网格，那张网格上应着量出来是 560 : 464，一次决策从 988 次推演涨到平均约 2,200 次，
    本机最长 83 ms）。建议：先在 CI runner 上看第 39、41 条的耗时，再决定托管 bot 要不要
    默认开着。
-   量完还可以回头看位置价值：它亏在"拿真伤害换位置"，应着正是补这一笔的，
-   两项一起开着还没量过。
+   ~~两项一起开着量位置价值~~ ✅（和应着一起开：岛屿图上亏得少了，−832 → −217，
+   没有翻正；位置价值继续默认关）。剩下那一部分为什么亏没有逐局看。
 3. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
