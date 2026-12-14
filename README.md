@@ -107,7 +107,9 @@ rustc 1.75.0 → 1.99.1 的升级没有改变任何一个哈希。
 
 qemu 逐指令翻译、对整数语义忠实，所以这是一条关于 **rustc/LLVM 的
 aarch64 代码生成**的强证据 —— 但它不覆盖真实 arm64 芯片，也不覆盖
-darwin。所以第 3 列当时记成 ⚠️ 而不是 ✅。（2026-11-30 在 GitHub Actions 的 Apple Silicon 上补齐，见下面「待办」。）
+darwin。所以第 3 列当时记成 ⚠️ 而不是 ✅。（2026-11-30 在 GitHub Actions 的 Apple Silicon 上补齐，见下面「待办」；
+2026-12-14 推送 `0352cdc` 之后四列 12 格又全部对上，都是 `0x2ac4c55ea3739a9a` ——
+那一版剧本的回合 4 有一根绳，所以绳索那条路径在四种目标上都跑过了。）
 同理它**不**记成"第 5 列"：和第 3 列同一个指令集，信息量几乎全重叠，
 它是替身而不是新维度。
 
@@ -433,8 +435,9 @@ v0 是一遍扫过的网格（武器 × 上半周的角度 × 力度档），**a
 `bot-match` 是 ARCHITECTURE §8.5 那条「CI 自动平衡性测试」的第一块地基：一条命令、
 一堆种子、几个数字（胜场 / 伤害 / `nodes` / `tiles_peak`），改了评估函数之后能和上一次比。
 GitHub Actions 的 x86_64 Linux 原生列和 GitLab 的 `native:linux` 都配置了
-`--seeds 8 -v`。固定角度基线检查 16 局的胜场、伤害和回放。GitHub 新步骤已在本机
-用同一条命令验证，远端 runner 待跑。打到 tick 上限仍无人获胜时，`bot-match` 会失败。
+`--seeds 8 -v`。固定角度基线检查 16 局的胜场、伤害和回放。GitHub 那一步 2026-12-14 在
+远端 runner 上跑过：16 胜 0 负，伤害 6400 对 457，16 局回放零分叉。
+打到 tick 上限仍无人获胜时，`bot-match` 会失败。
 
 ### 要目标列的武器（空袭、传送）怎么搜
 
@@ -597,8 +600,9 @@ cargo run --release -p bot --bin bot-match -- \
   `raising_the_water_leaves_the_worms_where_they_were`）；挪过水面的开局只验了"把同一
   份日志从同一个开局再放一遍"，没有走录像头部那三道校验。
 - **位置价值的对照实验仍在本机手跑。** CI 的 `bot-match` 步骤使用固定角度对手。
-- **`bot-seat --preludes` 在 qemu / CI runner 上的耗时**（第 39 条现在输出两边的耗时和落后量；
-  一次决策 988 次推演，本机 release 量是 38 ms，联机实测想完那一刻落后服务端 17 个 tick）。
+- **`bot-seat --preludes` 在 qemu 下的耗时没量。** CI runner 上的量到了一次（2026-12-14，
+  GitHub 的 Linux runner，第 39 条）：两席最大决策耗时 48 / 47 ms，想完那一刻落后 23 tick。
+  本机 release 一次决策 988 次推演是 38 ms，联机实测想完落后 17 个 tick。
 
 ### 对手的应着（默认关）
 
@@ -669,7 +673,8 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 一次约 0.2–0.3 秒。
 
 默认值还是关着。联机那一侧有开关了（`bot-seat --reply`，闸表第 41 条，见下面「bot-seat」），
-但默认网格上净伤害只多 5–9%、一次决策的时间是两到三倍，远端 runner 上的耗时也没量过。
+但默认网格上净伤害只多 5–9%、一次决策的时间是两到三倍。GitHub 的 Linux runner 上联机 bot
+开着应着时一次决策最长 83 / 78 ms（闸表第 41 条，2026-12-14），和本机同一个量级。
 `bot-seat` 用的是粗网格，那张网格上量出来是 560 : 464；开着应着一次决策从 988 次推演涨到
 平均约 2,200 次。[详细数据](BOT-POSITION.md#对手应着复测)
 
@@ -677,8 +682,9 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 
 - **默认网格上的样本还不够大。** 512 局里经典 271 : 241、岛屿 257 : 255，偏离对半不到
   1.5 个标准差；粗网格上那 560 : 464 是 3 个。净伤害两边都是正的。
-- **联机开关只在开发机上跑过。** 第 41 条（两个 `--reply` 的 bot 打完一局）本机 480 Hz 下
-  一次决策最长 83 ms、想完落后 41 tick；远端 runner 上的耗时没量（第 39 条的也还没量）。
+- **联机开关在远端只有一个样本。** 第 41 条（两个 `--reply` 的 bot 打完一局）本机 480 Hz 下
+  一次决策最长 83 ms、想完落后 41 tick；GitHub 的 Linux runner 上（2026-12-14）是 83 / 78 ms、
+  想完落后 35 tick，同一遍的第 39 条是 48 / 47 ms、23 tick。
   第 41 条的非空性只钉"至少搜过一次回击"，不钉"算过回击之后改了主意"。
 - **回击只算一发、只算轮到的那一队。** 对手先动一步再打的回击、多队时挑哪一队来回，
   都没有试。
@@ -728,7 +734,8 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 必须**严格**更高，所以这几次先动不是为了站位，是换一个落点才打得到 / 打得更狠。
 直接创建房间时可用 `roomd -bot-preludes` 给托管进程启用 `--preludes`。撮合房间通过
 `matchd -bot-preludes` 设置，开发脚本用 `BOT_PRELUDES=1`。该开关适用于开局补位
-和掉线接管。默认关闭，远端 runner 的耗时仍待采集。
+和掉线接管。默认关闭。GitHub 的 Linux runner 上第 39 条两席最大决策耗时 48 / 47 ms、
+想完落后 23 tick（2026-12-14，一个样本）。
 
 第 41 条（`bot-reply`）是同一局再加 `--reply`：动之前替对手搜一遍回击（「对手的应着」）。
 开关是 `roomd -bot-reply`、`matchd -bot-reply`、开发脚本的 `BOT_REPLY=1`，要和前奏的开关
@@ -1262,9 +1269,10 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
 - 手感数值（`rope_len = 320`、`rope_speed = 4`）是占位
 - sim-dev 里那条绳只按代码审过，没有在窗口里实际甩过。录像回放拖进度条跳过一次甩绳的
   时候，那一根绳不会画出来（钩点只在正常播放时从事件里记）
-- C# 桥的两个镜像字段改了名字，没有重新编译 / 重跑 `unity-bridge-smoke.ps1`；
-  桥的基线哈希 `0x5ff25e9b7c0b34c6` 是绳索进武器表之前量的，重跑后应是 `0x2ac4c55ea3739a9a`
-  （剧本里的那次甩绳也在里面）
+
+C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windows 列重新编译了桥并跑完
+900 tick（`C# sim bridge OK: 900 ticks, 3 terrain updates, hash 0x2ac4c55ea3739a9a`）。
+同一遍的 12 格矩阵（Linux / Windows / Apple Silicon 原生 + wasm）也都是这个哈希。
 
 ## 不许做的事
 
@@ -1332,8 +1340,8 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
   17–19、39 和 41 是 bot 的，20–26 是票据的，27–31 和 40 是撮合器的，32–37 是账号的
   （闸表在这台开发机上 1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒 →
   4 分 35 秒（37 条）→ 约 4 分 40 秒（38 条）→ 4 分 04 秒（39 条；整表的耗时
-  看机器忙不忙，多出来的那一局本身约 5 秒）；**CI runner 上那个数还没重新量过**，上面 672/746 是加 bot
-  那三条之前的）。这个 job 还带一个 PostgreSQL 服务容器：账号存储的 PG
+  看机器忙不忙，多出来的那一局本身约 5 秒）；GitHub 的 Linux runner 上 41 条是 3 分 55 秒，
+  上面 672/746 是 GitLab runner 上加 bot 那三条之前的）。这个 job 还带一个 PostgreSQL 服务容器：账号存储的 PG
   那一份**只在这里跑**（开发机不装 PG），`GATED_REQUIRE_PG=1` 让它缺席时
   判失败而不是跳过。
   它继续长的话，先并行，不要减闸。

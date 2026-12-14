@@ -7,7 +7,8 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   14 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   1 个提交（只有这份文档里的 CI 记录，没有推送）；`0352cdc` 及之前的提交都已推送，
+   GitHub Actions 对 `0352cdc` **全绿**（2026-12-14，7 个作业，细节见 §3）。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -19,7 +20,7 @@
    保存录像、启用托管 bot 的开火前移动和让它动之前先算对手的回击。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端尚未验证本次交接的开发改动。
+   完整闸表。远端已经验证到 `0352cdc`（含绳索和剧本里那次甩绳）。
 
 ## 1. 项目一句话
 
@@ -79,8 +80,8 @@ cargo test                                   # 2026-12-14：221 过、2 忽略
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
 go vet ./... && WORMS_REQUIRE_WASM=1 go test ./...
-# 2026-12-10 本机：38 个通过、6 个跳过 —— 跳过的是 svc/econ 里要 PostgreSQL 的测试
-# （没有 PG_TEST_URL），它们在 CI 里跑；PG_REQUIRED=1 把这种跳过也变成失败
+# 2026-12-14 本机：5 个包通过、9 个包没有测试、0 个跳过 —— svc/econ 里要 PostgreSQL 的
+# 测试在没有 PG_TEST_URL 时会跳过，它们在 CI 里跑；PG_REQUIRED=1 把这种跳过也变成失败
 
 # 动了 sim 的任何东西：确定性三件套（必须先重编两个 wasm）
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown     # wazero-ffi / roomd 用
@@ -112,8 +113,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 **PostgreSQL 上的账号测试**；12 格确定性矩阵。
 
 - GitHub Actions 的 x86_64 Linux 原生列和 GitLab 的 `native:linux` 都配置了
-  `bot-match --seeds 8 -v`。GitHub 的新增步骤已在本机用同一条命令验证，远端 runner 待跑。
-  自定义位置参数和各水位的对照仍在本地手跑。碰到无赢家的超时局，量具返回失败。
+  `bot-match --seeds 8 -v`。GitHub 那一步 2026-12-14 在远端 runner 上跑过（`0352cdc`）：
+  16 胜 0 负，伤害 6400 对 457，16 局回放零分叉。
+- **2026-12-14，`0352cdc` 在 GitHub Actions 上全绿**（7 个作业）：fmt + clippy；Linux / Windows /
+  Apple Silicon 三个原生列的 debug 和 release 测试；12 格矩阵全部是 `0x2ac4c55ea3739a9a`
+  （10,000 tick 那一跑四列都是 `0xf7d456ca98d866e5`）；wasm 两列（`wazero-check` 三格 MATCH，
+  `wazero-ffi` 的 `events fired=5 terminated=4 rope=1`）；闸表 41 条在 Linux runner 上全过，
+  账号存储走 PostgreSQL；Windows 列的 C# 桥重新编译后哈希也是 `0x2ac4c55ea3739a9a`。
+  查法见 §6 第 8 条。上一次推送（`a839671`，2026-11-30）的 Apple Silicon 那一列在 902 秒后
+  被取消、矩阵被跳过，原因没有查到（日志已过期）；这一次同一列 45 秒跑完。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -166,19 +174,18 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 第一版（武器槽 7：朝瞄准方向甩钩，沿直线把虫子拉过去，一回合一次，不结束回合）；内容经
 `Welcome` 下发（`roomd -rules`）。`matchd -rules` 启动前用同一模拟器验证并保留副本，每个房间
 加载这份规则，开发脚本用 `RULES` 指定文件。 `sim-dev` 显示账号；Steam 平台的
-服务端。据上一次的记录，GitHub Actions 上全绿（含 darwin 的那一格）—— 那次查的是哪个
-提交没有记下来，这次交接**没有重新查**（本机没有 `gh`，查法见 §6 第 8 条）；本地多出来的
-那几个提交（bot 那六刀和交接）也还没进过 CI。
+服务端。2026-12-14 推送之后，GitHub Actions 对 `0352cdc` 全绿（含 Apple Silicon 那一列、
+12 格矩阵和 PostgreSQL 上的账号测试），见 §3。
 
 **还没开发的**（按大小排）：
 
 1. **客户端。** `SimMatch` 已经能经原生插件开本地局、发送输入、读取 `RenderView` 和
    地形脏矩形。Windows 独立 C# 宿主跑完 900 tick，得到 3 次地形更新和基线哈希
-   `0x5ff25e9b7c0b34c6`（绳索进武器表之前量的；之后重跑应是 `0x2ac4c55ea3739a9a`，
-   桥没有重新验过）。目前是手写 ABI 绑定，启动会校验版本和结构大小。
+   `0x2ac4c55ea3739a9a`（2026-12-14 在 GitHub Actions 的 Windows 列上重新编译后量的，
+   含绳索那两个改了名字的镜像字段）。目前是手写 ABI 绑定，启动会校验版本和结构大小。
    Unity 编辑器导入、热座场景、纹理上传、客户端联机、界面、美术和音频待做。
-   测试入口为 `./scripts/unity-bridge-smoke.ps1`，已加入 GitHub Actions 的 Windows 列，
-   这次只在本机运行过。开发窗口已有回放功能。
+   测试入口为 `./scripts/unity-bridge-smoke.ps1`，已加入 GitHub Actions 的 Windows 列。
+   开发窗口已有回放功能。
 2. **Steam 接入的另一半。** 服务端那一半做了，只在假 Steam API 上测过；客户端拿票
    （Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key。
 3. **服务端的几处简化版**：一局一个 `roomd` 进程（不是多房间 + gRPC `StartBattle`）；
@@ -211,7 +218,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 +9,640、少淹死 60 只 —— 方向一样，净伤害的增幅只有粗网格上的三分之一到七成。代价：
 默认网格上不算应着一次决策约 0.1 秒，算应着的回合约 0.2–0.3 秒（release，本机）。
 默认没有开：粗网格上量出来是正的，但默认网格上净伤害只多 5–9%、一次决策的时间是
-两到三倍，远端 runner 上的耗时没量。
+两到三倍。GitHub 的 Linux runner 上联机 bot 开着应着时一次决策最长 83 / 78 ms
+（闸表第 41 条，2026-12-14），和本机同一个量级。
 和位置价值一起开也量了（两边都算回击、只差位置权重，粗网格，每组 256 局）：经典图
 净伤害 +219，岛屿图 −217（水面抬到 440 是 −775，直落距离是 −505）。比只开位置价值时
 （+23、−832、−1,431、−556）亏得少，但没有翻正，自己淹死的也没有变少；位置价值继续默认关。
@@ -269,6 +277,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 117 tick 逐字节相同 / `replay 468 bytes`、`roomd -sizes` 62 个导出）、闸表 41 条全过
 （`mixed` 两种构建都在 `0x2ac4c55ea3739a9a`；第 39 条两席最大决策耗时 42 / 52 ms、思考后最多落后
 17 / 23 tick；第 41 条 75 / 77 ms、35 / 35 tick）。**wasm 那两列从此每一格都跑一次绳索路径。**
+同一遍闸表在 GitHub 的 Linux runner 上（`0352cdc`）也全过：第 39 条两席最大决策耗时 48 / 47 ms、
+思考后最多落后 23 / 23 tick；第 41 条 83 / 78 ms、35 / 35 tick —— 和本机同一个量级。
 没有做的验证：新测试和改过的计数没有做变异验证；落空、拉过去之后的落地伤害、一回合第二根绳
 这三条仍然只在 `cargo test` 里跑过。
 
@@ -285,7 +295,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
    ~~同伤害排序并换边复测~~ ✅、~~把固定角度基线接入 GitHub Actions~~ ✅、
    ~~落水距离对照~~ ✅、~~撮合规则配置~~ ✅、~~录像自带内容~~ ✅、
    ~~撮合录像归档~~ ✅、~~开发窗口回放~~ ✅、~~武器数值文本配置~~ ✅、
-   ~~托管 bot 前奏开关~~ ✅、~~对手应着（一层，默认关）~~ ✅、~~绳索（第一版）~~ ✅。
+   ~~托管 bot 前奏开关~~ ✅、~~对手应着（一层，默认关）~~ ✅、~~绳索（第一版）~~ ✅、
+   ~~剧本里甩一次绳~~ ✅、~~推送并在远端验证~~ ✅（`0352cdc`，GitHub Actions 全绿）。
    用户已同意继续按交接顺序推进。
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的）：
@@ -295,13 +306,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   matchd → apid → roomd 端到端结算链路没有测试。
 - bot（清单在 `README.md`「位置价值 → 待验证」）：同伤害排序还可以量其他权重和水位 452。
   两条闸
-  （数淹死、抬高水面）和"墙后"那条闸的变异验证；`bot-seat --preludes` 在 qemu / CI runner
-  上的耗时（第 39 条现在把每个席位的最大决策耗时、最大锁步落后量和思考后落后量写进日志）；
-  新增的 GitHub Actions 基线步骤尚未在远端 runner 上运行。
+  （数淹死、抬高水面）和"墙后"那条闸的变异验证。~~`bot-seat --preludes` 在 CI runner 上的
+  耗时~~ ✅ 2026-12-14 在 GitHub 的 Linux runner 上量到一次（第 39 条 48 / 47 ms、思考后落后
+  23 / 23 tick）；~~GitHub Actions 的基线步骤~~ ✅ 同一次跑过（16 胜 0 负）。qemu 下的耗时没量。
   对手应着（清单在 `README.md`「对手的应着 → 待验证」）：粗网格（1,024 局）和默认网格
   （每格 512 局）上量过胜负，默认网格上胜场基本对半；"细网格上增幅为什么小"只是一个
-  解释，没有逐局核对；耗时只在本机量过（约 0.2–0.3 秒一次），远端 runner 上没量；
-  联机那一侧的开关（闸表第 41 条）只在本机 480 Hz 下跑过，它的非空性只钉"至少搜过
+  解释，没有逐局核对；离线量具的耗时只在本机量过（约 0.2–0.3 秒一次），联机 bot 在
+  Linux runner 上的一次决策最长 83 / 78 ms（闸表第 41 条）；它的非空性只钉"至少搜过
   一次回击"；那条手搭场景的闸只做过"把 `reply` 关掉就红"的变异。
 - 绳索（2026-12-14，清单在 `README.md`「绳索 → 待验证」）：`tests/rope.rs` 的 9 条没有做
   变异验证；wasm 那一列现在经 golden 剧本的回合 4 跑一次绳索（钩住、沿直线拉、身体撞上
@@ -309,7 +320,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   `cargo test` 里跑过；为剧本里那根绳加的 `golden_covers_the_rope` 和改过的
   `the_script_actually_does_something` 没有做变异验证；
   手感数值（`rope_len = 320`、`rope_speed = 4`）是占位；sim-dev 里那条绳没有在窗口里
-  实际甩过；C# 桥的 `WormView.Flying` / `TurnView.RopeUsed` 改了镜像字段名，没有重新编译。
+  实际甩过。~~C# 桥改了镜像字段名之后没有重新编译~~ ✅ 2026-12-14 在 GitHub Actions 的
+  Windows 列上重新编译并跑完 900 tick，哈希 `0x2ac4c55ea3739a9a`。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -328,7 +340,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 7. **`bot-seat` 按想之前的 tick 盖戳会被 `BadStamp`**：已修成想完先 `poll`、从最新许诺往后盖。
 8. **开发机上没有 PostgreSQL**（用户的决定）。PG 测试本机跳过、CI 里 `PG_REQUIRED=1`
    让缺席判失败。CI 结果要用存好的 GitHub 凭据读 API（token 写进 `mktemp` 的
-   `curl -K` 配置、不进 argv、不打印、用完删）。
+   `curl -K` 配置、不进 argv、不打印、用完删）。本机没有 `gh`；匿名读 API 会很快撞限额
+   （按 IP 计）。2026-12-14 的做法：`printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
+   拿到推送用的那个凭据，`password=` 那一行只写进 mktemp 配置里的
+   `header = "Authorization: Bearer …"`；先读 `/actions/runs?per_page=…` 找到本次推送的
+   运行，再读 `/actions/runs/<id>/jobs`，每个作业的日志在 `/actions/jobs/<id>/logs`
+   —— 它重定向到一个短期签名的地址，那一跳不带凭据。作业日志过一段时间就取不到了
+   （`BlobNotFound`），要查就趁早。
 9. **改了 sim 之后跑闸表前，wasm 和原生 release 两样都要重编**（`room-check` / `bot-seat`）。
    只重编 wasm 的话，`mixed` 起的一串闸全红，日志里是 `Hello says behavior=<旧哈希>` +
    `BehaviorSkew` —— 看起来像协议坏了，其实是二进制旧了。
@@ -385,9 +403,9 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 
 **bot 方向的下一刀**（都不碰 `sim`，golden 不变）：
 
-1. **评估托管前奏成本**：服务已支持显式开启。要评估是否改默认值，先在 CI runner 上
-   看第 39 条的完成情况、最大决策耗时和思考结束时的落后量。本机两次样本的落后量
-   有明显波动，当前数据只覆盖 Windows。
+1. **评估托管前奏成本**：服务已支持显式开启。2026-12-14 在 GitHub 的 Linux runner 上
+   量到一次（第 39 条：两席最大决策耗时 48 / 47 ms、思考后最多落后 23 / 23 tick），和本机
+   同一个量级。要不要把它改成默认开是用户的决定；数据只有 runner 上的一个样本。
 2. ~~对手应着~~ ✅（`BotConfig::reply`，默认关；`bot-match` 上量出来是正的，见 §5）。
    接下来值得做的两步，按顺序：(a) ~~在默认网格上量~~ ✅（`bot-match --fine`：方向一样、
    净伤害的增幅只有粗网格上的三分之一到七成，一次决策 0.2–0.3 秒）；
@@ -395,8 +413,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
    `BOT_REPLY=1`；闸表第 41 条，本机 41 条全过）；
    (c) 再定默认值和默认预算（`search_size` 默认配置开着应着是 11,488；联机的 bot 用的是
    粗网格，那张网格上应着量出来是 560 : 464，一次决策从 988 次推演涨到平均约 2,200 次，
-   本机最长 83 ms）。建议：先在 CI runner 上看第 39、41 条的耗时，再决定托管 bot 要不要
-   默认开着。
+   本机最长 83 ms）。Linux runner 上第 41 条是 83 / 78 ms（第 39 条 48 / 47 ms），
+   和本机同一个量级。要不要让托管 bot 默认开着应着是用户的决定。
    ~~两项一起开着量位置价值~~ ✅（和应着一起开：岛屿图上亏得少了，−832 → −217，
    没有翻正；位置价值继续默认关）。剩下那一部分为什么亏没有逐局看。
 3. ~~绳索~~ ✅ 第一版（2026-12-14，见 §5 和 `README.md`「绳索」）。做成了**瞄准 + 力度**的
@@ -432,7 +450,7 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
 900 tick，两种格式都做了逐 tick 回放测试。桌面回放按键还未做实机验证。
 交接前 Rust 测试 203 项通过、2 项忽略，格式、Clippy、Go 静态检查和 Go 测试
 通过。上一轮的原生和两条 WASM 路径 900 tick 基准一致。本机的 PostgreSQL
-用例依赖 `PG_TEST_URL`，远端 CI 和 PostgreSQL 测试仍待验证。
+用例依赖 `PG_TEST_URL`；远端 CI 和 PostgreSQL 测试 2026-12-14 在 `0352cdc` 上通过（§3）。
 
 ## 9. 换模型 / 换工具要知道的
 
