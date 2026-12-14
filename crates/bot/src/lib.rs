@@ -13,6 +13,10 @@
 //! 搜索分两层：站着打一遍**整张网格**，再给每个前奏在落点上打一遍**粗网格**。
 //! 只有某个落点上最好的一炮严格好过站着打的最好一炮，才动。
 //!
+//! 第三层默认关着（[`BotConfig::reply`]）：前两层只算"我这一炮值多少"，没算
+//! "动出去之后对手回我一发值多少"。开着时每个决赛着法都替对手搜一遍它最好的
+//! 回击，按净收益重新比一次。
+//!
 //! ## 为什么是 rollout 搜索，而不是解弹道
 //!
 //! 带风 + 可破坏地形的弹道**没有闭式解**（ARCHITECTURE §8.5）。风每回合
@@ -84,7 +88,7 @@ use sim::trig::ANGLE_STEPS;
 use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
 use sim::undo::UndoLog;
 use sim::weapon::MAX_WEAPONS;
-use sim::worm::{team_of, MAX_WORMS, WORM_H, WORM_HALF_W};
+use sim::worm::{team_of, MAX_TEAMS, MAX_WORMS, WORM_H, WORM_HALF_W};
 use sim::{sim_step_speculative, EventKind, EventSink, Scratch, State};
 
 pub mod driver;
@@ -256,6 +260,7 @@ impl<'a> Arena<'a> {
                 undo: self.undo,
                 seat: self.seat,
                 net: 0,
+                taken: [0; MAX_TEAMS],
                 overflowed: false,
             };
             f(&mut r)
@@ -276,6 +281,8 @@ pub struct Rollout<'r> {
     undo: &'r mut UndoLog,
     seat: u8,
     net: i32,
+    /// 每一队在这一段里挨了多少（伤害 + [`KILL_BONUS`]）。[`Rollout::taken`]。
+    taken: [i32; MAX_TEAMS],
     overflowed: bool,
 }
 
@@ -307,7 +314,9 @@ impl Rollout<'_> {
             }
             // 队伍归属**问 sim**（`worm::team_of`），不自己算 `slot % MAX_TEAMS`
             // —— 派生数据只有一份实现（§4.1）。
-            let delta = if team_of(slot) == self.seat {
+            let team = team_of(slot);
+            self.taken[team as usize] = self.taken[team as usize].saturating_add(gain);
+            let delta = if team == self.seat {
                 gain.saturating_mul(SELF_PENALTY).saturating_neg()
             } else {
                 gain
@@ -325,11 +334,35 @@ impl Rollout<'_> {
         }
     }
 
+    /// 到目前为止每一队挨了多少：伤害，加上死掉那一只的 [`KILL_BONUS`]。
+    ///
+    /// [`Rollout::score`] 是它替 `seat` 那一队折好的净收益。要问**另一队**在同一
+    /// 段里的账（对手的应着值多少，见 [`BotConfig::reply`]），取两次相减再用
+    /// [`net_of`] 折 —— 净收益是每一项的和，所以差的净收益等于净收益的差。
+    #[inline]
+    pub fn taken(&self) -> [i32; MAX_TEAMS] {
+        self.taken
+    }
+
     /// 这一段投机到目前为止存下了几块瓦片（`sim::undo::TILE_COUNT` 共 128）。
     #[inline]
     pub fn tiles_saved(&self) -> u32 {
         self.undo.tiles_saved()
     }
+}
+
+/// `team` 这一队看着一份"每队挨了多少"的账，净收益是多少：别的队挨的，
+/// 减去自己队挨的 [`SELF_PENALTY`] 倍。和 [`Rollout::score`] 对 `seat` 那一队
+/// 算出来的是同一个数。
+fn net_of(taken: [i32; MAX_TEAMS], team: u8) -> i32 {
+    taken.iter().enumerate().fold(0, |net, (t, &d)| {
+        let mine = t as u8 == team;
+        net.saturating_add(if mine {
+            d.saturating_mul(SELF_PENALTY).saturating_neg()
+        } else {
+            d
+        })
+    })
 }
 
 // ── 配置 ────────────────────────────────────────────────────────
@@ -385,6 +418,17 @@ pub struct BotConfig {
     pub position_weight: u16,
     /// 位置评估使用到最近可直落水面的距离。默认使用脚底到水面的高度。
     pub water_drop_distance: bool,
+    /// 挑出决赛着法之后，把**对手接着能回多少**算进去：净收益 = 自己这一炮的
+    /// 伤害 − 对手下一发的最好净收益（[`threat`]）。`false`（默认）= 只按
+    /// 自己这一炮的伤害比。
+    ///
+    /// 前两层看不到的是动出去的代价：站到没有遮挡的地方，打得到对面，对面也
+    /// 打得到我。开着时进决赛的是站着打的最好一个、和每个前奏在落点上最好的
+    /// 一个；每一个都替对手在它自己站着打的整张网格上搜一遍回击
+    /// （[`reply_grid`]）。代价是每个决赛着法各多一遍整张网格的推演，而且每一发
+    /// 都得先把自己的着法从头重放（[`BotConfig::preludes`] 上面有同一条理由）——
+    /// 赢不了前面那一个的决赛者不搜，[`search_size`] 把剩下的上限算在内。
+    pub reply: bool,
 }
 
 impl Default for BotConfig {
@@ -418,6 +462,8 @@ impl Default for BotConfig {
             preludes: true,
             position_weight: POSITION_WEIGHT,
             water_drop_distance: false,
+            // 默认关：开着的胜负要量过才改默认值（`bot-match --reply --foe-reply off`）。
+            reply: false,
         }
     }
 }
@@ -556,13 +602,18 @@ pub struct Report {
     pub nodes: u32,
     /// 因为事件溢出而弃掉的候选数（见 [`Score::Unknown`]）。
     pub unknown: u32,
-    /// 这次搜索一共多少次推演：站着打的那一遍整张网格，加上前奏那一层
-    /// （[`search_size`]）。`nodes < candidates` ⇒ 预算截断了搜索。
+    /// 这次搜索一共多少次推演：站着打的那一遍整张网格，加上前奏那一层，再加上
+    /// 应着那一遍的上限（[`search_size`]）。**没开应着时** `nodes < candidates`
+    /// ⇒ 预算截断了搜索；开着时应着那一遍会跳过赢不了的决赛者，截断要看
+    /// [`Report::budget_exhausted`]。
     pub candidates: u32,
     /// 单次推演存下过的最多瓦片数。
     pub tiles_peak: u32,
     /// 选中候选的伤害得分。
     pub best: Option<i32>,
+    /// 挑中的那一步之后，对手最好的一发值多少（[`threat`]）。只有这一步是算着
+    /// 应着（[`BotConfig::reply`]）挑出来的才有值。
+    pub threat: Option<i32>,
     pub chosen: Option<Candidate>,
     /// 这一次发出去的是**前奏**，不是开火。开火要等虫子落稳、下一次调用
     /// （那时前奏只允许 `None`，见 [`BotMemory`]）。
@@ -649,13 +700,18 @@ pub fn decide(
     // 要配置开着，**而且这个回合还没动过**（[`BotMemory`]）—— 落稳之后重新想
     // 的那一次只剩站着打，否则它会再想"跳一下更好"，一直跳到回合超时。
     let mut landing: Option<(CandidateRank, Candidate)> = None;
+    // 每个前奏在它落点上最好的那一炮。合成 `landing`（见下），开着应着时它们
+    // 各自还是一名决赛者（[`reply_pass`]）。
+    let mut per_prelude: [Option<(CandidateRank, Candidate)>; PRELUDES.len()] =
+        [None; PRELUDES.len()];
+    let mut coarse = Vec::new();
     if cfg.preludes && !mem.used && !rep.budget_exhausted {
-        let mut coarse = coarse_grid(arena.view(), cfg);
+        coarse = coarse_grid(arena.view(), cfg);
         rep.candidates += PRELUDES.len() as u32 * coarse.len() as u32;
         if let Order::Shuffled(seed) = cfg.order {
             shuffle(&mut coarse, seed ^ 0x5EED);
         }
-        'preludes: for prelude in PRELUDES {
+        'preludes: for (slot, prelude) in PRELUDES.into_iter().enumerate() {
             for g in coarse.iter() {
                 if exhausted(cfg.budget, rep.nodes, t0) {
                     rep.budget_exhausted = true;
@@ -668,11 +724,38 @@ pub fn decide(
                     Some(v) => {
                         // 每个前奏都记下它**落点上最好的一炮**；分数一样时留着
                         // 先看过的那个（跳在走前面，短走在长走前面）。
-                        if landing.is_none_or(|(b, _)| v > b) {
-                            landing = Some((v, c));
+                        if per_prelude[slot].is_none_or(|(b, _)| v > b) {
+                            per_prelude[slot] = Some((v, c));
                         }
                     }
                 }
+            }
+        }
+        // 各前奏里最好的那一个。同分时先看过的优先 —— 和逐个候选比较是同一条规则。
+        landing = per_prelude
+            .iter()
+            .copied()
+            .flatten()
+            .reduce(|kept, v| if v.0 > kept.0 { v } else { kept });
+    }
+
+    // ── 第三层（默认关）：对手的应着 ────────────────────────────
+    //
+    // 前两层比的是"我这一炮值多少"，没比"动出去之后对手回我一发值多少"：
+    // 站到没有遮挡的地方，打得到对面，对面也打得到我。开着 `reply` 时，站着打
+    // 的最好一个和每个前奏在落点上最好的一个进决赛，各带着对手的回击重新比一次。
+    let mut arbitrated: Option<(CandidateRank, Candidate)> = None;
+    let searched = cfg.preludes && !mem.used && !coarse.is_empty() && !rep.budget_exhausted;
+    if cfg.reply && best.is_some() && searched {
+        let mut finalists: Vec<(CandidateRank, Candidate)> = best.into_iter().collect();
+        finalists.extend(per_prelude.into_iter().flatten());
+        if finalists.len() > 1 {
+            rep.candidates += finalists.len() as u32 * reply_grid(arena.view(), cfg).len() as u32;
+            // 预算中途用完时它是 `None`：半遍应着比没有更糟（见 `reply_pass`），
+            // 照前两层的规则走。
+            if let Some((v, c, threat)) = reply_pass(arena, &mut finalists, cfg, &mut rep, t0) {
+                rep.threat = Some(threat);
+                arbitrated = Some((v, c));
             }
         }
     }
@@ -680,14 +763,16 @@ pub fn decide(
     rep.tiles_peak = arena.tiles_peak();
     rep.millis = t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
 
-    // 动不动：某个前奏落点上最好的一炮（**粗网格**上的），要严格好过站着打的
-    // 最好一炮（**整张网格**上的）。两张网格一粗一细是故意的：粗的那张要赢得过
-    // 细的那张，于是"站着打得差不多"的时候 bot 不动 —— 动一步要多花几十个
-    // tick，还要在真实落点上重新搜一遍。
-    let move_first = landing.is_some_and(|(v, _)| best.is_some_and(|(b, _)| v > b));
+    // 动不动。算过应着：净收益最大的那一个（站着打的那个也在名单里；平局归它，
+    // 见 `reply_pass`）。没算（关着，或者预算不够算完）：某个前奏落点上最好的一炮
+    // （**粗网格**上的），要严格好过站着打的最好一炮（**整张网格**上的）。
+    // 两张网格一粗一细是故意的：粗的那张要赢得过细的那张，于是"站着打得差不多"
+    // 的时候 bot 不动 —— 动一步要多花几十个 tick，还要在真实落点上重新搜一遍。
+    let pick = arbitrated.or_else(|| landing.filter(|(v, _)| best.is_some_and(|(b, _)| *v > b)));
+    let move_first = pick.is_some_and(|(_, c)| c.prelude != Prelude::None);
 
     if move_first {
-        let (v, c) = landing.expect("move_first was just checked against landing");
+        let (v, c) = pick.expect("move_first was just checked against pick");
         rep.best = Some(v.damage);
         rep.chosen = Some(c);
         // 只发前奏。开火等落稳之后下一次调用 —— 那时它在真实局面（而不是
@@ -826,16 +911,135 @@ fn coarse_grid(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
 
 /// 一次不被预算截断的搜索要推演多少次 —— [`Budget::Nodes`] 数的就是这个。
 ///
-/// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格。
-/// 默认预算必须等于默认配置的这个数
+/// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格，再加上
+/// （前奏和 [`BotConfig::reply`] 都开着时）应着那一遍的**上限**：每个决赛着法
+/// （站着打的最好一个，加上每个前奏的最好一个）各把对手的整张网格搜一遍
+/// （[`reply_grid`]）。赢不了的决赛者不搜（见 [`reply_pass`]），所以实际用到的
+/// 比它少。默认预算必须等于默认配置的这个数
 /// （`tests/bot.rs::the_default_budget_covers_the_default_search`）。
 pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     let plain = candidates(state, cfg).len() as u32;
-    if cfg.preludes {
-        plain + PRELUDES.len() as u32 * coarse_grid(state, cfg).len() as u32
-    } else {
-        plain
+    if !cfg.preludes {
+        return plain;
     }
+    let coarse = coarse_grid(state, cfg).len() as u32;
+    let mut n = plain + PRELUDES.len() as u32 * coarse;
+    if cfg.reply {
+        n += (1 + PRELUDES.len() as u32) * reply_grid(state, cfg).len() as u32;
+    }
+    n
+}
+
+/// 替对手搜回击用的网格：它站着打的整张网格，不要目标列的武器。
+///
+/// 不用 [`coarse_grid`]：粗网格是给**自己的**前奏排序用的，漏掉一发好炮只是
+/// 少一个"值得动"的理由，落点上有整张网格兜底。回击没有兜底 —— 漏掉的那一发
+/// 就是真的会挨的那一发，于是"动出去会挨打"被算成"不会"。手搭的场景里量过：
+/// 敌人站在平台上打台阶上的虫子，细网格找得到 45 + 击退，粗网格只找到 0–20。
+fn reply_grid(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
+    grid(state, cfg, false)
+}
+
+/// `team` 这一队现在这一发最好能打出多少净收益（和 [`Rollout::score`] 同一把尺子：
+/// 别的队挨的伤害和击杀奖励，减去自己队挨的两倍）。在它自己站着打的整张网格上搜
+/// （[`reply_grid`]），不含要目标列的武器 —— 和 [`BotConfig::reply`] 给对手打分
+/// 用的是同一遍搜索。
+///
+/// 最小是 0：对手总可以不开火。轮不到 `team` 瞄的时候返回 `None`。
+///
+/// 单独拿出来是给闸量"站在那个位置上到底打不打得到"（`tests/bot.rs`）。
+pub fn threat(arena: &mut Arena<'_>, team: u8, cfg: &BotConfig) -> Option<i32> {
+    if !arena.view().turn.accepts_from(team) {
+        return None;
+    }
+    let mut best = 0;
+    for g in reply_grid(arena.view(), cfg) {
+        if let Some(net) = arena.rollout(|r| shoot(r, g, team, cfg)) {
+            best = best.max(net);
+        }
+    }
+    Some(best)
+}
+
+/// 应着那一遍（[`BotConfig::reply`]）。`finalists` 是决赛名单，**会被重新排序**。
+///
+/// 返回按"净收益 = 自己的伤害 − 对手的回击"挑出的那一个，和它带着的回击。
+/// 对手的回击是 [`threat`]：自己的着法走完之后，轮到的那一队在它自己的网格上
+/// 最好的一发（[`reply_grid`]）。对面没有回合可打（一局已经结束，或者回合没让
+/// 出去）的话回击是 0。
+///
+/// 净收益打平时选**不动的**那一个：回击是在一张网格上搜出来的，只会比对手
+/// 真能打出来的少（它还能先动一步再打），于是"算下来正好扯平"的一步多半是
+/// 亏的；何况动一步本身要花掉回合里的时间。
+///
+/// 预算在中途用完就返回 `None`（`budget_exhausted` 已经置上）。半遍应着比没有
+/// 更糟：先评的几个带着回击、后面的当作 0，等于系统性地偏爱排在后面的着法。
+fn reply_pass(
+    arena: &mut Arena<'_>,
+    finalists: &mut [(CandidateRank, Candidate)],
+    cfg: &BotConfig,
+    rep: &mut Report,
+    t0: Instant,
+) -> Option<(CandidateRank, Candidate, i32)> {
+    let seat = arena.seat();
+    let grid = reply_grid(arena.view(), cfg);
+    // 伤害高的在前。第一个一定评完；后面的只要"就算一下也打不中它"也赢不了前面
+    // 的某一个，就不用评 —— 多数局面里动一步伤害差不多，这一句省掉的是大头。
+    finalists.sort_by_key(|f| std::cmp::Reverse(f.0));
+    // (净收益, 是不是站着打的)：站着打的赢下每一场平局。
+    let mut best: Option<(i32, bool, CandidateRank, Candidate)> = None;
+    for &(rank, c) in finalists.iter() {
+        if best
+            .as_ref()
+            .is_some_and(|&(net, _, _, _)| rank.damage <= net)
+        {
+            continue;
+        }
+        let foe = arena.rollout(|r| {
+            let mut left = cfg.max_rollout_ticks.max(1);
+            play(r, c, seat, &mut left);
+            let v = r.view();
+            let next = team_of(v.turn.worm as usize);
+            (next != seat && v.turn.accepts_from(next)).then_some(next)
+        });
+        let mut threat = 0;
+        if let Some(foe) = foe {
+            for g in grid.iter() {
+                if exhausted(cfg.budget, rep.nodes, t0) {
+                    rep.budget_exhausted = true;
+                    return None;
+                }
+                rep.nodes += 1;
+                // 每一发都得先把自己的着法从头重放一遍才轮得到它：`UndoLog` 不能
+                // 嵌套，推演只能从根节点一条道走到底（`play` 上面有同一条理由）。
+                let reply = arena.rollout(|r| {
+                    let mut left = cfg.max_rollout_ticks.max(1);
+                    play(r, c, seat, &mut left).known()?;
+                    let before = net_of(r.taken(), foe);
+                    shoot(r, *g, foe, cfg).map(|after| after.saturating_sub(before))
+                });
+                match reply {
+                    Some(net) => threat = threat.max(net),
+                    None => rep.unknown += 1,
+                }
+                // 回击已经大到让它赢不了前面那一个：剩下几发不用看。
+                if let Some(&(net, _, _, _)) = best.as_ref() {
+                    if threat >= rank.damage - net {
+                        break;
+                    }
+                }
+            }
+        }
+        let net = rank.damage.saturating_sub(threat);
+        let standing = c.prelude == Prelude::None;
+        if best.as_ref().is_none_or(|&(kept, kept_standing, _, _)| {
+            net > kept || (net == kept && standing && !kept_standing)
+        }) {
+            best = Some((net, standing, rank, c));
+        }
+    }
+    let (net, _, rank, c) = best?;
+    Some((rank, c, rank.damage - net))
 }
 
 /// 按字段顺序比较。只有伤害得分相同，位置增益才决定先后。
@@ -933,6 +1137,26 @@ fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
         tick(left, r, &[]);
     }
     r.score()
+}
+
+/// 替 `team` 不带前奏地打一发，返回这一发值多少净收益（[`net_of`] 的口径）。
+/// 事件溢出时伤害数不完整，返回 `None`。
+///
+/// [`Rollout::score`] 折的是竞技场席位那一边的账；应着要的是**对面**的，
+/// 所以这里不读它，读每队各挨了多少。
+fn shoot(r: &mut Rollout<'_>, g: Candidate, team: u8, cfg: &BotConfig) -> Option<i32> {
+    let mut left = cfg.max_rollout_ticks.max(1);
+    play(
+        r,
+        Candidate {
+            prelude: Prelude::None,
+            ..g
+        },
+        team,
+        &mut left,
+    )
+    .known()?;
+    Some(net_of(r.taken(), team))
 }
 
 // ── 位置价值 ────────────────────────────────────────────────────

@@ -270,7 +270,8 @@ impl Msg {
             ],
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
+                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off] \
+                 [--position-weight N] [--reply] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
@@ -283,7 +284,9 @@ impl Msg {
                  least as many games and deal at least as much damage.\n\
                  --foe-position-weight N makes the opponent the same bot with\n\
                  another position weight: that run measures the position term\n\
-                 alone.\n\
+                 alone. --reply has the bot under test weigh the opponent's best\n\
+                 answer before moving; --foe-reply on|off makes the opponent the\n\
+                 same bot with that switch set the other way.\n\
                  \n\
                  --islands plays maps with water: only there does standing near\n\
                  the water cost something. --water-y N puts the water line at\n\
@@ -296,7 +299,8 @@ impl Msg {
                  reproduce is the intents it emits -- not the thinking behind them.\n\
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
-                 [--vs baseline|old | --foe-position-weight N] [--position-weight N] \
+                 [--vs baseline|old | --foe-position-weight N | --foe-reply on|off] \
+                 [--position-weight N] [--reply] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
@@ -306,7 +310,8 @@ impl Msg {
                  --vs old 是上一版的 bot（开火前不动、分数只看伤害）：新 bot\n\
                  的胜场不能少于它，打出的伤害也不能少于它。--foe-position-weight N\n\
                  让对手变成同一个 bot、只换一个位置价值的权重：那一跑量的是\n\
-                 位置价值这一项本身。\n\
+                 位置价值这一项本身。--reply 让受测的 bot 在动之前先算对手最好的一发\n\
+                 回击；--foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  \n\
                  --islands 打有水的岛屿图：只有在那上面，「站在水边」才是一件有\n\
                  代价的事。--water-y N 把水面挪到第 N 行（岛屿图上默认是 472，\n\
@@ -318,9 +323,9 @@ impl Msg {
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
             ],
             Msg::MatchBothFoes => [
-                "^ --vs and --foe-position-weight each choose the opponent: give \
-                 only one of them.",
-                "↑ --vs 和 --foe-position-weight 都是选对手的：只能给其中一个。",
+                "^ --vs, --foe-position-weight and --foe-reply each choose the \
+                 opponent: give only one of them.",
+                "↑ --vs、--foe-position-weight 和 --foe-reply 都是选对手的：只能给其中一个。",
             ],
             Msg::MatchBadWater => [
                 "^ --water-y needs a row inside the world (1..{1}); got {0}.",

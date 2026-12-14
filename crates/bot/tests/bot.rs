@@ -627,6 +627,41 @@ enum WayUp {
 /// 武器表取 `m2_default`，但**摘掉空袭和传送**：这两把不看视线，留着的话敌人
 /// 从坑底也打得着，这个场景就什么都没验。
 fn wall_scene(way_up: WayUp) -> Box<State> {
+    wall_scene_at(way_up, 300)
+}
+
+/// [`wall_scene`]，但槽 0 的虫子摆在第 `x` 列（从顶上落到第一块实地）。
+/// `300` 是坑底；`265` 是台阶顶上（[`WayUp::Ledge`]）—— 后空翻上去之后的那个位置。
+fn wall_scene_at(way_up: WayUp, x: i32) -> Box<State> {
+    built_scene(way_up, x, 620, None)
+}
+
+/// "掩体"场景：和 [`wall_scene`] 同一个坑、同一堵墙、同一个台阶，但敌人站在
+/// **和台阶一样高的平台**上（`x ≥ 420`，顶在 y = 370）。
+///
+/// ```text
+///        ┌──────┐                                  ← 敌人 B（平台上）
+///        │ 台阶 │      ┌────────┐      ┌───────────┴─────────────
+///        └──────┘      │  墙     │      │
+/// ═════════════════════│         │══════╧═════════════════════════════
+/// ```
+///
+/// 平台和台阶一样高，中间那堵墙的顶（y = 371）比两者都低一行：敌人从平台上打出来、
+/// 差不多平飞的炮越过墙顶，打得到台阶顶上的虫子。坑底还是打不出去（墙比坑底高
+/// 30 行）。于是"上了台阶"在两边账上的意思是：我打得到它，它也打得到我。
+fn cover_scene(enemy_x: i32) -> Box<State> {
+    cover_scene_at(enemy_x, 300)
+}
+
+/// [`cover_scene`]，但槽 0 的虫子摆在第 `x` 列（`300` 是坑底，`277` 是后空翻之后
+/// 落在台阶上的位置附近）。
+fn cover_scene_at(enemy_x: i32, x: i32) -> Box<State> {
+    built_scene(WayUp::Ledge, x, enemy_x, Some(420))
+}
+
+/// 手搭场景的共同部分：平地、墙、上去的路；槽 0 摆在第 `x` 列，槽 1 摆在第 `enemy_x` 列。
+/// `plateau` 是 `Some(x0)` 时，再在 `x ≥ x0` 上盖一块顶在 y = 370 的平台（[`cover_scene`]）。
+fn built_scene(way_up: WayUp, x: i32, enemy_x: i32, plateau: Option<i32>) -> Box<State> {
     let mut st = zeroed_box::<State>();
     let mut sp = SimSpec::m0_default(0x5EED_0001);
     sp.wind_max = Fx::ZERO;
@@ -635,6 +670,9 @@ fn wall_scene(way_up: WayUp) -> Box<State> {
     let (w, h) = (TW as i32 - 1, TH as i32 - 1);
     fill_rect(&mut st.terrain, 0, w, 401, h); // 平地
     fill_rect(&mut st.terrain, 304, 380, 371, 400); // 墙
+    if let Some(x0) = plateau {
+        fill_rect(&mut st.terrain, x0, w, 370, 400);
+    }
     match way_up {
         WayUp::Ledge => fill_rect(&mut st.terrain, 240, 289, 370, 400),
         WayUp::Stairs => {
@@ -652,9 +690,9 @@ fn wall_scene(way_up: WayUp) -> Box<State> {
     st.weapons = WeaponTable::m2_default();
     st.weapons.slots[5] = Weapon::DUD;
     st.weapons.slots[6] = Weapon::DUD;
-    assert!(st.worms[0].place(&st.terrain, &st.rules, 300, 100));
+    assert!(st.worms[0].place(&st.terrain, &st.rules, x, 100));
     st.worms[0].facing = 1;
-    assert!(st.worms[1].place(&st.terrain, &st.rules, 620, 100));
+    assert!(st.worms[1].place(&st.terrain, &st.rules, enemy_x, 100));
     st.worms[1].facing = -1;
 
     // 开局那一步：从 `init` 留下的 `Settling` 落进换手，轮到槽 0 ——
@@ -1287,6 +1325,194 @@ fn bot_match_rejects_unfinished_games_even_when_damage_and_wins_are_tied() {
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(report.contains("stalled 2"), "{report}");
     assert_eq!(output.status.code(), Some(1), "{report}");
+}
+
+// ── ⑨ 对手的应着 ─────────────────────────────────────────────────
+
+/// 算应着的配置：[`seeking`] 的网格，加上"动之前先看对手最好能回多少"
+/// （`BotConfig::reply`）。
+fn answering() -> BotConfig {
+    let mut cfg = seeking();
+    cfg.reply = true;
+    cfg
+}
+
+/// "掩体"场景（[`cover_scene`]），敌人的血是 `enemy_hp`。
+fn reply_scene(enemy_hp: u16) -> Box<State> {
+    let mut st = cover_scene(440);
+    st.worms[1].hp = enemy_hp;
+    st
+}
+
+/// "掩体"场景打一局：席位 0 是 bot（`cfg`），席位 1 是**会搜索的对手**
+/// （[`seeking`] 的网格，不先动、不算应着）。应着那一遍模拟的就是这样一个对手。
+///
+/// 固定角度的基线在这里不够格：它那半满力度的 45° 打不到台阶上，于是"动出去会挨打"
+/// 这件事在它手里不会发生，应着算得对不对都看不出来。
+fn reply_game(cfg: &BotConfig, enemy_hp: u16) -> (Box<State>, driver::Outcome) {
+    let foe = BotConfig {
+        preludes: false,
+        reply: false,
+        ..seeking()
+    };
+    let o = driver::play_from(
+        reply_scene(enemy_hp),
+        &[Seat::Bot(*cfg), Seat::Bot(foe)],
+        WALL_TICKS,
+    );
+    (reply_scene(enemy_hp), o)
+}
+
+/// 对手能回多少，是**站在它当时站的位置上真的搜一遍**量出来的。
+///
+/// 同一个"墙后"场景：虫子在坑底时打不到任何人（威胁 = 0），在台阶顶上就打得到了
+/// （威胁 > 0）。这一条钉的是 [`bot::threat`] 自己 —— 下面那条闸要是因为"应着恒为 0"
+/// 或者"恒为最大值"而红，这里的两个数说得出是哪一种。
+#[test]
+fn threat_is_measured_from_where_the_worm_stands() {
+    let cfg = seeking();
+    let measure = |st: &mut State| {
+        let (mut sc, mut ev, mut undo) = (
+            zeroed_box::<Scratch>(),
+            zeroed_box::<EventSink>(),
+            zeroed_box::<UndoLog>(),
+        );
+        let mut arena = Arena::new(st, &mut sc, &mut ev, &mut undo, 0);
+        bot::threat(&mut arena, 0, &cfg)
+    };
+    let mut pit = wall_scene(WayUp::Ledge);
+    assert_eq!(
+        measure(&mut pit),
+        Some(0),
+        "the worm in the pit can hit somebody -- the wall scene no longer hides it"
+    );
+    let mut ledge = wall_scene_at(WayUp::Ledge, 265);
+    assert!(
+        !mid_prelude(&ledge),
+        "the worm did not come to rest on the ledge"
+    );
+    assert!(
+        measure(&mut ledge).unwrap_or(0) > 0,
+        "the worm on the ledge cannot hit the enemy"
+    );
+}
+
+/// **不为小便宜送命**：动一步打得到的敌人，也打得到动过去的我 —— 值不值要看两边的账。
+///
+/// 场景是"掩体"（[`cover_scene`]）：坑底打不到敌人，后空翻上台阶就打得到 —— 一发
+/// 70 多，还把敌人从平台上轰出去老远。可台阶顶上没有遮挡，敌人（一个会搜索的 bot）
+/// 站在平台上回得一发：45，并把虫子从台阶上轰下去摔死。
+///
+/// 判据三半，少一半这条闸就什么都没验：
+///
+/// 1. **前提**（不算应着）：bot 动了、那一回合打掉了敌人的血，并且**死在对手的
+///    回合里**。最后这一件是量出来的，不是假设的 —— 它要是不成立（有人给台阶
+///    加了个顶），下面那一半会在"应着根本没起作用"的情况下变绿。
+/// 2. 算应着：第一个回合 bot **不动**，于是活过了对手的回合。坑底不是绝对安全：
+///    它挡得住平飞的炮，挡不住从天上掉下来的那一发（对手的细网格找得到）——
+///    所以这里比的是两边的账，不是"躲着就没事"。
+/// 3. **该动的时候照样动**：敌人的血只剩 1，同一炮就打得死它，一局到此结束，
+///    对手没有回合可打。这时 bot 还是动，而且敌人就死在第一个回合里。
+#[test]
+fn a_small_gain_does_not_lure_the_bot_out_of_cover() {
+    let (start, moved) = reply_game(&seeking(), 100);
+    let per_turn = driver::preludes_per_turn(&start, &moved);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&1),
+        "precondition broken: without the reply the bot does not move here (per turn: {per_turn:?})"
+    );
+    assert!(
+        damage_in_turn(&start, &moved, 1, 1) > 0,
+        "precondition broken: moving deals no damage"
+    );
+    assert_eq!(
+        moved.winner, 1,
+        "precondition broken: the enemy does not kill the bot on the ledge, \
+         so the reply would change nothing in this scene"
+    );
+
+    let (start, held) = reply_game(&answering(), 100);
+    let per_turn = driver::preludes_per_turn(&start, &held);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&0),
+        "the bot stepped out of cover for a gain the enemy answers (per turn: {per_turn:?})"
+    );
+    assert_ne!(
+        held.winner, 1,
+        "the bot stayed in the pit and still lost the game in the enemy's turn"
+    );
+    assert!(
+        damage_in_turn(&start, &held, 2, 0) < damage_in_turn(&start, &moved, 2, 0),
+        "staying in the pit cost the bot as much hp as stepping out"
+    );
+    assert_eq!(
+        replayed_hash(&start, &held),
+        held.hash,
+        "the log of a game decided with the reply pass does not replay to the same state"
+    );
+
+    let (start, killed) = reply_game(&answering(), 1);
+    let per_turn = driver::preludes_per_turn(&start, &killed);
+    assert_eq!(
+        per_turn.get(1),
+        Some(&1),
+        "a kill is worth stepping out for (per turn: {per_turn:?})"
+    );
+    assert_eq!(
+        damage_in_turn(&start, &killed, 1, 1),
+        1,
+        "the enemy did not die in the turn the bot stepped out"
+    );
+    assert_eq!(
+        killed.winner, 0,
+        "the match did not end with team 0 winning"
+    );
+}
+
+/// 应着那一遍有上限，预算盖得住它：预算正好是 [`bot::search_size`] 的时候整遍走得完，
+/// 而且走完之后挑出来的还是留在坑底的那一步（和上一条闸同一笔账）。
+#[test]
+fn the_reply_pass_is_bounded_and_fits_its_own_search_size() {
+    let plain = seeking();
+    let mut cfg = answering();
+    let mut st = cover_scene(440);
+    let (with, without) = (bot::search_size(&st, &cfg), bot::search_size(&st, &plain));
+    assert!(
+        with > without,
+        "the reply pass adds nothing to the search -- it is not part of its size"
+    );
+
+    cfg.budget = Budget::Nodes(with);
+    let (mut sc, mut ev, mut undo) = (
+        zeroed_box::<Scratch>(),
+        zeroed_box::<EventSink>(),
+        zeroed_box::<UndoLog>(),
+    );
+    let mut out = Vec::new();
+    let rep = {
+        let mut arena = Arena::new(&mut st, &mut sc, &mut ev, &mut undo, 0);
+        decide(&mut arena, &cfg, &mut BotMemory::default(), &mut out)
+    };
+    assert!(
+        !rep.budget_exhausted,
+        "a budget equal to the search size still truncated the search"
+    );
+    assert!(
+        rep.nodes <= rep.candidates,
+        "the search rolled out {} of a search size of {}",
+        rep.nodes,
+        rep.candidates
+    );
+    assert!(
+        rep.threat.is_some(),
+        "the reply pass did not run -- the decision below says nothing about it"
+    );
+    assert!(
+        !rep.prelude,
+        "the bot left the pit although the gain is answered"
+    );
 }
 
 // ── 不是闸：那几个数的来源 ──────────────────────────────────────

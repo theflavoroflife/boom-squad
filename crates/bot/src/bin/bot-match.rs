@@ -17,15 +17,16 @@
 //! | `replay` | bot **吐出的意图**能不能原样放回来 | 这是确定性那一侧的事。一个很弱的 bot 也该通过 |
 //! | `strength` | 搜索比对手强吗 | 这是"它在下棋"那一侧的事。一个永远 `EndTurn` 的 bot 通过上一行，栽在这一行 |
 //!
-//! `strength` 的对手有三个（`--vs` 和 `--foe-position-weight`），判据也跟着换：
+//! `strength` 的对手有四个（`--vs`、`--foe-position-weight` 和 `--foe-reply`），判据也跟着换：
 //!
 //! | 开关 | 对手 | 判据 |
 //! |---|---|---|
 //! | `--vs baseline`（默认） | 固定角度 + 默认力度 | 胜场 ≥ 3/4，伤害 > 4 倍 |
 //! | `--vs old` | 上一版的 bot：开火前不动，分数只看伤害 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-position-weight N` | **同一个 bot**，同伤害时用不同的位置权重 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--foe-reply on\|off` | **同一个 bot**，只换动之前算不算对手的回击 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //!
-//! 后两行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
+//! 后三行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
 //! bot 弄弱。`--position-weight`、`--islands` 和 `--water-y` 是为它们配的三个旋钮：
 //! 第一个调同伤害时位置增益的取整粒度，后两个换到有水的图、再把水面往上挪 —— 默认那类图没有
 //! 水，位置价值里最大的那一项在那儿是个常数（见 [`map_seed`]）；而默认的岛屿图上
@@ -64,6 +65,11 @@
 //! `BOT-POSITION.md` §8。
 //! `--water-drop` 将己方的水风险改为到敞开水面的距离；对手仍按垂直高度估算。
 //! 用相同的非零位置权重可只量这一项，例如 `--position-weight 2 --foe-position-weight 2`。
+//!
+//! ## 把对手的应着单独拿出来量
+//!
+//! `--reply` 让受测的 bot 在动之前替对手搜一遍回击（`BotConfig::reply`，默认关）。
+//! 只量这一项，用 `--reply --foe-reply off`：对手是同一个 bot，只是不算回击。
 
 use loc::{fmt1, fmt2, Lang, Msg};
 
@@ -105,7 +111,8 @@ fn map_seed(i: u32, islands: bool) -> u64 {
 /// 两边各取一套种子的话，两边的数字就只是碰巧都挺好看。
 const SIM_SEED: u64 = 0x5EED_0001;
 
-/// 对手是谁。`--vs` 选前两个，`--foe-position-weight` 选第三个；两边一起给是用法错误。
+/// 对手是谁。`--vs` 选前两个，`--foe-position-weight` 和 `--foe-reply` 选后两个；
+/// 任何两个一起给都是用法错误。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Foe {
     /// 固定角度 + 默认力度。
@@ -117,6 +124,8 @@ enum Foe {
     /// 两边只差这一项，于是这一跑量出来的差别只可能来自它。上一版的 bot
     /// （[`Foe::Old`]）差着两样，量不出这个。
     Position(u16),
+    /// **同一个 bot**，只换"动之前算不算对手的回击"（`BotConfig::reply`）。
+    Reply(bool),
 }
 
 fn main() {
@@ -132,6 +141,9 @@ fn main() {
     let mut position_weight: Option<u16> = None;
     let mut foe_position_weight: Option<u16> = None;
     let mut water_drop_distance = false;
+    // `--reply`：受测的 bot 动之前先算对手的回击（默认关，和 `BotConfig` 一样）。
+    let mut reply = false;
+    let mut foe_reply: Option<bool> = None;
     // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
     // 这条线在那儿不起作用。
     let mut water_y: Option<i32> = None;
@@ -176,6 +188,20 @@ fn main() {
                 foe_position_weight =
                     Some(num(&mut it, "--foe-position-weight", lang).min(65_535) as u16)
             }
+            "--reply" => reply = true,
+            "--foe-reply" => {
+                foe_reply = Some(match it.next().as_deref() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    other => die(
+                        &fmt1(
+                            Msg::ArgUnknown.get(lang),
+                            &format!("--foe-reply {}", other.unwrap_or("")),
+                        ),
+                        lang,
+                    ),
+                })
+            }
             "--water-y" => {
                 let wy = num(&mut it, "--water-y", lang);
                 water_y = Some(i32::try_from(wy).unwrap_or(i32::MAX));
@@ -204,13 +230,15 @@ fn main() {
         preludes: true,
         position_weight: position_weight.unwrap_or_else(|| BotConfig::default().position_weight),
         water_drop_distance,
+        reply,
     };
-    // 两个开关都是选对手的：一起给，没人说得清这一跑的对手是谁。
-    let foe_kind = match (vs, foe_position_weight) {
-        (Some(f), None) => f,
-        (None, Some(w)) => Foe::Position(w),
-        (None, None) => Foe::Baseline,
-        (Some(_), Some(_)) => die(Msg::MatchBothFoes.get(lang), lang),
+    // 三个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
+    let foe_kind = match (vs, foe_position_weight, foe_reply) {
+        (Some(f), None, None) => f,
+        (None, Some(w), None) => Foe::Position(w),
+        (None, None, Some(r)) => Foe::Reply(r),
+        (None, None, None) => Foe::Baseline,
+        _ => die(Msg::MatchBothFoes.get(lang), lang),
     };
     // `0` 在规则表里是"没有水"，不是一条水面；越界的线会被内容校验拒掉，
     // 但那是在跑第一局的时候 —— 参数错误该在跑之前说。
@@ -226,7 +254,7 @@ fn main() {
     }
 
     // 对手和 bot 差几样，就是每一种对手的定义：`old` 差两样（不先动、分数只看伤害），
-    // `Position` 只差同伤害时的位置权重。
+    // `Position` 只差同伤害时的位置权重，`Reply` 只差算不算对手的回击。
     let foe = match foe_kind {
         Foe::Baseline => Seat::Baseline,
         Foe::Old => Seat::Bot(BotConfig {
@@ -239,11 +267,13 @@ fn main() {
             water_drop_distance: false,
             ..cfg
         }),
+        Foe::Reply(r) => Seat::Bot(BotConfig { reply: r, ..cfg }),
     };
     let foe_name = match foe_kind {
         Foe::Baseline => "baseline".to_string(),
         Foe::Old => "old".to_string(),
         Foe::Position(w) => format!("bot(position-weight {w})"),
+        Foe::Reply(r) => format!("bot(reply {})", if r { "on" } else { "off" }),
     };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
@@ -258,9 +288,10 @@ fn main() {
     } else {
         ""
     };
+    let reply_mark = if reply { "  reply" } else { "" };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}{water_metric}  lang={}",
+         position-weight {}{water}{water_metric}{reply_mark}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
