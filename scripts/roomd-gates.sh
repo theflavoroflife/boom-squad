@@ -1235,8 +1235,15 @@ want match-takeover "$WORK/mtk.match" "abandoned at tick" \
 	"the room never judged the empty seat abandoned" || mt=0
 want match-takeover "$WORK/mtk.match" "(it had 0) as account 46116860184273" \
 	"no bot took over the abandoned seat" || mt=0
-if ! grep -Eq 'bot 1 +\| bot +welcome .*preludes=true' "$WORK/mtk.match"; then
-	no match-takeover "the bot that took over seat 1 did not enable preludes"
+# 被放弃的是哪个席位，以房间自己那一行为准。两个客户端是同时排队的，谁排
+# 在前面不一定 —— 实测 49 局里有 2 局是 32 排到了前面、坐的是 0 号席位，而
+# bot 的每一行输出带的是**它坐的那个**席位号。写死 `bot 1` 的那天，这样的一局
+# 红在 "did not enable preludes" 上，而那一局里 preludes 是开着的（GitHub
+# Actions 第 16 轮，2026-12-14，本机 49 局里复现 2 局）。
+mtk_seat=$(sed -nE 's/^.*seat ([0-9]+) abandoned at tick [0-9]+.*/\1/p' "$WORK/mtk.match" | head -1)
+if [ -n "$mtk_seat" ] && ! grep -Eq "bot $mtk_seat +\| bot +welcome .*preludes=true" "$WORK/mtk.match"; then
+	no match-takeover "the bot that took over seat $mtk_seat did not enable preludes"
+	sed 's/^/           | /' "$WORK/mtk.match" >&2
 	mt=0
 fi
 want match-takeover "$WORK/mtk.match" "diverged=0 rejects=0" \
