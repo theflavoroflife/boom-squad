@@ -1327,6 +1327,43 @@ fn bot_match_rejects_unfinished_games_even_when_damage_and_wins_are_tied() {
     assert_eq!(output.status.code(), Some(1), "{report}");
 }
 
+/// `bot-match --fine` 换上的必须是**默认配置**那张网格：抬头那一行报的候选数
+/// 要等于 [`bot::search_size`] 给 `BotConfig::default()` 算出来的数，并且和不带
+/// `--fine` 的那一跑不同（相同的话，这个旋钮什么都没换）。
+///
+/// `--max-ticks 1` 让两局都一 tick 就停 —— 这一条只读抬头，不打牌。
+#[test]
+fn bot_match_fine_searches_the_default_grid() {
+    let candidates = |fine: bool| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"));
+        cmd.args(["--seeds", "1", "--max-ticks", "1"]);
+        if fine {
+            cmd.arg("--fine");
+        }
+        let output = cmd.output().expect("bot-match should launch");
+        let report = String::from_utf8_lossy(&output.stdout);
+        report
+            .lines()
+            .next()
+            .and_then(|head| head.split_whitespace().nth(1)?.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("no candidate count in the header: {report}"))
+    };
+    // 和 `bot-match` 同一个开局：同一份开局契约、第一张图。
+    let mut st = zeroed_box::<State>();
+    sim::replay::open(&mut st, &spec(0x5EED_0001), MAPS[0]);
+    let default = bot::search_size(&st, &BotConfig::default());
+    assert_eq!(
+        candidates(true),
+        default,
+        "--fine did not search the default grid"
+    );
+    assert_ne!(
+        candidates(false),
+        default,
+        "this tool's own grid equals the default one, so --fine changes nothing"
+    );
+}
+
 // ── ⑨ 对手的应着 ─────────────────────────────────────────────────
 
 /// 算应着的配置：[`seeking`] 的网格，加上"动之前先看对手最好能回多少"
@@ -1532,7 +1569,15 @@ fn measure_search_cost() {
         preludes: false,
         ..BotConfig::default()
     };
-    for cfg in [small(u32::MAX), plain, BotConfig::default()] {
+    for cfg in [
+        small(u32::MAX),
+        plain,
+        BotConfig::default(),
+        BotConfig {
+            reply: true,
+            ..BotConfig::default()
+        },
+    ] {
         let (mut st, mut sc, mut ev, mut undo) = at_tick(23, Prefill::Zero);
         let mut out = Vec::new();
         let t0 = Instant::now();
@@ -1543,13 +1588,14 @@ fn measure_search_cost() {
         let dt = t0.elapsed();
         println!(
             "decide   search={:5}  nodes={:5}  unknown={}  tiles_peak={:3}  best={:?}  \
-             prelude={:?}  {:?}",
+             prelude={:?}  threat={:?}  {:?}",
             rep.candidates,
             rep.nodes,
             rep.unknown,
             rep.tiles_peak,
             rep.best,
             rep.chosen.map(|c| c.prelude),
+            rep.threat,
             dt
         );
     }

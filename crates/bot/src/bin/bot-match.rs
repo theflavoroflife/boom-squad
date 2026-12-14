@@ -70,6 +70,13 @@
 //!
 //! `--reply` 让受测的 bot 在动之前替对手搜一遍回击（`BotConfig::reply`，默认关）。
 //! 只量这一项，用 `--reply --foe-reply off`：对手是同一个 bot，只是不算回击。
+//!
+//! ## 换成默认配置那张网格
+//!
+//! `--fine` 把上面写死的那张粗网格换成 `BotConfig::default()` 的（33 个角度 × 8 档力度、
+//! 32 列，1120 个候选）。`bot-seat` 用的也是那张粗网格，所以这一跑回答的不是"联机里的
+//! bot 会怎样"，而是"一项改动在粗网格上量出来了，换一张细九倍的网格还成不成立"。
+//! 慢一个数量级，而且打出来的数**不能**和不带它的那些比。
 
 use loc::{fmt1, fmt2, Lang, Msg};
 
@@ -144,6 +151,8 @@ fn main() {
     // `--reply`：受测的 bot 动之前先算对手的回击（默认关，和 `BotConfig` 一样）。
     let mut reply = false;
     let mut foe_reply: Option<bool> = None;
+    // `--fine`：用默认配置的网格，而不是这张量具写死的粗网格（见模块头注释）。
+    let mut fine = false;
     // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
     // 这条线在那儿不起作用。
     let mut water_y: Option<i32> = None;
@@ -189,6 +198,7 @@ fn main() {
                     Some(num(&mut it, "--foe-position-weight", lang).min(65_535) as u16)
             }
             "--reply" => reply = true,
+            "--fine" => fine = true,
             "--foe-reply" => {
                 foe_reply = Some(match it.next().as_deref() {
                     Some("on") => true,
@@ -216,6 +226,14 @@ fn main() {
         }
     }
 
+    // 默认配置的三个数直接取自 `BotConfig::default()`，不在这里再写一遍：
+    // "--fine 换上的就是默认配置那张网格"这句话要靠构造成立。
+    let (angle_step, power_levels, target_columns) = if fine {
+        let d = BotConfig::default();
+        (d.angle_step, d.power_levels, d.target_columns)
+    } else {
+        (ANGLE_STEP, POWER_LEVELS, TARGET_COLUMNS)
+    };
     let cfg = BotConfig {
         // 墙上时间预算在这儿也不用：这个 bin 的输出要能和上一次比
         // （平衡性报告的全部用处），而按时间计预算的两次跑搜的候选数不同。
@@ -223,9 +241,9 @@ fn main() {
         noise: 0,
         order: Order::Fixed,
         max_rollout_ticks: 300,
-        angle_step: ANGLE_STEP,
-        power_levels: POWER_LEVELS,
-        target_columns: TARGET_COLUMNS,
+        angle_step,
+        power_levels,
+        target_columns,
         // 和 `BotConfig::default()` 同一个开关（见那里的注释）。
         preludes: true,
         position_weight: position_weight.unwrap_or_else(|| BotConfig::default().position_weight),
@@ -289,16 +307,17 @@ fn main() {
         ""
     };
     let reply_mark = if reply { "  reply" } else { "" };
+    let fine_mark = if fine { "  fine" } else { "" };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}{water_metric}{reply_mark}  lang={}",
+         position-weight {}{water}{water_metric}{reply_mark}{fine_mark}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
     );
     if verbose {
         println!(
-            "grid     weapons x angles(step {ANGLE_STEP}, upper half) x power({POWER_LEVELS})"
+            "grid     weapons x angles(step {angle_step}, upper half) x power({power_levels})"
         );
         println!(
             "seeds    {seeds} {} maps x 2 sides  max_ticks {max_ticks}",

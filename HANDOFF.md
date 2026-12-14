@@ -6,9 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 位于
-   `dc653fc`，领先 `origin/main` 7 个提交。后续开发改动保存在工作区。
-   写权限更新后，`git add` 仍然因无法创建 `.git/index.lock` 被拒绝。
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
+   10 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
    `crates/sim-dev/src/replay_view.rs` 和 `worms/record_test.go`。恢复命令见压缩包内
@@ -98,6 +98,8 @@ cargo run --release -p bot --bin bot-match -- --foe-position-weight 0 \
     --position-weight 2 --islands --seeds 128                        # 每格 256 局，几分钟
 cargo run --release -p bot --bin bot-match -- --reply --foe-reply off --seeds 128
                                                                     # 只量对手的应着，同上
+cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --seeds 256
+                                                                    # 同上，换成默认配置的网格（慢十倍）
 ```
 
 **CI 实际跑什么**（`.github/workflows/ci.yml`）：fmt + clippy；linux / windows / macos-arm64
@@ -190,8 +192,11 @@ bot 那几刀不碰 `sim`，这些值没有变。
 不用前奏那层的粗网格），按"净收益 = 自己的伤害 − 回击"重新比一次，打平选不动的。
 只量这一项（`bot-match --reply --foe-reply off`，每格 256 个种子换边共 512 局）：经典图
 284 胜 228 负、净伤害 +11,145；岛屿图 276 胜 236 负、+26,518、自己少淹死 220 只；
-1,024 局回放一致。这是这个量具上第一项量出来是正的改动。默认没有开：默认网格上的
-耗时和联机那一侧（`bot-seat` 还没有这个开关）都还没量。
+1,024 局回放一致。这是这个量具上第一项量出来是正的改动。换成默认配置的网格再量
+（`bot-match --fine`，每格 512 局）：经典 271 胜 241 负、+7,716；岛屿 257 胜 255 负、
++9,640、少淹死 60 只 —— 方向一样，净伤害的增幅只有粗网格上的三分之一到七成。代价：
+默认网格上不算应着一次决策约 0.1 秒，算应着的回合约 0.2–0.3 秒（release，本机）。
+默认没有开：联机那一侧（`bot-seat`、`roomd`、`matchd`）还没有这个开关。
 `bot-seat` 默认不开前奏（`--preludes` 才开）。托管补位和接管可从 `roomd -bot-preludes`、
 `matchd -bot-preludes` 或开发脚本的 `BOT_PRELUDES=1` 启用。
 服务端的 `-bot-nodes`（开发脚本 `BOT_NODES`）把节点预算传给 `bot-seat --nodes`。
@@ -237,9 +242,11 @@ bot 那几刀不碰 `sim`，这些值没有变。
   （数淹死、抬高水面）和"墙后"那条闸的变异验证；`bot-seat --preludes` 在 qemu / CI runner
   上的耗时（第 39 条现在把每个席位的最大决策耗时、最大锁步落后量和思考后落后量写进日志）；
   新增的 GitHub Actions 基线步骤尚未在远端 runner 上运行。
-  对手应着（清单在 `README.md`「对手的应着 → 待验证」）：只在 `bot-match` 的粗网格上量过，
-  默认网格上的胜负和耗时没量；`bot-seat` / `roomd` / `matchd` 没有开关，闸表里没有用它
-  打的一局；那条闸只做过"把 `reply` 关掉就红"的变异。
+  对手应着（清单在 `README.md`「对手的应着 → 待验证」）：粗网格（1,024 局）和默认网格
+  （每格 512 局）上量过胜负，默认网格上胜场基本对半；"细网格上增幅为什么小"只是一个
+  解释，没有逐局核对；耗时只在本机量过（约 0.2–0.3 秒一次），qemu 那一列没量；
+  `bot-seat` / `roomd` / `matchd` 没有开关，闸表里没有用它打的一局；那条闸只做过"把
+  `reply` 关掉就红"的变异。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -310,10 +317,12 @@ bot 那几刀不碰 `sim`，这些值没有变。
    看第 39 条的完成情况、最大决策耗时和思考结束时的落后量。本机两次样本的落后量
    有明显波动，当前数据只覆盖 Windows。
 2. ~~对手应着~~ ✅（`BotConfig::reply`，默认关；`bot-match` 上量出来是正的，见 §5）。
-   接下来值得做的三步，按顺序：(a) 在默认网格（1120 个候选）上量开着应着的胜负和一次
-   决策的耗时 —— `bot-match` 的网格是写死的粗网格，要么给它加一个旋钮，要么临时改常量；
-   (b) 值得的话给 `bot-seat` 加 `--reply`，照 `--preludes` 的接法走 `roomd` / `matchd`，
-   闸表加一条；(c) 再定默认值和默认预算（`search_size` 默认配置开着应着是 11,488）。
+   接下来值得做的两步，按顺序：(a) ~~在默认网格上量~~ ✅（`bot-match --fine`：方向一样、
+   净伤害的增幅只有粗网格上的三分之一到七成，一次决策 0.2–0.3 秒）；(b) 给 `bot-seat` 加 `--reply`，照 `--preludes`
+   的接法走 `roomd` / `matchd`（`hosts/roomd/botworker.go`、`hosts/roomd/main.go`、
+   `hosts/matchd/main.go`、`scripts/dev-match.sh`），闸表加一条 —— 联机的 bot 用的是粗网格，
+   那张网格上应着量出来是 560 : 464，一次决策从 988 次推演涨到平均约 2,200 次；
+   (c) 再定默认值和默认预算（`search_size` 默认配置开着应着是 11,488）。
    量完还可以回头看位置价值：它亏在"拿真伤害换位置"，应着正是补这一笔的，
    两项一起开着还没量过。
 3. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。
