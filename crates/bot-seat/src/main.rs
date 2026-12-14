@@ -123,7 +123,7 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
-                [--nodes N] [--preludes] [--resume] [--ticket FILE] [-v]
+                [--nodes N] [--preludes] [--reply] [--resume] [--ticket FILE] [-v]
 
   --nodes N   how many rollouts one decision may spend (default: the whole
               search). Wall-clock budgets are deliberately not exposed here:
@@ -134,6 +134,11 @@ usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
               default: it is 988 rollouts instead of 124 per decision, and a
               turn that moves needs two decisions — online the thinking time
               is paid out of the lead (see LEAD_TICKS).
+  --reply     search the opponent's best answer before moving: a prelude is
+              only taken when its damage minus that answer still beats
+              staying put. Off by default, and it needs --preludes (and a
+              --nodes that covers the search: 1960 on this grid). A decision
+              goes from 988 rollouts to about 2,200 on average.
   --resume    join a match that is already running and wait for a snapshot.
               The server must have been started with -allow-takeover.
   --ticket F  send this ticket (from gated) before Hello. If the server was
@@ -147,6 +152,9 @@ struct Args {
     nodes: u32,
     /// 开火前先动一步（`--preludes`）。见 `USAGE`：默认关，因为想的时间。
     preludes: bool,
+    /// 动之前替对手搜一遍回击（`--reply`）。见 `USAGE`：默认关；只在 `--preludes`
+    /// 开着的那次决策里起作用 —— 回击是用来在"动"和"不动"之间仲裁的。
+    reply: bool,
     resume: bool,
     verbose: bool,
     /// gate 签的票的文件路径。空 = 不发 `Auth`。
@@ -164,6 +172,7 @@ impl Default for Args {
             // **看不出来**的弱，它不报错，只是打得偏。
             nodes: 0,
             preludes: false,
+            reply: false,
             resume: false,
             verbose: false,
             ticket: String::new(),
@@ -196,6 +205,7 @@ impl Args {
                 "nodes" => self.nodes = num(&value, &name)?,
                 "ticket" => self.ticket = value,
                 "preludes" => self.preludes = true,
+                "reply" => self.reply = true,
                 "resume" => self.resume = true,
                 "v" | "verbose" => self.verbose = true,
                 "h" | "help" => {
@@ -232,6 +242,9 @@ struct Meter {
     think_ms_max: u32,
     /// 有几个回合是"先动一步"的（发出前奏帧的决策次数）。
     preludes: u32,
+    /// 替对手搜过回击的决策次数（`--reply`），以及其中回击大于 0 的次数。
+    replies: u32,
+    threatened: u32,
     lag_max: i64,
     /// 想完那一刻落后多少。和上一个分开量：那一个量的是 step 跟不跟得上，
     /// 这一个量的是一次搜索吃掉了多少提前量。
@@ -287,13 +300,16 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 盖出去的戳会落到下一个回合里。所以闸表里要用它得配 `--nodes`，
         // 或者只在本机跑。
         preludes: a.preludes,
+        // 默认关（`--reply` 才开）。它只在开着前奏的那次决策里有事可做，
+        // 所以那份按回合临时关掉前奏的配置（下面的 `decision_cfg`）也一起关它。
+        reply: a.reply,
         ..BotConfig::default()
     };
     let grid = bot::search_size(c.state(), &cfg);
 
     println!(
         "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
-         grid={grid} budget={} preludes={}",
+         grid={grid} budget={} preludes={} reply={}",
         c.seat(),
         c.tick(),
         if a.nodes == 0 {
@@ -301,7 +317,8 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         } else {
             a.nodes.to_string()
         },
-        cfg.preludes
+        cfg.preludes,
+        cfg.reply
     );
 
     // ── 搜索场地 ────────────────────────────────────────────────
@@ -382,8 +399,12 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
             frames.clear();
             let rep = {
+                // 这个回合还来不来得及先动一次。来不及的话只搜站着打的，
+                // 而应着仲裁的正是"动还是不动"，于是一起关。
+                let moves = cfg.preludes && prelude_fits(remaining, 0);
                 let decision_cfg = BotConfig {
-                    preludes: cfg.preludes && prelude_fits(remaining, 0),
+                    preludes: moves,
+                    reply: cfg.reply && moves,
                     ..cfg
                 };
                 let mut arena = Arena::new(
@@ -402,6 +423,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             m.think_ms_max = m.think_ms_max.max(rep.millis);
             if rep.budget_exhausted {
                 m.truncated += 1;
+            }
+            if let Some(threat) = rep.threat {
+                m.replies += 1;
+                m.threatened += u32::from(threat > 0);
             }
 
             // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
@@ -447,10 +472,12 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             }
             if a.verbose {
                 note(&format!(
-                    "think    turn={turn_index} tick={} stamp={stamp} nodes={} best={:?} {} ms{}",
+                    "think    turn={turn_index} tick={} stamp={stamp} nodes={} best={:?} \
+                     threat={:?} {} ms{}",
                     c.tick(),
                     rep.nodes,
                     rep.best,
+                    rep.threat,
                     rep.millis,
                     if rep.prelude { "  prelude" } else { "" }
                 ));
@@ -520,6 +547,12 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         "bot      preludes {} of {} decisions",
         m.preludes, m.decisions
     );
+    // 替对手搜过回击的那些决策（`--reply`）。括号里是回击大于 0 的次数：一次都
+    // 没有的话，这一局里"算过回击之后改主意"的那条路没有被走到。
+    println!(
+        "bot      replies {} of {} decisions ({} with a threat)",
+        m.replies, m.decisions, m.threatened
+    );
 
     fails.extend(c.finish_checks());
     // 一个搜索被预算截断过的 bot 不是红的 —— 但它必须**说出来**：
@@ -588,6 +621,15 @@ fn prelude_requires_time_for_both_sends_after_the_last_movement_frame() {
     assert!(!prelude_fits(earliest, 0));
     assert!(prelude_fits(earliest + 31, 30));
     assert!(!prelude_fits(earliest + 30, 30));
+}
+
+#[cfg(test)]
+#[test]
+fn the_opponent_s_answer_is_searched_only_when_asked_for() {
+    assert!(!Args::default().reply, "--reply is on by default");
+    let mut a = Args::default();
+    a.parse(&["--reply".to_string()]).expect("--reply parses");
+    assert!(a.reply);
 }
 
 fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {

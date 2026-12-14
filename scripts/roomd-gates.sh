@@ -27,7 +27,8 @@
 #
 # 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
-# 第 39 条也是这一种（开火前先动一步的那一局）。
+# 第 39 条也是这一种（开火前先动一步的那一局），第 41 条也是（动之前替对手
+# 搜一遍回击的那一局）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -1179,7 +1180,8 @@ fi
 # 一个人独自排队，2 秒之后对面坐进来一个 bot（开局就在，不是接手）。
 # 一局打到有人赢 —— 撮合器填进来的 bot 是在打，不是在占座。
 
-start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0 -bot-preludes -bot-nodes 900
+start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0 \
+	-bot-preludes -bot-reply -bot-nodes 900
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 21 -expect "" \
 	>"$WORK/fill.c0" 2>&1
 c0code=$?
@@ -1191,8 +1193,10 @@ want match-fill "$WORK/fill.match" "seats [21 bot]" \
 	"matchd did not fill seat 1 with a bot" || mf=0
 want match-fill "$WORK/fill.match" "seat 1 joined from" \
 	"the bot never sat down" || mf=0
-if ! grep -Eq 'bot 1 +\| bot +welcome .*budget=900 preludes=true' "$WORK/fill.match"; then
-	no match-fill "the bot that filled seat 1 did not enable preludes with the requested budget"
+# 这一局的预算（900）盖不住开着应着的搜索（988 + 9 × 108），所以这里验的是
+# **开关传到了**（welcome 那一行），不是应着真的搜了 —— 那是第 41 条的事。
+if ! grep -Eq 'bot 1 +\| bot +welcome .*budget=900 preludes=true reply=true' "$WORK/fill.match"; then
+	no match-fill "the bot that filled seat 1 did not enable preludes and replies with the requested budget"
 	mf=0
 fi
 want match-fill "$WORK/fill.match" "diverged=0 rejects=0" \
@@ -1205,7 +1209,7 @@ case $w in
 	mf=0
 	;;
 esac
-[ $mf -eq 1 ] && ok match-fill "account 21 alone, a prelude-enabled bot filled seat 1, winner=$w"
+[ $mf -eq 1 ] && ok match-fill "account 21 alone, a bot with preludes and replies enabled filled seat 1, winner=$w"
 
 # ── 29. match-takeover ──────────────────────────────────────────
 #
@@ -1609,6 +1613,8 @@ port
 MV_REPLAY=$WORK/mv.wrpl
 ticket mv.t0 501 0
 ticket mv.t1 502 1
+ticket rp.t0 511 0
+ticket rp.t1 512 1
 # Tickets are signed. Stop the gate and wait for Windows to release its executable.
 kill "$GATED_PID" 2>/dev/null
 wait "$GATED_PID" 2>/dev/null
@@ -1671,6 +1677,84 @@ else
 fi
 [ $mv -eq 1 ] && ok bot-move "$(field "$WORK/mv.srv" tick) ticks, winner=$(field "$WORK/mv.srv" winner), replayed to $MV_HASH, moved$moved"
 
+# ── 41. bot-reply ───────────────────────────────────────────────
+#
+# 两个 `bot-seat --preludes --reply` 把一局打完：动之前替对手搜一遍回击的那一局。
+# 应着让一次决策从 988 次推演涨到平均约 2,200 次，而想的时间是从提前量里扣的 ——
+# 这一条看的就是它在 480 Hz 下仍然盖得出够远的戳（`diverged=0 rejects=0`）、
+# 这一局仍然有人赢、录像在另一个进程里放得回来。
+#
+# 非空性：每个 bot 的 `replies N of M decisions` 里 N ≥ 1 —— 一次回击都没搜的话，
+# 要么开关没传到，要么预算不够。括号里的 K（回击大于 0 的次数）只打印、不断言：
+# 试跑里 6 次回击只有 2 次大于 0，对手一局都打不着的那些局会让它自然为 0，
+# 而"算过回击之后改主意"本身是 `crates/bot` 里那条手搭场景的闸验的。
+#
+# 票（`rp.t0` / `rp.t1`）是在上一条关掉 gated 之前签的。
+
+port
+RP_REPLAY=$WORK/rp.wrpl
+rpt0=$WORK/rp.t0
+rpt1=$WORK/rp.t1
+if [ "$EXE" = .exe ]; then
+	rpt0=$(cygpath -m "$rpt0")
+	rpt1=$(cygpath -m "$rpt1")
+fi
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-record "$RP_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" -bot-preludes -bot-reply \
+	-fill 0,1 -bot "0=$rpt0" -bot "1=$rpt1" >"$WORK/rp.srv" 2>&1
+srvcode=$?
+
+rp=1
+zero bot-reply "$srvcode" "roomd" || rp=0
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/rp.srv" >"$WORK/rp.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/rp.srv"; then
+		no bot-reply "seat $seat did not report a clean exit"
+		rp=0
+	fi
+	if ! grep -Eq '^bot +welcome .*preludes=true reply=true' "$WORK/rp.c$seat"; then
+		no bot-reply "seat $seat did not start with the opponent's answer switched on"
+		rp=0
+	fi
+done
+bot_endgame bot-reply "$WORK/rp.srv" "$WORK/rp.c0" "$WORK/rp.c1" || rp=0
+# 和第 39 条一样保留两边的最大决策耗时和锁步落后量。
+answered=
+for f in c0 c1; do
+	if ! awk -v seat="$f" '
+		$1 == "bot" && $2 == "think" { think = $0 }
+		$1 == "bot" && $2 == "lag" { lag = $0 }
+		END {
+			if (!think || !lag) exit 1
+			printf "         bot-reply %s  %s\n         bot-reply %s  %s\n", seat, think, seat, lag
+		}
+	' "$WORK/rp.$f"; then
+		no bot-reply "$f did not report think and lag metrics"
+		rp=0
+	fi
+	n=$(grep -oE 'replies [0-9]+' "$WORK/rp.$f" | tail -1 | cut -d' ' -f2)
+	k=$(grep -oE '\([0-9]+ with a threat\)' "$WORK/rp.$f" | tail -1 | tr -dc '0-9')
+	if [ "${n:-0}" -ge 1 ]; then
+		answered="$answered $f=$n/$k"
+	else
+		no bot-reply "$f searched ${n:-0} answers — the reply path was not exercised"
+		rp=0
+	fi
+done
+RP_HASH=$(field "$WORK/rp.srv" hash)
+if [ -f "$RP_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$RP_REPLAY" \
+		-expect "$RP_HASH" >"$WORK/rp.replay" 2>&1
+	code=$?
+	zero bot-reply "$code" "roomcli -replay" || rp=0
+	want bot-reply "$WORK/rp.replay" "hash  $RP_HASH  OK" \
+		"the recording of a match with replies did not replay to the same hash" || rp=0
+else
+	no bot-reply "roomd never wrote $RP_REPLAY"
+	rp=0
+fi
+[ $rp -eq 1 ] && ok bot-reply "$(field "$WORK/rp.srv" tick) ticks, winner=$(field "$WORK/rp.srv" winner), replayed to $RP_HASH, answered$answered"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -1678,4 +1762,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (20 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (21 green + 20 that had to be red)"

@@ -28,6 +28,7 @@ type botworker struct {
 	room     uint64
 	tickets  map[int]string // seat → 票据文件
 	preludes bool
+	reply    bool
 	nodes    uint
 
 	mu    sync.Mutex
@@ -85,6 +86,9 @@ func (w *botworker) spawn(seat int, resume bool) {
 	}
 	if w.preludes {
 		args = append(args, "--preludes")
+	}
+	if w.reply {
+		args = append(args, "--reply")
 	}
 	if w.nodes != 0 {
 		args = append(args, "--nodes", strconv.FormatUint(uint64(w.nodes), 10))

@@ -72,6 +72,7 @@ type launcher struct {
 	wasm        string
 	botSeat     string
 	botPreludes bool
+	botReply    bool
 	botNodes    uint
 	seats       int
 	hz          int
@@ -125,6 +126,9 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 	if l.botPreludes {
 		args = append(args, "-bot-preludes")
+	}
+	if l.botReply {
+		args = append(args, "-bot-reply")
 	}
 	if l.botNodes != 0 {
 		args = append(args, "-bot-nodes", strconv.FormatUint(uint64(l.botNodes), 10))
@@ -279,6 +283,8 @@ func main() {
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
 	botPreludes := flag.Bool("bot-preludes", false, "allow bots in these rooms to move before firing")
+	botReply := flag.Bool("bot-reply", false,
+		"have bots in these rooms search the opponent's best answer before moving (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per bot decision (0 = whole search)")
 	seats := flag.Int("seats", 2, "seats per match")
 	hz := flag.Int("hz", 60, "simulation rate of each room")
@@ -330,7 +336,7 @@ func main() {
 	defer os.RemoveAll(work)
 
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
-		botSeat: *botSeat, botPreludes: *botPreludes, botNodes: *botNodes,
+		botSeat: *botSeat, botPreludes: *botPreludes, botReply: *botReply, botNodes: *botNodes,
 		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
 		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work}
 	if l.recordDir != "" {

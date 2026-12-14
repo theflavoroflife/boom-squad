@@ -19,6 +19,7 @@
 #   RULES          规则文件路径（默认使用内建规则）
 #   RECORD_DIR     将完成的对局保存到此目录（默认不录制）
 #   BOT_PRELUDES   设为 1 时，允许补位和接管的 bot 在开火前走或跳
+#   BOT_REPLY      设为 1 时，这些 bot 动之前先替对手搜一遍回击（要同时设 BOT_PRELUDES=1）
 #   BOT_NODES      每次决策的推演上限（默认 0，搜索整张网格）
 #
 # **这是一个开发工具，不是部署方式**：账号存在内存里（Ctrl-C 就没了），
@@ -35,6 +36,8 @@ RULES=${RULES:-}
 RECORD_DIR=${RECORD_DIR:-}
 BOT_PRELUDES_ARG=
 [ "${BOT_PRELUDES:-0}" = 1 ] && BOT_PRELUDES_ARG=-bot-preludes
+BOT_REPLY_ARG=
+[ "${BOT_REPLY:-0}" = 1 ] && BOT_REPLY_ARG=-bot-reply
 BOT_NODES=${BOT_NODES:-0}
 DIR=target/dev-match
 mkdir -p "$DIR"
@@ -62,7 +65,7 @@ GATED=$!
 	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" \
 	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" \
 	${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} ${RECORD_DIR:+-record-dir "$RECORD_DIR"} \
-	${BOT_PRELUDES_ARG:+-bot-preludes} -bot-nodes "$BOT_NODES" &
+	${BOT_PRELUDES_ARG:+-bot-preludes} ${BOT_REPLY_ARG:+-bot-reply} -bot-nodes "$BOT_NODES" &
 MATCHD=$!
 trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
 

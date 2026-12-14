@@ -7,7 +7,7 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   10 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   11 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -15,8 +15,9 @@
    `RESTORE.txt`。推送规则见 §7。
 3. 先用 `cargo run -p sim-dev` 跑热座。要在本机跑联机和撮合，用
    `./scripts/dev-match.sh`，再打开 `cargo run -p sim-dev -- --match http://127.0.0.1:7950 --name alice`。
-   开发脚本支持 `RULES`、`RECORD_DIR`、`BOT_PRELUDES=1`，分别用来加载自定义内容、
-   保存录像和启用托管 bot 的开火前移动。已归档的录像用 `sim-dev --replay 文件.wrpl` 查看。
+   开发脚本支持 `RULES`、`RECORD_DIR`、`BOT_PRELUDES=1`、`BOT_REPLY=1`，分别用来加载自定义内容、
+   保存录像、启用托管 bot 的开火前移动和让它动之前先算对手的回击。已归档的录像用
+   `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。远端尚未验证本次交接的开发改动。
 
@@ -56,7 +57,7 @@
 | `svc/econ` | 经济库（只有 PG 实现） | Go |
 | `content/` | 内容文件（装饰物 id 表，**只许追加**；规则文件示例 `rules-example.txt`） | 文本 |
 | `unity/Assets/BoomSquad/` | 本地对局的 C# 模拟桥，读取渲染投影和地形 | C# |
-| `scripts/` | `roomd-gates.sh`（40 条联机闸）、`dev-match.sh`、`matrix.sh`、`append-only.sh` | bash |
+| `scripts/` | `roomd-gates.sh`（41 条联机闸）、`dev-match.sh`、`matrix.sh`、`append-only.sh` | bash |
 | `.github/workflows/ci.yml` | 现在用的 CI（跑什么见 §3），Linux 原生列跑 `bot-match` 基线 | YAML |
 | `.gitlab-ci.yml` | 老的公司 GitLab CI，保留但不再主推 | YAML |
 
@@ -90,7 +91,7 @@ go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务 / bot-seat 的任何东西：闸表（本机约 4–5 分钟，机器空着跑）
 cargo build --release -p roomnet -p bot-seat   # 闸表不自己编这两个
-bash scripts/roomd-gates.sh                    # 最后一行必须是 "40 gates passed"
+bash scripts/roomd-gates.sh                    # 最后一行必须是 "41 gates passed"
 
 # bot 的固定角度基线和手动平衡对照
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v          # 对固定角度的基线
@@ -196,9 +197,12 @@ bot 那几刀不碰 `sim`，这些值没有变。
 （`bot-match --fine`，每格 512 局）：经典 271 胜 241 负、+7,716；岛屿 257 胜 255 负、
 +9,640、少淹死 60 只 —— 方向一样，净伤害的增幅只有粗网格上的三分之一到七成。代价：
 默认网格上不算应着一次决策约 0.1 秒，算应着的回合约 0.2–0.3 秒（release，本机）。
-默认没有开：联机那一侧（`bot-seat`、`roomd`、`matchd`）还没有这个开关。
+默认没有开：粗网格上量出来是正的，但默认网格上净伤害只多 5–9%、一次决策的时间是
+两到三倍，远端 runner 上的耗时没量。
 `bot-seat` 默认不开前奏（`--preludes` 才开）。托管补位和接管可从 `roomd -bot-preludes`、
-`matchd -bot-preludes` 或开发脚本的 `BOT_PRELUDES=1` 启用。
+`matchd -bot-preludes` 或开发脚本的 `BOT_PRELUDES=1` 启用。应着跟着它走：`bot-seat --reply`，
+`roomd -bot-reply`、`matchd -bot-reply`、`BOT_REPLY=1`（要和前奏的开关一起给；`--nodes`
+要么不给、要么盖得住 1,960）。
 服务端的 `-bot-nodes`（开发脚本 `BOT_NODES`）把节点预算传给 `bot-seat --nodes`。
 默认 0 表示搜索完整网格。联机 bot 计算剩余瞄准时间时扣除已确认的落后量。
 两次发帧的提前量容不下时，它将直接搜索站着开火。若是搜索期间失去了前奏的时间，
@@ -215,6 +219,11 @@ bot 那几刀不碰 `sim`，这些值没有变。
 两席最大决策耗时均为 40 ms，思考结束后最多落后 17 tick。远端 runner 的样本待采集。
 2026-12-14 交接前在本机又跑了一遍整张闸表：40 条全过，第 39 条两席最大决策耗时
 47 / 40 ms、思考结束后最多落后 23 / 17 tick，终局复放到 `0x35d20cf875940efb`。
+同一天接上应着的开关之后闸表是 41 条：本机 41 条全过。第 41 条（`bot-reply`，两个
+`--preludes --reply` 的 bot）1,747 tick，两席最大决策耗时 83 / 82 ms、思考结束后最多
+落后 41 / 35 tick，各搜过 5 次、1 次回击，终局复放到 `0x3479aebdb1722d89`；同一遍的
+第 39 条是 47 ms、落后 17 tick。第 28 条多验一行 `reply=true`（那一局的 900 节点盖不住
+应着的搜索，只验开关传到了）。
 
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
@@ -244,9 +253,9 @@ bot 那几刀不碰 `sim`，这些值没有变。
   新增的 GitHub Actions 基线步骤尚未在远端 runner 上运行。
   对手应着（清单在 `README.md`「对手的应着 → 待验证」）：粗网格（1,024 局）和默认网格
   （每格 512 局）上量过胜负，默认网格上胜场基本对半；"细网格上增幅为什么小"只是一个
-  解释，没有逐局核对；耗时只在本机量过（约 0.2–0.3 秒一次），qemu 那一列没量；
-  `bot-seat` / `roomd` / `matchd` 没有开关，闸表里没有用它打的一局；那条闸只做过"把
-  `reply` 关掉就红"的变异。
+  解释，没有逐局核对；耗时只在本机量过（约 0.2–0.3 秒一次），远端 runner 上没量；
+  联机那一侧的开关（闸表第 41 条）只在本机 480 Hz 下跑过，它的非空性只钉"至少搜过
+  一次回击"；那条手搭场景的闸只做过"把 `reply` 关掉就红"的变异。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -318,11 +327,13 @@ bot 那几刀不碰 `sim`，这些值没有变。
    有明显波动，当前数据只覆盖 Windows。
 2. ~~对手应着~~ ✅（`BotConfig::reply`，默认关；`bot-match` 上量出来是正的，见 §5）。
    接下来值得做的两步，按顺序：(a) ~~在默认网格上量~~ ✅（`bot-match --fine`：方向一样、
-   净伤害的增幅只有粗网格上的三分之一到七成，一次决策 0.2–0.3 秒）；(b) 给 `bot-seat` 加 `--reply`，照 `--preludes`
-   的接法走 `roomd` / `matchd`（`hosts/roomd/botworker.go`、`hosts/roomd/main.go`、
-   `hosts/matchd/main.go`、`scripts/dev-match.sh`），闸表加一条 —— 联机的 bot 用的是粗网格，
-   那张网格上应着量出来是 560 : 464，一次决策从 988 次推演涨到平均约 2,200 次；
-   (c) 再定默认值和默认预算（`search_size` 默认配置开着应着是 11,488）。
+   净伤害的增幅只有粗网格上的三分之一到七成，一次决策 0.2–0.3 秒）；
+   (b) ~~给 `bot-seat` 加 `--reply`~~ ✅（`roomd -bot-reply`、`matchd -bot-reply`、
+   `BOT_REPLY=1`；闸表第 41 条，本机 41 条全过）；
+   (c) 再定默认值和默认预算（`search_size` 默认配置开着应着是 11,488；联机的 bot 用的是
+   粗网格，那张网格上应着量出来是 560 : 464，一次决策从 988 次推演涨到平均约 2,200 次，
+   本机最长 83 ms）。建议：先在 CI runner 上看第 39、41 条的耗时，再决定托管 bot 要不要
+   默认开着。
    量完还可以回头看位置价值：它亏在"拿真伤害换位置"，应着正是补这一笔的，
    两项一起开着还没量过。
 3. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。

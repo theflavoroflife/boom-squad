@@ -64,6 +64,9 @@ func main() {
 			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
 	botPreludes := flag.Bool("bot-preludes", false, "allow room-managed bots to move before firing")
+	botReply := flag.Bool("bot-reply", false,
+		"have room-managed bots search the opponent's best answer before moving (needs -bot-preludes, "+
+			"and a -bot-nodes that covers the search or 0)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per managed bot decision (0 = whole search)")
 	bots := botTickets{}
 	flag.Var(bots, "bot", "SEAT=TICKETFILE: the ticket a bot uses if it ever sits in this "+
@@ -224,7 +227,7 @@ func main() {
 	var workers *botworker
 	if len(bots) > 0 {
 		workers = &botworker{exe: *botSeatExe, addr: ln.Addr().String(), room: cfg.RoomID,
-			tickets: bots, preludes: *botPreludes, nodes: *botNodes}
+			tickets: bots, preludes: *botPreludes, reply: *botReply, nodes: *botNodes}
 		host.OnAbandoned(func(seat int) { workers.spawn(seat, true) })
 		for s := range fillSeats {
 			workers.spawn(s, false)

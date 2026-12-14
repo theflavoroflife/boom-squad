@@ -21,7 +21,7 @@ cargo test                  # Rust 工作区测试
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（40 条：20 绿 + 20 必须红），本机约 5 分钟
+./scripts/roomd-gates.sh    # 联机闸表（41 条：21 绿 + 20 必须红），本机约 5 分钟
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
@@ -650,15 +650,18 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 推演（release，本机约 0.1 秒）；算应着的那些回合平均再花 2,700–3,800 次（上限 9,504），
 一次约 0.2–0.3 秒。
 
-默认值还是关着：联机那一侧（`bot-seat`、`roomd`）还没有接这个开关，而那里想的时间是从
-提前量里扣的。`bot-seat` 用的是粗网格，开着应着一次决策从 988 次推演涨到平均约 2,200 次。
-[详细数据](BOT-POSITION.md#对手应着复测)
+默认值还是关着。联机那一侧有开关了（`bot-seat --reply`，闸表第 41 条，见下面「bot-seat」），
+但默认网格上净伤害只多 5–9%、一次决策的时间是两到三倍，远端 runner 上的耗时也没量过。
+`bot-seat` 用的是粗网格，那张网格上量出来是 560 : 464；开着应着一次决策从 988 次推演涨到
+平均约 2,200 次。[详细数据](BOT-POSITION.md#对手应着复测)
 
 待验证（这一刀跳过的）：
 
 - **默认网格上的样本还不够大。** 512 局里经典 271 : 241、岛屿 257 : 255，偏离对半不到
   1.5 个标准差；粗网格上那 560 : 464 是 3 个。净伤害两边都是正的。
-- **联机。** `bot-seat` / `roomd` / `matchd` 没有应着的开关，闸表里没有用它打的一局。
+- **联机开关只在开发机上跑过。** 第 41 条（两个 `--reply` 的 bot 打完一局）本机 480 Hz 下
+  一次决策最长 83 ms、想完落后 41 tick；远端 runner 上的耗时没量（第 39 条的也还没量）。
+  第 41 条的非空性只钉"至少搜过一次回击"，不钉"算过回击之后改了主意"。
 - **回击只算一发、只算轮到的那一队。** 对手先动一步再打的回击、多队时挑哪一队来回，
   都没有试。
 - **变异验证只做了一半。** 关掉闸里的 `reply` 看过它红；"回击恒为 0""回击恒为最大值"
@@ -682,7 +685,7 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 禁止的，是在类型上不存在。搜索跑在一份拷贝上（`*arena_state = *c.state()`，
 一个**回合**一次，不是一个 tick 一次）。
 
-四局闸在 `scripts/roomd-gates.sh` 的第 17–19、39 条。它们和前 16 条不同的地方是
+五局闸在 `scripts/roomd-gates.sh` 的第 17–19、39、41 条。它们和前 16 条不同的地方是
 **没有一个写死的期望哈希**：bot 在确定性边界之外，两次跑出来的局面本来就
 不必相同（实测 6,931–6,949 tick 之间飘）。所以判据是四条，一条都不是
 「bot 该走 X」：
@@ -694,6 +697,7 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 | 这一局是它那份输入日志的函数 | `roomd -record` 写 `.wrpl`，再 `roomcli -replay -expect <服务端那一行的哈希>` | 原则二的本体：录像录的是 Intent，不是思考。**一局中途换过手的对战仍然是纯输入的函数** |
 | 这一局真的在打 | `winner=` ∈ {0,1}，每个 bot 自报 `turns>=2 nodes>0` | 上面三条，一个「永远 EndTurn」的 bot 全能过 |
 | bot 真的先动过（只有第 39 条） | 每个 bot 自报 `preludes N of M decisions`，N ≥ 1 | 两个从没想过要动的 bot 照样全过上面四条 |
+| bot 真的替对手搜过回击（只有第 41 条） | 每个 bot 自报 `replies N of M decisions`，N ≥ 1 | 开关没传到、或者预算不够时，两个从没算过回击的 bot 照样全过上面四条 |
 
 第 39 条（`bot-move`）由 `roomd -bot-preludes` 拉起两个 bot 打完一局：先跳 / 先走的那些帧
 也要提前 `LEAD_TICKS` 盖戳，走路的"松开"盖在更远的 tick 上，落稳之后才想开火。
@@ -707,6 +711,15 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 直接创建房间时可用 `roomd -bot-preludes` 给托管进程启用 `--preludes`。撮合房间通过
 `matchd -bot-preludes` 设置，开发脚本用 `BOT_PRELUDES=1`。该开关适用于开局补位
 和掉线接管。默认关闭，远端 runner 的耗时仍待采集。
+
+第 41 条（`bot-reply`）是同一局再加 `--reply`：动之前替对手搜一遍回击（「对手的应着」）。
+开关是 `roomd -bot-reply`、`matchd -bot-reply`、开发脚本的 `BOT_REPLY=1`，要和前奏的开关
+一起给（回击只用来在"动"和"不动"之间仲裁）；`--nodes` 要么不给、要么盖得住 1,960
+（这张网格开着应着的搜索上限）—— 预算在前奏那一层就用完的话，应着一次都不会搜
+（第 28 条的 900 就是这种情况，所以它只验开关传到了子进程）。实测（release，本机，
+480 Hz，2026-12-14）：1,747 tick、6 个回合，一次决策最长 **83 ms**（只开前奏是 47 ms），
+想完那一刻落后服务端 41 tick（提前量是 60 tick），`rejects=0`，录像在另一个进程里放回
+同一个哈希；两个 bot 各搜过 5 次、1 次回击，其中回击大于 0 的各 1 次。
 房间和撮合都支持 `-bot-nodes N`，开发脚本用 `BOT_NODES=N`。它限制一次决策实际
 推演的候选数。省略或设为 0 时搜索完整网格。超过站着开火的网格预算后，搜索才
 会考虑先走或跳。若剩余瞄准时间容不下两次发送的提前量，bot 会跳过前奏搜索。
@@ -846,9 +859,9 @@ match）：
 `1<<62 | 房间号<<8 | 席位`，日志里的 `as account 4611686018427388417` 能反解成
 "第 2 局、席位 1 的 bot"。
 
-用 `BOT_PRELUDES=1 ./scripts/dev-match.sh` 试用会先移动再开火的托管 bot。
-第 28、29 条分别验证补位和掉线接管的子进程都收到这项配置，第 28 条还检查
-900 节点预算确实传到了子进程。
+用 `BOT_PRELUDES=1 ./scripts/dev-match.sh` 试用会先移动再开火的托管 bot，再加
+`BOT_REPLY=1` 让它们动之前先算对手的回击。第 28、29 条分别验证补位和掉线接管的
+子进程都收到前奏配置，第 28 条还检查 900 节点预算和应着开关确实传到了子进程。
 
 **还是替身的东西**（都写在代码注释里）：一局一个 `roomd` 进程（不是 §6.5 的
 多房间 battle + gRPC `StartBattle`）；botworker 是本机 `exec`（不是 Redis
@@ -1241,8 +1254,8 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 40 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
-  17–19 和 39 是 bot 的，20–26 是票据的，27–31 和 40 是撮合器的，32–37 是账号的
+  检查、以及闸表那 41 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  17–19、39 和 41 是 bot 的，20–26 是票据的，27–31 和 40 是撮合器的，32–37 是账号的
   （闸表在这台开发机上 1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒 →
   4 分 35 秒（37 条）→ 约 4 分 40 秒（38 条）→ 4 分 04 秒（39 条；整表的耗时
   看机器忙不忙，多出来的那一局本身约 5 秒）；**CI runner 上那个数还没重新量过**，上面 672/746 是加 bot
