@@ -370,10 +370,10 @@ impl Msg {
 
             // ── sim-dev ──
             Msg::DevKeyHelp => [
-                "left/right walk   up/down aim   Z/X power   1-3 weapon   \
+                "left/right walk   up/down aim   Z/X power   1-7 weapon   J/B jump   \
                  Space fire   Enter end turn   Shift faster\n  \
                  P pause   . step   R reset   L replay check   Esc quit",
-                "← → 走   ↑ ↓ 瞄准   Z X 力度   1-3 换武器   \
+                "← → 走   ↑ ↓ 瞄准   Z X 力度   1-7 换武器   J B 跳 / 后空翻   \
                  空格 开火   Enter 结束回合   Shift 加速\n  \
                  P 暂停   . 单步   R 重开   L 重放校验   Esc 退出",
             ],

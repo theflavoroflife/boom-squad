@@ -69,6 +69,12 @@ pub enum EventKind {
     /// 一局结束。`param` 是获胜队伍（`-1` = 平局，即最后一发同归于尽）。
     /// `slot` 是 [`Event::NO_SLOT`]。
     GameOver = 9,
+    /// 绳索钩住了地形。`slot` 是甩绳的虫子，`pos` 是钩点，`param` 是绳长（像素）。
+    ///
+    /// 紧接着这只虫子沿绳被拉近，直到它撞上东西（`flying` 回到 0）。钩点不在
+    /// `State` 里，所以壳要画那条绳的话，记下这一条的 `pos`，画到它的 `flying`
+    /// 归零为止。钩子落空时不发这一条。
+    RopeAttached = 10,
 }
 
 impl EventKind {
@@ -88,6 +94,7 @@ impl EventKind {
             7 => Some(EventKind::TurnBegan),
             8 => Some(EventKind::TurnEnded),
             9 => Some(EventKind::GameOver),
+            10 => Some(EventKind::RopeAttached),
             _ => None,
         }
     }
@@ -109,7 +116,8 @@ impl EventKind {
             | EventKind::WormDied
             | EventKind::TurnBegan
             | EventKind::TurnEnded
-            | EventKind::GameOver => false,
+            | EventKind::GameOver
+            | EventKind::RopeAttached => false,
         }
     }
 
@@ -140,6 +148,7 @@ impl EventKind {
             EventKind::TurnBegan => "TurnBegan",
             EventKind::TurnEnded => "TurnEnded",
             EventKind::GameOver => "GameOver",
+            EventKind::RopeAttached => "RopeAttached",
         }
     }
 }
@@ -163,7 +172,7 @@ pub struct Event {
     pub pos: Vec2,
     /// 语义随 `kind` 变：`Impact` / `TerrainCarved` 时是半径（像素），
     /// `WormDamaged` 时是掉血量，`TurnBegan` / `TurnEnded` 时是回合序号，
-    /// `WormDied` 时是死因，`GameOver` 时是获胜队伍。
+    /// `WormDied` 时是死因，`GameOver` 时是获胜队伍，`RopeAttached` 时是绳长（像素）。
     pub param: i32,
 }
 

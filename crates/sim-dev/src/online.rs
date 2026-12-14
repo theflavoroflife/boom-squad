@@ -41,7 +41,7 @@ use roomnet::wire::NetError;
 use sim::{render_view, InputFrame, Rect, RenderView};
 
 use crate::controls::Controls;
-use crate::draw::{absorb_events, draw_frame, phase_name, Canvas, H, W};
+use crate::draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, H, W};
 use crate::{HASH_EVERY, TICK};
 
 /// 一轮循环最多 step 多少 tick。
@@ -219,6 +219,9 @@ fn play(
     canvas.paint_terrain(&cl.state().terrain, cl.state().water_level(), Rect::WHOLE);
     let mut view = Box::<RenderView>::default();
     let mut controls = Controls::new();
+    // 绳索的钩点（`draw.rs`）。它来自事件，而联机下的事件和热座走同一个
+    // `absorb_events` —— 喂给它的也是同一批。
+    let mut rope = Rope::default();
     let mut pending: Vec<InputFrame> = Vec::new();
     let mut title_hash = cl.hash();
 
@@ -270,6 +273,7 @@ fn play(
             absorb(lang, &n, &mut turns_ok, &mut trouble);
         }
         let dirty = absorb_events(cl.tick(), cl.events());
+        rope.absorb(cl.events());
         canvas.paint_terrain(&cl.state().terrain, cl.state().water_level(), dirty);
         if cl.events_dropped() != 0 {
             // 丢了事件 = 可能漏了一次地形重画，于是画面和 `State` 从此
@@ -294,11 +298,14 @@ fn play(
             &view,
             cl.spec(),
             cl.seat(),
-            // 准星从"我已经请求过的那个瞄准"画，不从落后一个确认窗口的
-            // `State` 画。玩家唯一还看得见的那 100 ms 就在这一行
-            // （`controls.rs` 的头注释、OVERVIEW §12）。
-            controls.requested(cl.state()),
-            controls.flash(),
+            Hud {
+                // 准星从"我已经请求过的那个瞄准"画，不从落后一个确认窗口的
+                // `State` 画。玩家唯一还看得见的那 100 ms 就在这一行
+                // （`controls.rs` 的头注释、OVERVIEW §12）。
+                aim: controls.requested(cl.state()),
+                flash: controls.flash(),
+                rope,
+            },
         );
         controls.fade();
         window

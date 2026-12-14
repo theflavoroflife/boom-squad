@@ -22,7 +22,7 @@
 
 use crate::fx::Fx;
 use crate::rules::Rules;
-use crate::state::{State, WORLD_H};
+use crate::state::{State, WORLD_H, WORLD_W};
 use crate::weapon::WeaponTable;
 use bytemuck::{Pod, Zeroable};
 
@@ -92,6 +92,14 @@ impl Content {
         check(speed(r.jump_vy), "jump_vy")?;
         check(speed(r.flip_vx), "flip_vx")?;
         check(speed(r.flip_vy), "flip_vy")?;
+        // 0 会让绳索永远够不着任何东西 —— 一把选得了却永远甩不出去的武器。
+        check((1..=2 * WORLD_W).contains(&r.rope_len), "rope_len")?;
+        // 0 会让虫子悬在半空、回合永远等不到结束；超过 32 时飞行的一个子步就超过
+        // 一像素，虫子会穿过一格厚的地形（`worm::MAX_FLY_SUBSTEPS`）。
+        check(
+            r.rope_speed > Fx::ZERO && r.rope_speed <= Fx::from_int(32),
+            "rope_speed",
+        )?;
         if r._reserved.iter().any(|&x| x != 0) {
             return Err(ContentError::RulesReservedNotZero);
         }
@@ -180,6 +188,8 @@ fn apply_text(
             "jump_vy" => r.jump_vy = fx(v).ok_or(bad)?,
             "flip_vx" => r.flip_vx = fx(v).ok_or(bad)?,
             "flip_vy" => r.flip_vy = fx(v).ok_or(bad)?,
+            "rope_len" => r.rope_len = int(v).ok_or(bad)?,
+            "rope_speed" => r.rope_speed = fx(v).ok_or(bad)?,
             _ => apply_weapon_field(weapons.as_deref_mut().ok_or(bad)?, k, v).ok_or(bad)?,
         }
     }

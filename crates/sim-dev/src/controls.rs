@@ -78,7 +78,7 @@ struct Pending<T> {
 ///
 /// 两个字段有名字而不是一个 `(u16, u16)`：角度和力度都是 `u16`，
 /// 调用处把它们写反了编译器不会说话，而症状是"力度条的长度跟着角度动"。
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
 pub struct Requested {
     pub angle: u16,
     pub power: u16,
@@ -232,7 +232,8 @@ impl Controls {
             });
         }
 
-        // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）、6 键对槽 6（传送）。
+        // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）、
+        // 6 键对槽 6（传送）、7 键对槽 7（绳索）。
         for (i, k) in [
             (0, Key::Key1),
             (1, Key::Key2),
@@ -240,6 +241,7 @@ impl Controls {
             (3, Key::Key4),
             (5, Key::Key5),
             (6, Key::Key6),
+            (7, Key::Key7),
         ] {
             if w.is_key_pressed(k, KeyRepeat::No) {
                 out.push(InputFrame::select(0, slot, i));

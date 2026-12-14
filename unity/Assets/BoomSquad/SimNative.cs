@@ -35,7 +35,8 @@ namespace BoomSquad
         public ushort Aim, Power;
         public byte Worm, Phase, Weapon, Fired;
         public sbyte Walk;
-        private byte reserved0, reserved1, reserved2;
+        public byte RopeUsed;
+        private byte reserved0, reserved1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -45,7 +46,9 @@ namespace BoomSquad
         public ushort Hp;
         public byte Team, Alive;
         public sbyte Facing;
-        private byte reserved0, reserved1, reserved2;
+        // 在不在飞：0 = 不在飞，非零是 sim 的 FLY_KNOCKED / FLY_JUMP / FLY_ROPE。
+        public byte Flying;
+        private byte reserved0, reserved1;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -7,7 +7,7 @@
 ## 接手先看
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。本地 `main` 领先 `origin/main`
-   12 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
+   13 个提交（`git log origin/main..main` 可见），都**没有推送**，CI 还没见过它们。
    工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
@@ -39,7 +39,7 @@
 | 目录 | 是什么 | 语言 |
 |---|---|---|
 | `crates/sim` | **全部游戏规则**。`no_std`、Q16.16 定点、零浮点。`State` 是一块 `Pod` 内存（531,504 B）。内容（武器表 + 规则表）在 `content.rs` / `rules.rs` | Rust |
-| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 61 个 | Rust |
+| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 62 个 | Rust |
 | `crates/sim-dev` | 开发窗口（minifb）：热座（可用 `--rules`、`--islands`）、`--connect`、`--match`、`--replay`，画的是几何图形 | Rust |
 | `crates/sim-check` | 确定性矩阵的一格 | Rust |
 | `crates/roomnet` | 锁步客户端协议 + `room-check`（原生客户端）+ 排队 / 登录（std-only HTTP） | Rust |
@@ -74,7 +74,7 @@ Claude Code 会，见 §6 第 1 条），验证类命令要绕过它（`rtk prox
 # Rust
 cargo fmt --all -- --check
 cargo clippy --all-targets --workspace -- -D warnings ; echo $?
-cargo test                                   # 2026-12-10：194 过、2 忽略
+cargo test                                   # 2026-12-14：220 过、2 忽略
 
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
@@ -82,8 +82,9 @@ go vet ./... && WORMS_REQUIRE_WASM=1 go test ./...
 # 2026-12-10 本机：38 个通过、6 个跳过 —— 跳过的是 svc/econ 里要 PostgreSQL 的测试
 # （没有 PG_TEST_URL），它们在 CI 里跑；PG_REQUIRED=1 把这种跳过也变成失败
 
-# 动了 sim 的任何东西：确定性三件套（必须先重编 wasm）
-cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+# 动了 sim 的任何东西：确定性三件套（必须先重编两个 wasm）
+cargo build --release -p sim-ffi --target wasm32-unknown-unknown     # wazero-ffi / roomd 用
+cargo build --release -p sim-check --target wasm32-wasip1           # wazero-check 用的是这一个
 cargo run -p sim-check            # 原生
 go run ./hosts/wazero-check       # wasm vs 原生
 go run ./hosts/wazero-ffi -v      # 经 FFI；看 "golden m0" 那一行
@@ -131,9 +132,9 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
    一变，闸表里 `TURNS` / `REJOIN_AT` / `CMP_AT` 都要重新确认
 5. 跑 §3 的确定性三件套 + 闸表
 
-当前值（2026-12-10 核对过）：`M0_HASH = 0x5ff25e9b7c0b34c6`，内容指纹 `0x27c31ef82f829d7f`，
-`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 61 个。
-bot 那几刀不碰 `sim`，这些值没有变。
+当前值（2026-12-14 核对过）：`M0_HASH = 0x42fe465e56f3a8d0`，内容指纹 `0x3c95f3696684d0a5`，
+`State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 62 个。
+最近一次变更是绳索进武器表（槽 7）；只变了内容指纹，时间线没变。bot 那几刀不碰 `sim`。
 
 **改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
 `crates/sim/src/lib.rs`、`worms/msg.go` 的 `SimVersion`、`hosts/wazero-ffi/main.go` 的
@@ -154,7 +155,8 @@ bot 那几刀不碰 `sim`，这些值没有变。
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
 等级分 + 战绩、装饰物 bitset）；M6 第一刀的玩法（击退、手雷弹跳、集束炸弹、岛屿地图 + 水、
-规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5，传送 = 武器槽 6）；内容经
+规则内容块）；M6 第二刀（跳 / 后空翻 = 意图 6，空袭 = 武器槽 5，传送 = 武器槽 6）；绳索
+第一版（武器槽 7：朝瞄准方向甩钩，沿直线把虫子拉过去，一回合一次，不结束回合）；内容经
 `Welcome` 下发（`roomd -rules`）。`matchd -rules` 启动前用同一模拟器验证并保留副本，每个房间
 加载这份规则，开发脚本用 `RULES` 指定文件。 `sim-dev` 显示账号；Steam 平台的
 服务端。据上一次的记录，GitHub Actions 上全绿（含 darwin 的那一格）—— 那次查的是哪个
@@ -165,7 +167,8 @@ bot 那几刀不碰 `sim`，这些值没有变。
 
 1. **客户端。** `SimMatch` 已经能经原生插件开本地局、发送输入、读取 `RenderView` 和
    地形脏矩形。Windows 独立 C# 宿主跑完 900 tick，得到 3 次地形更新和基线哈希
-   `0x5ff25e9b7c0b34c6`。目前是手写 ABI 绑定，启动会校验版本和结构大小。
+   `0x5ff25e9b7c0b34c6`（绳索进武器表之前量的；之后重跑应是 `0x42fe465e56f3a8d0`，
+   桥没有重新验过）。目前是手写 ABI 绑定，启动会校验版本和结构大小。
    Unity 编辑器导入、热座场景、纹理上传、客户端联机、界面、美术和音频待做。
    测试入口为 `./scripts/unity-bridge-smoke.ps1`，已加入 GitHub Actions 的 Windows 列，
    这次只在本机运行过。开发窗口已有回放功能。
@@ -176,8 +179,9 @@ bot 那几刀不碰 `sim`，这些值没有变。
    （`matchd` 一重启就清空）。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
-6. **玩法内容**：现在 6 把武器（火箭、手雷、迫击炮、集束炸弹、空袭、传送）、两类地图
-   （经典、岛屿）。绳索这类需要目标点的道具没做（`InputFrame.x/y` 是为它们留的）。
+6. **玩法内容**：现在 7 把武器（火箭、手雷、迫击炮、集束炸弹、空袭、传送、绳索）、两类地图
+   （经典、岛屿）。真正需要一个目标点的道具（搭桥的钢梁这类，`InputFrame.x/y` 是为它们
+   留的）没做；绳索做成了"瞄准 + 力度"，没有用 `x/y`。bot 还不会用绳索。
 
 明确推迟、不在当前范围内的（`OVERVIEW.md` §0.5）：移动端、本地化框架、国内发行、多币种。
 
@@ -231,6 +235,19 @@ bot 那几刀不碰 `sim`，这些值没有变。
 第 39 条是 47 ms、落后 17 tick。第 28 条多验一行 `reply=true`（那一局的 900 节点盖不住
 应着的搜索，只验开关传到了）。
 
+**绳索第一版**（2026-12-14，武器槽 7，说明见 `README.md`「绳索」）：朝瞄准方向甩钩，力度条 =
+钩子够多远（`rope_len = 320` 像素）；钩住了虫子沿直线被拉过去（`rope_speed = 4` 像素/tick，
+不受重力），身体撞上东西就停，再按普通的下落规则掉，落地伤害从**停住的地方**算。一回合一次，
+**不结束回合、不算开火**，落空不消耗；半空中打不了任何武器。没有用 `InputFrame.x/y` ——
+瞄准和力度条已经表达了"朝哪、够多远"。`RenderView` 的 `WormView` 多了 `flying`（占原来的
+一个保留字节），事件 `RopeAttached = 10`（Go 两侧的手抄表跟着改）。bot 的网格跳过绳索。
+这一刀在本机验证了：`cargo fmt --check`、`clippy -D warnings` 零警告、Rust 测试 220 过 2 忽略
+（新增 `tests/rope.rs` 9 条、`sim-dev` 画绳 2 条）、`go vet` + `WORMS_REQUIRE_WASM=1 go test`、
+确定性四件（`sim-check`、`wazero-check`、`wazero-ffi -v`、`roomd -sizes`）、闸表 41 条全过
+（第 39 条两席最大决策耗时 46 / 42 ms、思考后最多落后 23 / 17 tick；第 41 条 83 / 71 ms、
+35 / 35 tick）。`sim-dev` 窗口启动后跑了 100 tick 没有崩，但**没有人实际甩过一次绳**。
+跳过的验证见下面「欠下的验证」。
+
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
@@ -244,7 +261,7 @@ bot 那几刀不碰 `sim`，这些值没有变。
    ~~同伤害排序并换边复测~~ ✅、~~把固定角度基线接入 GitHub Actions~~ ✅、
    ~~落水距离对照~~ ✅、~~撮合规则配置~~ ✅、~~录像自带内容~~ ✅、
    ~~撮合录像归档~~ ✅、~~开发窗口回放~~ ✅、~~武器数值文本配置~~ ✅、
-   ~~托管 bot 前奏开关~~ ✅、~~对手应着（一层，默认关）~~ ✅。
+   ~~托管 bot 前奏开关~~ ✅、~~对手应着（一层，默认关）~~ ✅、~~绳索（第一版）~~ ✅。
    用户已同意继续按交接顺序推进。
 
 **欠下的验证**（"先快速开发、验证靠后"时期留下的）：
@@ -262,6 +279,10 @@ bot 那几刀不碰 `sim`，这些值没有变。
   解释，没有逐局核对；耗时只在本机量过（约 0.2–0.3 秒一次），远端 runner 上没量；
   联机那一侧的开关（闸表第 41 条）只在本机 480 Hz 下跑过，它的非空性只钉"至少搜过
   一次回击"；那条手搭场景的闸只做过"把 `reply` 关掉就红"的变异。
+- 绳索（2026-12-14，清单在 `README.md`「绳索 → 待验证」）：`tests/rope.rs` 的 9 条没有做
+  变异验证；golden 场景和闸表里的每一局都不用绳索，所以 **wasm 那一列从没跑过这条路径**；
+  手感数值（`rope_len = 320`、`rope_speed = 4`）是占位；sim-dev 里那条绳没有在窗口里
+  实际甩过；C# 桥的 `WormView.Flying` / `TurnView.RopeUsed` 改了镜像字段名，没有重新编译。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -300,6 +321,10 @@ bot 那几刀不碰 `sim`，这些值没有变。
     文件，别照着格式化之前的内容拼原文。
 16. **`crates/loc` 的中文译文里不用半角双引号**，用「」。每条消息的占位符（`{0}` / `{1}`）
     在两种语言里要出现同样多次，有测试钉着；加新消息时把它加进那个测试的列表。
+17. **`wazero-check` 加载的不是 `sim_ffi.wasm`**，是 `wasm32-wasip1` 目标下的 `sim-check.wasm`。
+    改了 sim 之后只重编 `sim-ffi` 的话，`wazero-ffi` 全绿而 `wazero-check` 报三格
+    `DIFFERS`（wasm 那一侧是**旧哈希**）—— 看起来像 wasm 和原生不一致，其实是那一个
+    二进制旧了。两个 wasm 都要重编（§3 里那两行）。
 
 ## 7. 和用户合作的方式
 
@@ -342,7 +367,13 @@ bot 那几刀不碰 `sim`，这些值没有变。
    默认开着。
    ~~两项一起开着量位置价值~~ ✅（和应着一起开：岛屿图上亏得少了，−832 → −217，
    没有翻正；位置价值继续默认关）。剩下那一部分为什么亏没有逐局看。
-3. **绳索等需要目标点的道具**：`InputFrame.x/y` 就是为它们留的。
+3. ~~绳索~~ ✅ 第一版（2026-12-14，见 §5 和 `README.md`「绳索」）。做成了**瞄准 + 力度**的
+   绳索，没有用 `InputFrame.x/y`（角度和力度条已经表达了"朝哪、够多远"）；`x/y` 仍留给
+   真正需要一个点的道具。接着可以做的：(a) **bot 学会用绳索** —— 先要在手搭的场景里量出
+   绳索什么时候有价值（被墙挡住、要逃离水边），再决定它在 `decide` 里是一步前奏还是一个
+   不结束回合的候选；(b) **让 golden 剧本里出现一次甩绳**，否则 wasm 那一列永远跑不到
+   这条路径（会动时间线，`TURNS` / `REJOIN_AT` / `CMP_AT` 要重新量）；(c) 第二版的手感：
+   荡、松手。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
 正式版。每一块都远大于上面任何一刀，要用户先定方向。

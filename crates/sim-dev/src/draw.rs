@@ -29,7 +29,7 @@
 use sim::state::{WORLD_H, WORLD_W};
 use sim::terrain::{Terrain, SOLID};
 use sim::turn::TurnPhase;
-use sim::worm::{body_box, MAX_TEAMS};
+use sim::worm::{body_box, FLY_ROPE, MAX_TEAMS, WORM_H};
 use sim::{Event, EventKind, Rect, RenderView, SimSpec, State};
 
 use crate::controls::Requested;
@@ -55,6 +55,9 @@ const C_BAR_FG: u32 = 0x5A_C8_6E;
 const C_FLASH: u32 = 0xFF_FF_FF;
 /// 当前回合那只虫子头上的标记。
 const C_CURSOR: u32 = 0xFF_FF_FF;
+/// 绳。暖色，在地形和四支队色里都不重样 —— 它是画面上唯一一条从虫子
+/// 通向远处的东西，得一眼认出来是"连着地形"而不是一条瞄准线。
+const C_ROPE: u32 = 0xE6_D2_8C;
 /// 队伍色。高饱和、互为对比色 —— 四队要在一张低饱和的地形上能一眼分开。
 ///
 /// 长度和 `MAX_TEAMS` 绑在一起（下面那条断言），于是加第五队的那天
@@ -164,14 +167,15 @@ impl Canvas {
         }
     }
 
-    /// 虚线，用来画瞄准指示。纯 Bresenham，整数。
-    fn dashed(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+    /// 一条线，用来画瞄准指示（虚）和绳（实）。纯 Bresenham，整数。
+    fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32, dashed: bool) {
         let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
         let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
         let (mut x, mut y, mut err) = (x0, y0, dx + dy);
         let mut n = 0;
         loop {
-            if n % 6 < 3 {
+            // 虚线 = 画三个、隔三个。实线（绳）不走这条。
+            if !dashed || n % 6 < 3 {
                 self.put(x, y, c);
             }
             if x == x1 && y == y1 {
@@ -242,6 +246,56 @@ pub fn absorb_events(tick: u32, events: &[Event]) -> Rect {
     dirty
 }
 
+/// 绳索的钩点 —— 壳从 `RopeAttached` 事件里记下来的那一个数。
+///
+/// 钩点只在事件里出现一次，`State` / `RenderView` 里都没有它，所以要画绳的壳
+/// 得自己记（`EventKind::RopeAttached` 的注释）。画到那只虫子的 `flying`
+/// 离开 `FLY_ROPE` 为止 —— 那个数在 `RenderView` 里。一个回合只甩得出一根绳，
+/// 所以只记最近的一个；上一根的钩点留着也无妨，`flying` 那道门不放它出来。
+#[derive(Clone, Copy, Default)]
+pub struct Rope {
+    /// 最近一次钩住的：槽位、钩点的 x、钩点的 y。
+    last: Option<(usize, i32, i32)>,
+}
+
+impl Rope {
+    /// 从一批事件里记下最新的钩点。要和 [`absorb_events`] 喂**同一批**事件。
+    pub fn absorb(&mut self, events: &[Event]) {
+        for e in events {
+            if e.kind == EventKind::RopeAttached as u8 {
+                let (x, y) = e.pos.to_px();
+                self.last = Some((e.slot as usize, x, y));
+            }
+        }
+    }
+
+    /// 此刻该画的那条绳：钩点 → 正被拉着的那只虫子的身体中心。没有虫在被拉
+    /// 就是 `None`。
+    fn line(&self, view: &RenderView) -> Option<[(i32, i32); 2]> {
+        let (slot, x, y) = self.last?;
+        let w = view.worms.get(slot)?;
+        (w.alive != 0 && w.flying == FLY_ROPE).then(|| {
+            // 身体中心在脚底上方半个身位（和 `Worm::centre_px` 同一个算式）。
+            [(x, y), (w.x as i32, w.y as i32 - WORM_H / 2)]
+        })
+    }
+}
+
+/// 壳自己记住的、画面要用的三样东西 —— 它们都不在 `RenderView` 里。
+///
+/// 一个结构体而不是三个参数：`draw_frame` 已经收了状态、视图、开局契约和
+/// 席位；而且 `flash` 和席位都是整数，散着传的话写反了顺序编译器不说话。
+#[derive(Clone, Copy, Default)]
+pub struct Hud {
+    /// 本地玩家已经**请求过**的角度和力度（[`Controls::requested`]），不是
+    /// `State.turn` 里那两个。只有准星和力度条用它。
+    pub aim: Requested,
+    /// 开火之后还剩几帧把炮口画成白的（[`Controls::flash`]）。
+    pub flash: u32,
+    /// 绳索的钩点。
+    pub rope: Rope,
+}
+
 /// 画一帧。
 ///
 /// `slot` 是**本地玩家的席位**：热座下是"轮到的那一队"，联机下是服务端
@@ -251,12 +305,12 @@ pub fn absorb_events(tick: u32, events: &[Event]) -> Rect {
 /// `spec` 是**这一局的**开局契约（联机下来自 `Welcome`）。血条的分母和
 /// 风条的量程都从它取，不写死 100 / 不取本机的 `golden::spec()`。
 ///
-/// `aim` 是**本地玩家已经请求过的**角度和力度（[`Controls::requested`]），
-/// 不是 `State.turn` 里那两个。只有准星和力度条用它；别的一切仍然来自
-/// `RenderView`。为什么这样解决、而不是上一套曾经写在路线图里的客户端
-/// 预测：见 `controls.rs` 的头注释和 OVERVIEW §12。
+/// `hud.aim` 是**本地玩家已经请求过的**角度和力度，不是 `State.turn` 里
+/// 那两个。只有准星和力度条用它；别的一切仍然来自 `RenderView`。
+/// 为什么这样解决、而不是上一套曾经写在路线图里的客户端预测：见
+/// `controls.rs` 的头注释和 OVERVIEW §12。
 ///
-/// 热座下它恒等于 `State.turn`（`grace = 0`），所以这个参数在热座下是
+/// 热座下 `hud.aim` 恒等于 `State.turn`（`grace = 0`），所以它在热座下是
 /// 一次恒等变换 —— 两种模式走同一行代码。
 pub fn draw_frame(
     canvas: &mut Canvas,
@@ -264,9 +318,9 @@ pub fn draw_frame(
     view: &RenderView,
     spec: &SimSpec,
     slot: u8,
-    aim: Requested,
-    flash: u32,
+    hud: Hud,
 ) {
+    let Hud { aim, flash, rope } = hud;
     // 地形不在这里画 —— 它已经在 `bg` 里了，`clear` 只是一次 memcpy。
     canvas.clear();
 
@@ -298,6 +352,13 @@ pub fn draw_frame(
         }
     }
 
+    // 绳。画在虫子上面：它连着的是身体中心，被身体盖住一截的话看起来像
+    // 断了。只有数据，没有逻辑 —— 钩点是事件里记的，"还在不在拉"是
+    // `RenderView` 里的 `flying`。
+    if let Some([(ax, ay), (bx, by)]) = rope.line(view) {
+        canvas.line(ax, ay, bx, by, C_ROPE, false);
+    }
+
     // 瞄准虚线 + 炮口。只在**能操作的时候**画：炮弹在飞的时候画一条
     // 准星线，看起来像"还能再打一发"。
     if state.turn.accepts_from(slot) {
@@ -315,7 +376,7 @@ pub fn draw_frame(
             let len = 48 + (aim.power as i32 >> 9);
             let ax = mx + d.x.mul_int(len).floor_int();
             let ay = my + d.y.mul_int(len).floor_int();
-            canvas.dashed(mx, my, ax, ay, C_AIM);
+            canvas.line(mx, my, ax, ay, C_AIM, true);
             canvas.disc(mx, my, 3, if flash > 0 { C_FLASH } else { C_MUZZLE });
         }
     }
@@ -350,4 +411,64 @@ pub fn draw_frame(
         (96 + wind_px, -wind_px)
     };
     canvas.rect(wx, 32, ww.clamp(0, 80), 4, C_PROJ);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::fx::{Fx, Vec2};
+    use sim::worm::FLY_JUMP;
+
+    /// 绳只在"钩过、而且那只虫子正被拉着"的时候才有线，另一头是身体中心。
+    #[test]
+    fn the_rope_is_drawn_only_while_the_worm_is_being_pulled() {
+        let mut rope = Rope::default();
+        let mut view = RenderView::default();
+        assert!(rope.line(&view).is_none(), "没钩过东西却有绳");
+
+        rope.absorb(&[Event::new(
+            EventKind::RopeAttached,
+            0,
+            Vec2::new(Fx::from_int(199), Fx::from_int(395)),
+            50,
+        )]);
+        assert!(
+            rope.line(&view).is_none(),
+            "钩点记下了，但槽 0 没有虫在被拉"
+        );
+
+        let mut w = view.worms[0];
+        w.alive = 1;
+        w.flying = FLY_ROPE;
+        w.x = 150;
+        w.y = 399;
+        view.worms[0] = w;
+        assert_eq!(rope.line(&view), Some([(199, 395), (150, 395)]));
+
+        // 拉完了（`flying` 回到 0）、或者它跳起来了而不是被拉着：都不画。
+        view.worms[0].flying = 0;
+        assert!(rope.line(&view).is_none(), "拉完了绳还画着");
+        view.worms[0].flying = FLY_JUMP;
+        assert!(rope.line(&view).is_none(), "跳跃被画成了一根绳");
+        view.worms[0].flying = FLY_ROPE;
+        view.worms[0].alive = 0;
+        assert!(rope.line(&view).is_none(), "死虫子身上还挂着绳");
+    }
+
+    /// 绳是实线：两个端点之间每一个像素都画到了（虚线会隔三个丢三个）。
+    #[test]
+    fn a_solid_line_leaves_no_gaps() {
+        let mut c = Canvas::new();
+        c.line(10, 20, 40, 20, 0x1234_5678, false);
+        for x in 10..=40 {
+            assert_eq!(c.buf[20 * W + x], 0x1234_5678, "x={x} 缺了一格");
+        }
+        // 同一条线按虚线画，中间一定有空格。
+        let mut d = Canvas::new();
+        d.line(10, 20, 40, 20, 0x1234_5678, true);
+        assert!(
+            (10..=40).any(|x| d.buf[20 * W + x] != 0x1234_5678),
+            "虚线画成了实线"
+        );
+    }
 }

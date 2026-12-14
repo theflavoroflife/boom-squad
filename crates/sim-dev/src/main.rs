@@ -37,6 +37,8 @@
 //! | ↑ ↓ | 抬高 / 压低炮口（跟着朝向，和经典一致） |
 //! | Z X | 力度 ∓ |
 //! | 1 2 3 | 选武器（火箭筒 / 手雷 / 迫击炮） |
+//! | 5 6 7 | 空袭 / 传送 / 绳索（4 是集束炸弹的子弹，选不了） |
+//! | J B | 往前跳 / 后空翻 |
 //! | 空格 | 开火 |
 //! | Enter | 主动结束回合 |
 //! | Shift | 以上几项加速 |
@@ -100,7 +102,7 @@ use sim::{
 };
 
 use controls::Controls;
-use draw::{absorb_events, draw_frame, phase_name, Canvas, H, W};
+use draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, H, W};
 
 /// tick 长度。sim 里没有 `deltaTime`（§3.6），这个数只属于宿主。
 pub(crate) const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -443,6 +445,8 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
     let mut controls = Controls::new();
     let mut pending: Vec<InputFrame> = Vec::new();
     let mut paused = false;
+    // 绳索的钩点（`draw.rs`）。重开一局时一起清掉。
+    let mut rope = Rope::default();
     // 标题栏那个哈希，节流重算（见 `HASH_EVERY`）。
     let mut title_hash = hash::hash_state(&h.state);
 
@@ -491,6 +495,7 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
         }
         if window.is_key_pressed(Key::R, KeyRepeat::No) {
             h.reset();
+            rope = Rope::default();
             canvas.paint_terrain(&h.state.terrain, h.state.water_level(), Rect::WHOLE);
             title_hash = hash::hash_state(&h.state);
             println!("{}", fmt1(Msg::DevReset.get(lang), &format!("{SEED:#x}")));
@@ -518,6 +523,7 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
             // 事件要先收集再用：下面要 `&mut canvas` 和 `&h.state.terrain`，
             // 而 `h.events` 的借用会一直活到循环结束。
             let dirty = absorb_events(h.state.tick, h.events.as_slice());
+            rope.absorb(h.events.as_slice());
             if h.events.dropped != 0 {
                 println!(
                     "{}",
@@ -542,10 +548,13 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
             &h.view,
             &spec,
             slot,
-            // 热座下 `grace = 0`，所以这里恒等于 `h.state.turn` ——
-            // 同一行代码，联机下才是那个"我请求过的值"。
-            controls.requested(&h.state),
-            controls.flash(),
+            Hud {
+                // 热座下 `grace = 0`，所以这个瞄准恒等于 `h.state.turn` ——
+                // 同一行代码，联机下才是那个"我请求过的值"。
+                aim: controls.requested(&h.state),
+                flash: controls.flash(),
+                rope,
+            },
         );
         controls.fade();
         window

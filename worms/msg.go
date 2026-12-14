@@ -76,7 +76,8 @@ const (
 	EvTurnBegan    = 7
 	EvTurnEnded    = 8
 	EvGameOver     = 9
-	evMax          = EvGameOver
+	EvRopeAttached = 10
+	evMax          = EvRopeAttached
 )
 
 // kindNames 是宿主手抄的那张表。
@@ -94,6 +95,7 @@ var kindNames = map[uint8]string{
 	EvTurnBegan:    "TurnBegan",
 	EvTurnEnded:    "TurnEnded",
 	EvGameOver:     "GameOver",
+	EvRopeAttached: "RopeAttached",
 }
 
 // ── InputFrame ──────────────────────────────────────────────────

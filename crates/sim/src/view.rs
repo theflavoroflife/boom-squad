@@ -43,7 +43,14 @@ pub struct WormView {
     pub team: u8,
     pub alive: u8,
     pub facing: i8,
-    pub _pad: [u8; 3],
+    /// 在不在飞，以及是哪一种飞（[`crate::worm::FLY_KNOCKED`] / [`FLY_JUMP`] /
+    /// [`FLY_ROPE`]，和 `Worm::flying` 同一个值；0 = 不在飞）。
+    ///
+    /// 壳靠它做两件事：放"被击飞 / 跳 / 被绳拉"的动画，以及决定**绳还画不画**
+    /// —— 钩点不在 `State` 里，是壳从 `RopeAttached` 事件里记下来的，
+    /// 画到这只虫子的 `flying` 回到 0 为止。
+    pub flying: u8,
+    pub _pad: [u8; 2],
 }
 
 const _: () = assert!(core::mem::size_of::<WormView>() == 12);
@@ -100,7 +107,8 @@ pub fn render_view(s: &State, out: &mut RenderView) {
             team: team_of(i),
             alive: w.alive,
             facing: w.facing,
-            _pad: [0; 3],
+            flying: w.flying,
+            _pad: [0; 2],
         };
     }
     for (i, p) in s.projectiles.iter().take(MAX_PROJ_VIEW).enumerate() {

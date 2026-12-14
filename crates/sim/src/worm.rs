@@ -133,8 +133,18 @@ pub const JUMP_VY: Fx = Fx::ratio(5, 2);
 pub const FLIP_VX: Fx = Fx::ratio(1, 2);
 pub const FLIP_VY: Fx = Fx::ratio(7, 2);
 
-/// `Worm::flying` 的两种值：被炸飞（落地伤害从**最高点**算）和自己跳（从**起跳点**算
-/// —— 否则在平地上跳一下顶点高过 `fall_safe`，落回原地也掉血）。
+/// 绳索最长伸多远（像素）和被它拉近的速度（像素/tick）。**占位手感值**，没有调过：
+/// 320 是地图宽度的三分之一，4 是下落速度的两倍（拉一段要一秒出头）。
+pub const ROPE_LEN: i32 = 320;
+pub const ROPE_SPEED: Fx = Fx::from_int(4);
+
+/// `flying` 的第三种值：被绳索拉近（`step.rs::fire_rope`）。不受重力，落地伤害从
+/// **停住的地方**算（拉到高处再掉下来是要摔的，从起跳点算就成了免费的高度）。
+pub const FLY_ROPE: u8 = 3;
+
+/// `Worm::flying` 的三种值：被炸飞（落地伤害从**最高点**算）、自己跳（从**起跳点**算
+/// —— 否则在平地上跳一下顶点高过 `fall_safe`，落回原地也掉血）和被绳索拉着
+/// （[`FLY_ROPE`]，从**停住的地方**算）。
 pub const FLY_KNOCKED: u8 = 1;
 pub const FLY_JUMP: u8 = 2;
 
@@ -186,7 +196,8 @@ pub struct Worm {
     pub falling: u8,
     /// 朝向：`+1` 右、`-1` 左。走路时跟着更新，表现层画镜像用。
     pub facing: i8,
-    /// 正在被炸飞（击退）。飞行时 `falling == 0`，两者互斥。
+    /// 正在飞：被炸飞（[`FLY_KNOCKED`]）、自己跳（[`FLY_JUMP`]）或被绳索拉着
+    /// （[`FLY_ROPE`]）。飞行时 `falling == 0`，两者互斥。
     ///
     /// 原来这个字节是 `_pad`。它在 `State` 里、在哈希里，所以把它用掉
     /// 不改变任何别的字段的偏移。
@@ -479,13 +490,35 @@ impl Worm {
         self.fall_from = self.y;
     }
 
-    /// 飞一 tick：重力进速度，然后一像素一探地移动（子步进，§4.3）。
+    /// 被绳索拉近：以恒定速度沿直线飞向钩点。`(tx, ty)` 是要让**脚底**到达的位置。
+    ///
+    /// 和击退、跳跃走同一个飞行机制（[`Worm::fly`]），差别有两处：不受重力（绳是
+    /// 绷直的，去哪儿由钩点决定），以及停下之后落地伤害从**停住的地方**算。
+    ///
+    /// 拉到头不需要判"到了"：钩点紧挨着一块实体格，而目标位置是"身体中心正好在
+    /// 钩点上"，所以身体在到达之前一定会撞上它 —— 撞上就是停。
+    pub fn pull(&mut self, r: &Rules, tx: i32, ty: i32) {
+        let (dx, dy) = (tx - self.x as i32, ty - self.y as i32);
+        let d = crate::isqrt::dist_px(dx, dy).max(1) as i32;
+        self.flying = FLY_ROPE;
+        self.falling = 0;
+        self.fly_pos = Vec2::new(Fx::from_int(self.x as i32), Fx::from_int(self.y as i32));
+        self.fly_vel = Vec2::new(
+            r.rope_speed.mul_int(dx).div_int(d),
+            r.rope_speed.mul_int(dy).div_int(d),
+        );
+        self.fall_from = self.y;
+    }
+
+    /// 飞一 tick：重力进速度（绳索拉着的时候不加），然后一像素一探地移动（子步进，§4.3）。
     ///
     /// 撞上东西（下一个像素放不下身体）就结束飞行，停在最后一个放得下的
     /// 位置 —— 不反弹、不滑行。之后的事交给下落规则：脚下有地就落地，
-    /// 没有就继续掉，落地伤害按飞行最高点算。
+    /// 没有就继续掉，落地伤害按飞行最高点算（绳索按停住的地方算）。
     pub fn fly(&mut self, t: &Terrain, gravity: Fx) -> Flight {
-        self.fly_vel.y += gravity;
+        if self.flying != FLY_ROPE {
+            self.fly_vel.y += gravity;
+        }
         let vel = self.fly_vel;
         let span = vel.x.abs().max(vel.y.abs());
         let steps = (span.floor_int() + 1).clamp(1, MAX_FLY_SUBSTEPS);
@@ -498,6 +531,9 @@ impl Worm {
             }
             if (px, py) != (self.x as i32, self.y as i32) {
                 if !fits_at(t, px, py) {
+                    if self.flying == FLY_ROPE {
+                        self.fall_from = self.y;
+                    }
                     self.flying = 0;
                     return Flight::Stopped;
                 }

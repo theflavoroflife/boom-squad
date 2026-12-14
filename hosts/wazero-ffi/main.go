@@ -154,10 +154,11 @@ const (
 	evTurnBegan    = 7
 	evTurnEnded    = 8
 	evGameOver     = 9
+	evRopeAttached = 10
 	// 宿主认识的最大 kind。`checkKinds` 会验 sim 也只到这里 ——
 	// sim 多了一个事件类型而宿主没跟上，报出来的是一行"kinds"，
 	// 不是一个被 default 分支吃掉的计数。
-	evMax = evGameOver
+	evMax = evRopeAttached
 )
 
 func kindName(k uint8) string {
@@ -180,6 +181,8 @@ func kindName(k uint8) string {
 		return "TurnEnded"
 	case evGameOver:
 		return "GameOver"
+	case evRopeAttached:
+		return "RopeAttached"
 	}
 	// `EventKind::from_u8` 在 Rust 侧返回 Option；宿主侧的对应物就是这条分支。
 	// 一个坏字节是一个诊断，不是一次崩溃。

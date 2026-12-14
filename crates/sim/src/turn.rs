@@ -121,9 +121,13 @@ pub struct Turn {
     /// 松开时发一帧 `Move(0)`。按住期间每 tick 发一帧也能跑，但那是
     /// 60 帧/秒的线上流量换一个零（§5.1：输入帧要省着发）。
     pub walk: i8,
-    /// 将来的回合标志位（后撤跳、绳索、已用过的道具）。现在恒为 0,
+    /// 这个回合已经甩过绳索了（一个回合一次）。换手时归零。
+    ///
+    /// 原来这个字节是 `_reserved` 的第一个，用法和那里的设想（绳索、已用过的道具）一样。
+    pub rope_used: u8,
+    /// 将来的回合标志位（已用过的道具）。现在恒为 0,
     /// 而它**已经进了哈希** —— 和 `Worm::status` 同一条（§16.4）。
-    pub _reserved: [u8; 3],
+    pub _reserved: [u8; 2],
 }
 
 const _: () = assert!(core::mem::size_of::<Turn>() == 20);
@@ -251,7 +255,8 @@ pub fn advance_turn(s: &mut State, out: &mut EventSink) {
         weapon: 0,
         fired: 0,
         walk: 0,
-        _reserved: [0; 3],
+        rope_used: 0,
+        _reserved: [0; 2],
     };
 
     // 每回合重抽风（经典行为）。

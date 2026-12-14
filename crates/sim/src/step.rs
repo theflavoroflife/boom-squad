@@ -83,14 +83,14 @@ fn step(
     // 而那一项在范围上不做（§4.7）。签名仍然带着它，见 scratch.rs 头注释。
     let _ = scratch;
 
-    apply_inputs(s, inputs);
+    apply_inputs(s, inputs, out);
     step_worms(s, out);
     step_projectiles(s, out, undo);
     step_turn(s, out);
     s.tick += 1;
 }
 
-fn apply_inputs(s: &mut State, inputs: &[InputFrame]) {
+fn apply_inputs(s: &mut State, inputs: &[InputFrame], out: &mut EventSink) {
     for inp in inputs {
         // 两道门，都在 sim 里（不在宿主里 —— 宿主各写一遍就各错一遍）：
         //   1. 字节是个合法意图吗（§5.4：Pod 转换安全，语义校验显式）
@@ -119,7 +119,7 @@ fn apply_inputs(s: &mut State, inputs: &[InputFrame]) {
                     s.turn.weapon = inp.weapon as u8;
                 }
             }
-            IntentKind::Fire => fire(s),
+            IntentKind::Fire => fire(s, out),
             IntentKind::Jump => {
                 // 只在瞄准相位、站着的时候 —— 半空中不能再跳（那是飞行）。
                 let slot = s.turn.worm as usize;
@@ -147,7 +147,7 @@ fn apply_inputs(s: &mut State, inputs: &[InputFrame]) {
 }
 
 /// 开火。角度、力度、武器全部来自 `State`，**线上一个参数都不带**（§4.1）。
-fn fire(s: &mut State) {
+fn fire(s: &mut State, out: &mut EventSink) {
     if s.turn.fired != 0 {
         return; // 一个回合一发
     }
@@ -155,10 +155,20 @@ fn fire(s: &mut State) {
     if slot >= MAX_WORMS || s.worms[slot].alive == 0 {
         return;
     }
+    // 半空中打不了（自己跳起来、被绳索拉着、正在掉）：和"半空中不能再跳"同一条。
+    // 被绳索拉着的时候再按开火，于是既不会叠一根绳，也不会顺手打出一发火箭。
+    if s.worms[slot].flying != 0 || s.worms[slot].falling != 0 {
+        return;
+    }
     let w = s.weapons.get(s.turn.weapon as u16);
     if !w.is_valid() {
         // 武器表里没这把 → 打不出去。见 `Weapon::is_valid` 的注释：
         // 一个配置错误不该有能力造出一发永远不动的炮弹。
+        return;
+    }
+
+    if w.rope() {
+        fire_rope(s, slot, out);
         return;
     }
 
@@ -215,6 +225,49 @@ fn fire(s: &mut State) {
     // 并消耗掉回合，是比"没打出去"更糟的结果。
     if s.spawn_projectile(pos, vel, s.turn.weapon as u16, w.fuse as u32) {
         s.turn.fired = 1;
+    }
+}
+
+/// 钩子每走多远问一次地形（像素）。半像素：一整像素一步的话，斜着穿过一个
+/// 像素厚的角时两个采样点可以分别落在角的两边，钩子就穿过它了。
+const ROPE_STEP: Fx = Fx::HALF;
+
+/// 绳索（第一版）：沿瞄准方向从身体中心甩出一条钩子，在 `rope_len × 力度` 以内
+/// 找第一块实体格，它**前一个**采样点就是钩点。够不着就什么都不发生，绳索也不算用过。
+///
+/// 钩住了：`Turn::rope_used` 置位（一个回合一次），虫子开始沿直线被拉向钩点
+/// （[`Worm::pull`]），发一条 `RopeAttached`。**不置 `fired`、不结束回合** —— 甩完绳
+/// 回合还在，还能走、还能开一炮。半空中甩不了，那一条在 `fire` 里。
+fn fire_rope(s: &mut State, slot: usize, out: &mut EventSink) {
+    if s.turn.rope_used != 0 {
+        return;
+    }
+    let a = Angle::from_steps(s.turn.aim as i32);
+    let dir = trig::dir(a);
+    let from = s.worms[slot].centre_fx();
+    let reach = (s.rules.rope_len * s.turn.power as i32 / 65_536).max(0);
+    let mut anchor = from.to_px();
+    let mut i = 1;
+    // 采样点是 `from + dir × i × ROPE_STEP`。`i / 2` 就是它离 `from` 多少个像素。
+    while i / 2 <= reach {
+        let (px, py) = (from + dir.scale(Fx::from_int(i) * ROPE_STEP)).to_px();
+        // 界外是空气（`Terrain::at`），一条直线出了世界就不会再回来：走完为止。
+        if s.terrain.is_solid(px, py) {
+            s.turn.rope_used = 1;
+            s.turn.walk = 0;
+            // 让**身体中心**贴到钩点上；身体中心在脚底上方 `WORM_H / 2`。
+            let (tx, ty) = (anchor.0, anchor.1 + WORM_H / 2);
+            let d = dist_px(tx - s.worms[slot].x as i32, ty - s.worms[slot].y as i32);
+            if d > 0 {
+                let rules = s.rules;
+                s.worms[slot].pull(&rules, tx, ty);
+            }
+            let pos = Vec2::new(Fx::from_int(anchor.0), Fx::from_int(anchor.1));
+            out.push(Event::new(EventKind::RopeAttached, slot, pos, d as i32));
+            return;
+        }
+        anchor = (px, py);
+        i += 1;
     }
 }
 

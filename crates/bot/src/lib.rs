@@ -853,6 +853,12 @@ fn grid(state: &State, cfg: &BotConfig, targeted: bool) -> Vec<Candidate> {
         if !weapon.is_valid() {
             continue;
         }
+        // 绳索不结束回合、自己也不造成伤害，在这张"一发定输赢"的网格里没有
+        // 对应的候选 —— 文档里的搜索规模（988 / 1,960 / …）说的都是不含它的网格。
+        // "bot 学会用绳索"是交接文档 §8 里单独的一块。
+        if weapon.rope() {
+            continue;
+        }
         if weapon.airstrike() || weapon.teleport() {
             if !targeted {
                 continue;

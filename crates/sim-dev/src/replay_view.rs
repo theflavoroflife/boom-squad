@@ -11,7 +11,7 @@ use sim::worm::team_of;
 use sim::{render_view, EventSink, InputFrame, Rect, RenderView, Scratch, State};
 
 use crate::controls::Requested;
-use crate::draw::{absorb_events, draw_frame, Canvas, H, W};
+use crate::draw::{absorb_events, draw_frame, Canvas, Hud, Rope, H, W};
 use crate::TICK;
 
 const JUMP_TICKS: i32 = 5 * 60;
@@ -74,6 +74,9 @@ struct Playback<'a> {
     scratch: Box<Scratch>,
     events: EventSink,
     target: Option<u32>,
+    /// 绳索的钩点（`draw::Rope`）。只有正常播放时才从事件里记 —— 拖进度条
+    /// 跳过去的那些 tick 不经过 `absorb_events`，落在里面的绳看不见。
+    rope: Rope,
 }
 
 impl<'a> Playback<'a> {
@@ -86,6 +89,7 @@ impl<'a> Playback<'a> {
             scratch: bytemuck::zeroed_box::<Scratch>(),
             events: EventSink::default(),
             target: None,
+            rope: Rope::default(),
         })
     }
 
@@ -93,6 +97,7 @@ impl<'a> Playback<'a> {
         let tick = tick.min(self.recording.header.tick_count);
         if tick < self.state.tick {
             self.recording.open(&mut self.state)?;
+            self.rope = Rope::default();
         }
         self.target = Some(tick);
         Ok(())
@@ -132,6 +137,7 @@ impl<'a> Playback<'a> {
             while self.state.tick < until {
                 self.drive_to(self.state.tick + 1);
                 dirty = dirty.union(absorb_events(self.state.tick, self.events.as_slice()));
+                self.rope.absorb(self.events.as_slice());
             }
             dirty
         };
@@ -220,11 +226,15 @@ fn show(lang: Lang, path: &str) -> Result<(), String> {
             &view,
             &recording.header.spec,
             team_of(view.turn.worm as usize),
-            Requested {
-                angle: view.turn.aim,
-                power: view.turn.power,
+            Hud {
+                // 录像里没有"本地玩家"：准星就按 sim 里的瞄准画，没有闪光。
+                aim: Requested {
+                    angle: view.turn.aim,
+                    power: view.turn.power,
+                },
+                flash: 0,
+                rope: playback.rope,
             },
-            0,
         );
         window
             .update_with_buffer(&canvas.buf, W, H)

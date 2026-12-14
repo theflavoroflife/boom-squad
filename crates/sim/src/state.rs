@@ -51,7 +51,7 @@ pub const MAX_SUBSTEPS: u32 = 64;
 /// 它**买不到**的是哈希稳定 —— 字段偏移一变，golden 哈希就一定变。
 /// 这不是缺陷：局中字段变了而哈希不变才是缺陷。
 ///
-/// 和 `Worm::status`、`Turn::_reserved` 一样，它从第一天就**在哈希里**，
+/// 和 `Worm::status`、`Turn::_reserved` 一样（那两处各用掉过一个字节），它从第一天就**在哈希里**，
 /// 于是真正用上它的那天，12 格矩阵和分段哈希一行都不用改。
 pub const RESERVED_BYTES: usize = 184;
 
@@ -196,7 +196,8 @@ impl State {
             weapon: 0,
             fired: 0,
             walk: 0,
-            _reserved: [0; 3],
+            rope_used: 0,
+            _reserved: [0; 2],
         };
         self.weapons.clear();
         for w in self.worms.iter_mut() {

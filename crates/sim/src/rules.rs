@@ -12,7 +12,8 @@
 //! ## 为什么是定长、带保留位
 //!
 //! 和武器表同一条理由：它在 `State` 里，`State` 是 `Pod` 扁平内存。保留的几个
-//! `i32` 是下一个手感参数的位置 —— 用掉一个不改别的字段的偏移（跳跃用掉了 4 个）。
+//! `i32` 是下一个手感参数的位置 —— 用掉一个不改别的字段的偏移（跳跃用掉了 4 个，
+//! 绳索 2 个）。
 
 use crate::fx::Fx;
 use crate::worm;
@@ -47,7 +48,11 @@ pub struct Rules {
     /// 后空翻的初速度：水平（**逆着**朝向）和向上。比往前跳高、比往前跳近。
     pub flip_vx: Fx,
     pub flip_vy: Fx,
-    pub _reserved: [i32; 3],
+    /// 绳索最长伸多远（像素）。力度条按比例缩短它（满力度 = 这么长）。
+    pub rope_len: i32,
+    /// 被绳索拉近的速度（像素/tick）。必须 > 0：0 会让虫子悬在半空、回合永远等不到结束。
+    pub rope_speed: Fx,
+    pub _reserved: [i32; 1],
 }
 
 const _: () = assert!(core::mem::size_of::<Rules>() == 64);
@@ -69,7 +74,9 @@ impl Rules {
             jump_vy: worm::JUMP_VY,
             flip_vx: worm::FLIP_VX,
             flip_vy: worm::FLIP_VY,
-            _reserved: [0; 3],
+            rope_len: worm::ROPE_LEN,
+            rope_speed: worm::ROPE_SPEED,
+            _reserved: [0; 1],
         }
     }
 

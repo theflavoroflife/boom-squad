@@ -64,6 +64,12 @@ pub const W_AIRSTRIKE: u8 = 1 << 3;
 /// = 打不出去，回合不消耗。
 pub const W_TELEPORT: u8 = 1 << 4;
 
+/// `flags` 的位：绳索。不出弹、不炸、不结束回合：沿瞄准方向甩出钩子，钩住地形之后
+/// 把当前虫子沿绳拉近（`step.rs::fire_rope`）。力度条 = 钩子最远够到多远
+/// （占规则表 `rope_len` 的几成），一个回合只能甩一次（`Turn::rope_used`）。
+/// 绳有多长、拉得多快是规则表的事，不占这 16 个字节。
+pub const W_ROPE: u8 = 1 << 5;
+
 /// 一把武器的全部模拟参数。16 字节。
 ///
 /// **这里只有影响模拟的字段。** 名字、图标、音效、弹道拖尾全部不在
@@ -155,6 +161,12 @@ impl Weapon {
     #[inline]
     pub const fn teleport(&self) -> bool {
         self.flags & W_TELEPORT != 0
+    }
+
+    /// 绳索（见 [`W_ROPE`]）。
+    #[inline]
+    pub const fn rope(&self) -> bool {
+        self.flags & W_ROPE != 0
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -332,6 +344,19 @@ impl WeaponTable {
             carve: 0,
             effects: 0,
             flags: W_TELEPORT,
+            _pad: 0,
+        };
+        // 7 —— 绳索。不炸、不伤、不结束回合；`max_power` 只是让它可选（钩子够多远
+        // 由力度条和规则表的 `rope_len` 决定，不由它）。
+        t.slots[7] = Weapon {
+            max_power: Fx::ONE,
+            blast_r: 0,
+            blast_core: 0,
+            damage: 0,
+            fuse: 0,
+            carve: 0,
+            effects: 0,
+            flags: W_ROPE,
             _pad: 0,
         };
         // 4 —— 集束炸弹的子弹。`max_power = 0`：不能被选中、不能被直接发射
