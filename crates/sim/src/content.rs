@@ -41,8 +41,6 @@ const _: () = assert!(core::mem::size_of::<Content>() == 320);
 pub enum ContentError {
     /// 某条规则越界。带着它的名字 —— 一条"内容不合法"而不说是哪条，等于没说。
     BadRule(&'static str),
-    /// 规则表的保留位非零（一个新版本的内容文件，这个 sim 不认识）。
-    RulesReservedNotZero,
     /// 一把武器都选不了。
     NoUsableWeapon,
     /// 某把武器的字段越界（下标是槽位）。
@@ -100,9 +98,11 @@ impl Content {
             r.rope_speed > Fx::ZERO && r.rope_speed <= Fx::from_int(32),
             "rope_speed",
         )?;
-        if r._reserved.iter().any(|&x| x != 0) {
-            return Err(ContentError::RulesReservedNotZero);
-        }
+        // 负的推力会把"按左"变成"往右荡"；超过 8 的话一 tick 就推到子步进探不到的速度。
+        check(
+            r.rope_pump >= Fx::ZERO && r.rope_pump <= Fx::from_int(8),
+            "rope_pump",
+        )?;
 
         let mut usable = 0;
         for (i, w) in self.weapons.slots.iter().enumerate() {
@@ -190,6 +190,7 @@ fn apply_text(
             "flip_vy" => r.flip_vy = fx(v).ok_or(bad)?,
             "rope_len" => r.rope_len = int(v).ok_or(bad)?,
             "rope_speed" => r.rope_speed = fx(v).ok_or(bad)?,
+            "rope_pump" => r.rope_pump = fx(v).ok_or(bad)?,
             _ => apply_weapon_field(weapons.as_deref_mut().ok_or(bad)?, k, v).ok_or(bad)?,
         }
     }

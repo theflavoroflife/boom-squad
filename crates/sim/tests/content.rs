@@ -29,17 +29,17 @@ fn bad_content_is_refused_and_changes_nothing() {
     c.rules.fall_speed = 0;
     assert_eq!(st.set_content(&c), Err(ContentError::BadRule("fall_speed")));
 
-    let mut c = Content::default_content();
-    c.rules._reserved[0] = 1;
-    assert_eq!(st.set_content(&c), Err(ContentError::RulesReservedNotZero));
-
-    // 绳索：速度为 0 会让虫子悬在半空，长度为 0 的绳永远够不着东西。
+    // 绳索：速度为 0 会让虫子悬在半空，长度为 0 的绳永远够不着东西，推力为负会把
+    // 按左变成往右荡。
     let mut c = Content::default_content();
     c.rules.rope_speed = Fx::ZERO;
     assert_eq!(st.set_content(&c), Err(ContentError::BadRule("rope_speed")));
     let mut c = Content::default_content();
     c.rules.rope_len = 0;
     assert_eq!(st.set_content(&c), Err(ContentError::BadRule("rope_len")));
+    let mut c = Content::default_content();
+    c.rules.rope_pump = -Fx::EPS;
+    assert_eq!(st.set_content(&c), Err(ContentError::BadRule("rope_pump")));
 
     let mut c = Content::default_content();
     for w in c.weapons.slots.iter_mut() {
@@ -61,7 +61,7 @@ fn rules_text_overrides_only_what_it_names() {
     apply_rules_text(
         &mut r,
         "# 注释\n\nfall_safe = 48\nknock_per_hp = 1/5\nbounce_keep = 0.25\nknock_max=12\n\
-         rope_len = 400\nrope_speed = 6.5\n",
+         rope_len = 400\nrope_speed = 6.5\nrope_pump = 0.05\n",
     )
     .unwrap();
     assert_eq!(r.fall_safe, 48);
@@ -70,6 +70,7 @@ fn rules_text_overrides_only_what_it_names() {
     assert_eq!(r.knock_max, Fx::from_int(12));
     assert_eq!(r.rope_len, 400);
     assert_eq!(r.rope_speed, Fx::ratio(13, 2));
+    assert_eq!(r.rope_pump, Fx::ratio(1, 20));
     assert_eq!(r.max_step, d.max_step, "没写的键不该变");
     assert_eq!(r.water_y, d.water_y);
 }

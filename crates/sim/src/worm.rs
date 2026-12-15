@@ -137,9 +137,13 @@ pub const FLIP_VY: Fx = Fx::ratio(7, 2);
 /// 320 是地图宽度的三分之一，4 是下落速度的两倍（拉一段要一秒出头）。
 pub const ROPE_LEN: i32 = 320;
 pub const ROPE_SPEED: Fx = Fx::from_int(4);
+/// 荡的时候按住方向键，每 tick 给多少水平速度（像素/tick²）。**占位手感值**：比重力的
+/// 切向分量（最大 0.15）小，按一秒多荡开半个身位。
+pub const ROPE_PUMP: Fx = Fx::ratio(4, 100);
 
-/// `flying` 的第三种值：被绳索拉近（`step.rs::fire_rope`）。不受重力，落地伤害从
-/// **停住的地方**算（拉到高处再掉下来是要摔的，从起跳点算就成了免费的高度）。
+/// `flying` 的第三种值：挂在绳上（`step.rs::fire_rope`）。没按方向键时被绳沿直线
+/// 拉向钩点，不受重力；按着方向键时在绳上荡（[`Worm::swing`]），受重力。两种都
+/// 从**停住的地方**算落地伤害（拉到高处再掉下来是要摔的，从起跳点算就成了免费的高度）。
 pub const FLY_ROPE: u8 = 3;
 
 /// `Worm::flying` 的三种值：被炸飞（落地伤害从**最高点**算）、自己跳（从**起跳点**算
@@ -497,6 +501,8 @@ impl Worm {
     ///
     /// 拉到头不需要判"到了"：钩点紧挨着一块实体格，而目标位置是"身体中心正好在
     /// 钩点上"，所以身体在到达之前一定会撞上它 —— 撞上就是停。
+    ///
+    /// 甩绳那一刻和"荡着荡着松开方向键"（[`Worm::swing`] 结束）都走这里。
     pub fn pull(&mut self, r: &Rules, tx: i32, ty: i32) {
         let (dx, dy) = (tx - self.x as i32, ty - self.y as i32);
         let d = crate::isqrt::dist_px(dx, dy).max(1) as i32;
@@ -510,7 +516,68 @@ impl Worm {
         self.fall_from = self.y;
     }
 
-    /// 飞一 tick：重力进速度（绳索拉着的时候不加），然后一像素一探地移动（子步进，§4.3）。
+    /// 荡一 tick（绳索第二版）：钩点在 `anchor`，绳长定在 `len`。重力进速度，按住的
+    /// 方向（`push`，`-1` / `+1`）水平推一把，然后像 [`Worm::fly`] 一样一像素一探地走
+    /// —— 只是**每一步都把身体中心按回绳上**（离钩点不能超过 `len`），并把速度里
+    /// 朝外的径向分量去掉：绳子只拉不推，于是剩下的速度全是沿着弧的。
+    ///
+    /// 荡得再快也快不过 [`KNOCK_MAX`]：按住方向键每 tick 都在加速，没有上限的话几个
+    /// 来回之后一 tick 就飞出子步进能探的范围（和击退用同一个上限）。
+    ///
+    /// 撞上东西和 `fly` 一样停，落地伤害从停住的地方算。
+    pub fn swing(
+        &mut self,
+        t: &Terrain,
+        r: &Rules,
+        gravity: Fx,
+        anchor: Vec2,
+        len: Fx,
+        push: i32,
+    ) -> Flight {
+        let half = Vec2::new(Fx::ZERO, Fx::from_int(WORM_H / 2));
+        let mut vel = self.fly_vel;
+        vel.y += gravity;
+        vel.x += r.rope_pump.mul_int(push);
+        let speed = crate::isqrt::hypot_fx(vel.x, vel.y);
+        if speed > KNOCK_MAX {
+            vel = vel.scale(KNOCK_MAX / speed);
+        }
+        let span = vel.x.abs().max(vel.y.abs());
+        let steps = (span.floor_int() + 1).clamp(1, MAX_FLY_SUBSTEPS);
+        for _ in 0..steps {
+            let next = self.fly_pos + vel.div_int(steps);
+            let off = (next - half) - anchor;
+            let d = crate::isqrt::hypot_fx(off.x, off.y);
+            let mut pos = next;
+            if d > len {
+                let n = Vec2::new(off.x / d, off.y / d);
+                pos = anchor + n.scale(len) + half;
+                // `v·n > 0` 的那部分是在把绳拉长 —— 绳不伸，去掉它。
+                let outward = vel.x * n.x + vel.y * n.y;
+                if outward > Fx::ZERO {
+                    vel -= n.scale(outward);
+                }
+            }
+            let (px, py) = pos.to_px();
+            if py >= WORLD_H {
+                return Flight::OutOfWorld;
+            }
+            if (px, py) != (self.x as i32, self.y as i32) {
+                if !fits_at(t, px, py) {
+                    self.fall_from = self.y;
+                    self.flying = 0;
+                    return Flight::Stopped;
+                }
+                self.x = px as i16;
+                self.y = py as i16;
+            }
+            self.fly_pos = pos;
+        }
+        self.fly_vel = vel;
+        Flight::Flying
+    }
+
+    /// 飞一 tick：重力进速度（被绳直直拉着的时候不加），然后一像素一探地移动（子步进，§4.3）。
     ///
     /// 撞上东西（下一个像素放不下身体）就结束飞行，停在最后一个放得下的
     /// 位置 —— 不反弹、不滑行。之后的事交给下落规则：脚下有地就落地，

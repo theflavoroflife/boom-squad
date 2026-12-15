@@ -150,7 +150,7 @@ wasm global 这类藏身处**只存在于真实宿主里**。
 ```
 replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
 replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0x2ac4c55ea3739a9a  OK
+replay   played back from disk, 0xd0c2a225e4a2e119  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -872,7 +872,8 @@ cargo run --release -p bot --bin bot-match -- --fine --rope --foe-rope off --rep
 - **只探 9 个方向、都是最大力度。** 钩子要落在一个特定点上才够得着的地方，这一版找不到。
 - ~~没有"甩了绳之后不再开火"的着法~~（2026-12-15 有了，见上面「甩了绳就不开火」；它的闸
   变异验过两种写错，见上表；联机那一侧只验了"加上它之后第 42 条还是绿的"，**没见过
-  `passes` ≥ 1 的联机对局**）。没有荡和松手（`sim` 里就还没有，见下面「绳索（第一版）」）。
+  `passes` ≥ 1 的联机对局**）。bot 还不会荡和松手（`sim` 里 2026-12-15 有了，见下面
+  「绳索（第二版）」；bot 的前奏只走第一版那条路）。
 - ~~**站着不动、没有炮值得开的时候照旧开火**，这条没有量过~~ ✅ 2026-12-15 量过对基线的
   胜负（见上面「被墙封死的位置有多常见」末尾）：逐项相同，只多出 2–4 次结束回合。要不要
   改成也结束回合是用户的决定；对手是会搜索的 bot 时没有量（两边同一个二进制）。
@@ -1442,8 +1443,8 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
 - 规则表多了两个字段：`rope_len`（1..2048）、`rope_speed`（大于 0、至多 32）。`Rules`
   最后两个保留的 `i32` 变成了它们（布局大小不变）。`RenderView` 里 `WormView` 的一个保留
   字节变成了 `flying`（0 = 不在飞，否则是 `FLY_KNOCKED` / `FLY_JUMP` / `FLY_ROPE`）——
-  壳靠它知道绳还画不画、该放哪一种飞行动画。钩点不在 `State` 里，壳从 `RopeAttached`
-  事件里记下来
+  壳靠它知道绳还画不画、该放哪一种飞行动画。钩点不在 `RenderView` 里，壳从 `RopeAttached`
+  事件里记下来（第二版把钩点搬进了 `State::rope_anchor`，sim 自己算荡绳要用它）
 - sim-dev 里按 `7`，绳画成一条从钩点到虫子身体的实线。协议：Go 侧 `worms/msg.go` 的
   `EvRopeAttached = 10`、`wazero-ffi` 的 `evRopeAttached`（`CheckKinds` 两个方向对表）；
   C# 桥的 `WormView.Flying` / `TurnView.RopeUsed` 是原来两个保留字节。`SIM_VERSION` 没升，
@@ -1464,11 +1465,11 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
   宿主那一侧的回执是 `wazero-ffi` 的 `events   fired=5 terminated=4 rope=1 …`：
   绳索那一帧 `Fire` 不产生炮弹，它的回执是 `RopeAttached`，所以那条不变量是
   "终结 + 钩住 + 空中 == Fire"。落空没有任何事件，左边就少一项 —— 照样红
-- 第二版没做：荡（挂着的时候摆动、松手）、一回合多根绳、被拉的路上撞到别的虫子
+- 第二版（荡、松手）见下一节。还没做：一回合多根绳、被拉的路上撞到别的虫子
 
 待验证：
 
-- `tests/rope.rs` 的 9 条只在本机 `cargo test` 里跑过，没有做变异验证（例如删掉
+- `tests/rope.rs` 第一版那 8 条只在本机 `cargo test` 里跑过，没有做变异验证（例如删掉
   `FLY_ROPE` 停住时对 `fall_from` 的更新、把半像素采样改回一像素）。为剧本里那根绳
   加的 `golden_covers_the_rope`（`tests/turn.rs`）和改过的 `the_script_actually_does_something`
   （`tests/determinism.rs`）同样没有做变异验证
@@ -1481,6 +1482,55 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
 C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windows 列重新编译了桥并跑完
 900 tick（`C# sim bridge OK: 900 ticks, 3 terrain updates, hash 0x2ac4c55ea3739a9a`）。
 同一遍的 12 格矩阵（Linux / Windows / Apple Silicon 原生 + wasm）也都是这个哈希。
+
+### 绳索（第二版）：荡、松手
+
+第一版只会把虫子直直拉向钩点。第二版加了两个动作，**没有新输入、没有新事件、`SIM_VERSION`
+没升** —— 两个动作都是已有输入在"挂在绳上"时的含义：
+
+- **荡 = 挂着的时候按住方向键**。按下的第一 tick 把绳长定在那一刻的"身体中心到钩点"
+  （`State::rope_len`，至少 1 像素），绳不再收；之后每 tick 受重力、被按住的方向水平推一把
+  （`rope_pump`，默认 0.04 像素/tick²），像别的飞行一样一像素一探地走 —— 只是**每一步都把
+  身体中心按回绳上**（离钩点不能超过 `rope_len`），并把速度里朝外的径向分量去掉：绳只拉不推，
+  剩下的速度全在弧上。速度上限沿用 `KNOCK_MAX`（8 像素/tick），否则按住方向键几个来回之后
+  一 tick 就飞出子步进能探的范围
+- **松开方向键 = 绳继续收**：`rope_len` 清零，从虫子此刻的位置重新朝钩点直着拉（第一版的
+  `Worm::pull`）。荡和收可以来回切
+- **松手 = 再按一次开火**：`flying` 从 `FLY_ROPE` 变成 `FLY_JUMP`，带着**那一刻的速度**
+  （荡出去的方向、快慢就是松手那一刻的），之后和跳跃走同一条飞行规则。不产生炮弹、
+  `fired` 不置、`rope_used` 保持 1（这一回合不能再甩第二根）。落地伤害从**松手的地方**算
+  —— 和绳索"从停住的地方算"是同一条道理：荡到高处再松手是要摔的
+- 绳结束（拉到了、撞上了、出界、松手、被炸下来）就把 `rope_anchor` / `rope_len` 清零。
+  **没伤到的爆炸不断绳**（`dmg > 0` 才断）—— 擦个边不是松手。今天没有哪把武器能在虫子挂着
+  的时候炸到它（自己不能半空开火，别人的回合轮不到它），那一条是给将来的地雷之类留的
+- **第一版那条路一个字节都没变**：不按方向键、不松手，走的就是原来的代码。验证的办法是把
+  `ROPE_PUMP` 临时改成 0 跑一遍 golden：哈希回到 `0x2ac4c55ea3739a9a`。所以这一刀 golden
+  的变化**全部来自内容**
+- 规则表满了：`Rules` 最后一个保留位变成 `rope_pump`（0..8；负的推力会把"按左"变成"往右荡"，
+  超过 8 一 tick 就推到子步进探不到的速度）。`RulesReservedNotZero` 和 `_reserved` 一起删了。
+  `Rules` 还是 64 字节，Go 侧 `ContentBytes = 320` 不用动；**再加一个规则参数就得把 `Rules` /
+  `Content` 和 Go 的 `ContentBytes` 一起变大**
+- `State` 的 `reserved` 里拿了 12 个字节：`rope_anchor`（钩点，定点 `Vec2`）和 `rope_len`。
+  `RESERVED_BYTES` 184 → 172，`State` 还是 531,504 字节。两个都进了哈希
+  （`hash_is_sensitive_to_every_byte_of_state` 各加了一句）；分段哈希那一段改名
+  "water+rope+reserved"。`init` 之后、没有虫子挂在绳上的时候都是 0
+- 新的 `isqrt::hypot_fx`：两个**定点**位移的长。绳的约束每一 tick 都要在亚像素精度上量一次
+  "身体中心离钩点多远"，`dist_px` 的整数像素不够用。平方照样不进 `Fx`：截到 Q8 再平方、走 `i64`
+- golden → `0xd0c2a225e4a2e119`，内容指纹 → `0xf6b41407af11d766`（`rope_pump` 进了规则表，
+  指纹跟着变；地形指纹不变）。闸表 `GOLDEN=`、`sim-check` / `OVERVIEW.md` / 本文件里的示例输出
+  一起改
+- `tests/rope.rs` 新增 6 条（现在 14 条）：松手后带着速度飞、按住方向键停收并定绳长、荡的方向跟着按键走、
+  松开方向键绳子继续收、没伤到的爆炸不断绳、伤到的爆炸断绳（最后两条是这一刀自己写出来
+  的 bug，先写测试看它红、再改：清钩点放在了"伤没伤到"之前，擦个边就等于松手）。
+  `content/rules-example.txt` 的键列表加了 `rope_pump`
+
+待验证（第二版）：
+
+- `rope_pump = 0.04` 是**占位手感值**，没有在 sim-dev 的窗口里荡过一次，也没有调过。
+  窗口里不需要新按键：挂着的时候按住 ← / → 是荡，再按一次空格是松手
+- 14 条绳索测试都没有做变异验证（例如删掉 `swing` 里去掉径向分量的那一句、把"按回绳上"
+  那一句去掉）。golden 场景里那根绳不荡、不松手，**wasm 那两列一次都没跑过 `Worm::swing`**
+- bot 还不会荡、不会松手（它的绳索前奏只走第一版那条路）
 
 ## 不许做的事
 

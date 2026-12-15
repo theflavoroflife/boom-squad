@@ -8,6 +8,7 @@
 #     knock_per_hp knock_max bounce_keep water_y
 #     jump_vx jump_vy flip_vx flip_vy（跳跃 / 后空翻的初速度，像素/tick）
 #     rope_len（绳索够多远，像素）rope_speed（被绳拉动的速度，像素/tick）
+#     rope_pump（荡绳时按住方向键每 tick 加的水平速度，像素/tick²；0 = 挂着不动）
 #
 # 武器数值：weapon.<槽位>.<字段>。槽位从 0 开始，0 是火箭筒，4 是集束子弹。
 # 海绵火箭筒：降低爆心伤害，保持弹道和挖土强度。

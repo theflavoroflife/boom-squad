@@ -563,7 +563,10 @@ fn state_has_no_implicit_padding() {
             + std::mem::size_of::<sim::rules::Rules>()
             + std::mem::size_of::<sim::worm::Worm>() * sim::worm::MAX_WORMS
             + std::mem::size_of::<sim::state::Projectile>() * sim::state::MAX_PROJECTILES
-            // water_y
+            // water
+            + 4
+            // rope_anchor + rope_len
+            + std::mem::size_of::<sim::fx::Vec2>()
             + 4
             + sim::state::RESERVED_BYTES
             + std::mem::size_of::<sim::Terrain>()
@@ -645,6 +648,19 @@ fn hash_is_sensitive_to_every_byte_of_state() {
         h0,
         "the hash does not cover the reserved block: the §16.4 hook is decoration"
     );
+
+    // 绳索的钩点和绳长是第二版从 `reserved` 里拿的 12 个字节：它们决定荡的轨迹，
+    // 漏掉的话两只虫子会在同一根绳上荡出两个不同的地方。
+    let mut m = fresh_state();
+    m.rope_anchor.x = sim::fx::Fx::EPS;
+    assert_ne!(
+        hash::hash_state(&m),
+        h0,
+        "the hash does not cover rope_anchor"
+    );
+    let mut m = fresh_state();
+    m.rope_len = sim::fx::Fx::EPS;
+    assert_ne!(hash::hash_state(&m), h0, "the hash does not cover rope_len");
 
     // 地形是 State 里最后、也最大的一块。它要是没进哈希，
     // 整个 M1 就在确定性检查之外 —— 挖洞挖出分歧也不会有人知道。

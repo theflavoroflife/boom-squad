@@ -11,6 +11,8 @@
 //! 正确性由 `tests/isqrt.rs` 的性质测试保证：对每个输入检查上面那条不等式。
 //! 不是比对参考实现 —— 不等式**就是**定义。
 
+use crate::fx::Fx;
+
 /// `floor(sqrt(n))`。
 #[inline]
 pub const fn isqrt_u32(n: u32) -> u32 {
@@ -65,4 +67,15 @@ pub const fn isqrt_u64(n: u64) -> u64 {
 pub const fn dist_px(dx: i32, dy: i32) -> u32 {
     let d2 = (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64);
     isqrt_u64(d2 as u64) as u32
+}
+
+/// 两个**定点**位移的长（像素）。绳索的约束每一 tick 都要在亚像素精度上量一次
+/// "身体中心离钩点多远"，整数像素不够用。
+///
+/// 平方量照样不进 `Fx`：把 Q16.16 截到 Q8（1/256 像素）再平方。1024 像素在 Q8 下
+/// 是 2^18，平方 2^36，`i64` 绰绰有余；结果搬回 Q16.16 也还在 `i32` 里。
+#[inline]
+pub fn hypot_fx(dx: Fx, dy: Fx) -> Fx {
+    let (x, y) = ((dx.to_bits() >> 8) as i64, (dy.to_bits() >> 8) as i64);
+    Fx::from_bits((isqrt_u64((x * x + y * y) as u64) << 8) as i32)
 }

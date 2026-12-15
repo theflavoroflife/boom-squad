@@ -46,9 +46,10 @@ pub struct WormView {
     /// 在不在飞，以及是哪一种飞（[`crate::worm::FLY_KNOCKED`] / [`FLY_JUMP`] /
     /// [`FLY_ROPE`]，和 `Worm::flying` 同一个值；0 = 不在飞）。
     ///
-    /// 壳靠它做两件事：放"被击飞 / 跳 / 被绳拉"的动画，以及决定**绳还画不画**
-    /// —— 钩点不在 `State` 里，是壳从 `RopeAttached` 事件里记下来的，
-    /// 画到这只虫子的 `flying` 回到 0 为止。
+    /// 壳靠它做两件事：放"被击飞 / 跳 / 被绳拉 / 荡绳"的动画，以及决定**绳还画不画**
+    /// —— 钩点在 `State::rope_anchor` 里（sim 自己算荡绳要用它），但这个视图
+    /// 不抄一份：壳照旧从 `RopeAttached` 事件里记下钩点，画到这只虫子的
+    /// `flying` 离开 [`FLY_ROPE`] 为止（拉到了、撞上了、松手了都会让它离开）。
     pub flying: u8,
     pub _pad: [u8; 2],
 }

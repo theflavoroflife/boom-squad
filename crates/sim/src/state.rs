@@ -53,7 +53,9 @@ pub const MAX_SUBSTEPS: u32 = 64;
 ///
 /// 和 `Worm::status`、`Turn::_reserved` 一样（那两处各用掉过一个字节），它从第一天就**在哈希里**，
 /// 于是真正用上它的那天，12 格矩阵和分段哈希一行都不用改。
-pub const RESERVED_BYTES: usize = 184;
+///
+/// 水面拿走了 4 个字节，绳索第二版（钩点 + 绳长）又拿走了 12 个。
+pub const RESERVED_BYTES: usize = 172;
 
 /// 摆虫子时在目标列两侧最多找多远（像素）。
 ///
@@ -130,6 +132,19 @@ pub struct State {
     /// 它是从 [`RESERVED_BYTES`] 里拿的 4 个字节，紧挨在 `reserved` 前面：
     /// 没有水的图在这里是 0，于是那一段字节和以前一模一样，golden 哈希不动。
     pub water: i32,
+    /// 绳索的钩点（像素，定点）—— 身体中心被拉向、绕着荡的那一个点。只在有虫子
+    /// `flying == FLY_ROPE` 时有意义：钩住时写（`step.rs::fire_rope`），绳断（撞停、
+    /// 松手、掉出世界）时清零。
+    ///
+    /// 第一版不需要它：直线拉近只要一个速度。第二版要荡，荡的每一步都要问
+    /// "离钩点多远"，而这个点必须在 `State` 里 —— 它决定轨迹，而轨迹要进哈希。
+    ///
+    /// 和 `water` 一样是从 [`RESERVED_BYTES`] 里拿的，紧挨在 `reserved` 前面。
+    pub rope_anchor: Vec2,
+    /// 此刻的绳长（像素）：身体中心离钩点最远这么远。**0 = 绳还在收**（没按方向键，
+    /// 虫子被直直拉向钩点，第一版的路）；按住方向键的第一 tick 把它定在那一刻的距离上，
+    /// 松开方向键清零。
+    pub rope_len: Fx,
     /// 见 [`RESERVED_BYTES`]。恒为 0。
     pub reserved: [u8; RESERVED_BYTES],
     /// 地形密度场 —— 唯一真相（§4.1）。512 KB，占 `State` 的 98.7%。
@@ -154,6 +169,10 @@ const _: () = assert!(
             + core::mem::size_of::<Rules>()
             + core::mem::size_of::<Worm>() * MAX_WORMS
             + core::mem::size_of::<Projectile>() * MAX_PROJECTILES
+            // water
+            + 4
+            // rope_anchor + rope_len
+            + core::mem::size_of::<Vec2>()
             + 4
             + RESERVED_BYTES
             + core::mem::size_of::<Terrain>()
@@ -207,6 +226,8 @@ impl State {
             *p = Projectile::default();
         }
         self.water = 0;
+        self.rope_anchor = Vec2::ZERO;
+        self.rope_len = Fx::ZERO;
         self.rules = Rules::zeroed();
         self.reserved = [0; RESERVED_BYTES];
         // 清成空气，不是铺一张地图：地形生成在确定性边界之外（§4.8），

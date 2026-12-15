@@ -9,11 +9,13 @@
 //! 原来那几个常量**留着**，作为默认值的唯一来源：`Rules::m6_default()` 是从它们
 //! 拼出来的，测试里拿它们当期望值也照样成立。
 //!
-//! ## 为什么是定长、带保留位
+//! ## 为什么是定长
 //!
-//! 和武器表同一条理由：它在 `State` 里，`State` 是 `Pod` 扁平内存。保留的几个
-//! `i32` 是下一个手感参数的位置 —— 用掉一个不改别的字段的偏移（跳跃用掉了 4 个，
-//! 绳索 2 个）。
+//! 和武器表同一条理由：它在 `State` 里，`State` 是 `Pod` 扁平内存，而且它和武器表
+//! 一起是 `Welcome` 带给每个客户端的内容块（`sim_content_size()`，Go 侧写死 320）。
+//! 原来留的几个 `i32` 是下一个手感参数的位置（跳跃用掉了 4 个，绳索 3 个）——
+//! **现在满了**：再加一个参数要把这里和 `Content` 一起加大，Go 侧的 `ContentBytes`
+//! 跟着改。
 
 use crate::fx::Fx;
 use crate::worm;
@@ -52,7 +54,8 @@ pub struct Rules {
     pub rope_len: i32,
     /// 被绳索拉近的速度（像素/tick）。必须 > 0：0 会让虫子悬在半空、回合永远等不到结束。
     pub rope_speed: Fx,
-    pub _reserved: [i32; 1],
+    /// 荡绳（按住方向键）时每 tick 给多少水平速度（像素/tick²）。0 = 挂着不动。
+    pub rope_pump: Fx,
 }
 
 const _: () = assert!(core::mem::size_of::<Rules>() == 64);
@@ -76,7 +79,7 @@ impl Rules {
             flip_vy: worm::FLIP_VY,
             rope_len: worm::ROPE_LEN,
             rope_speed: worm::ROPE_SPEED,
-            _reserved: [0; 1],
+            rope_pump: worm::ROPE_PUMP,
         }
     }
 

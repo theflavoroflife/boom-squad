@@ -30,7 +30,7 @@
 use crate::event::{Event, EventKind, EventSink};
 use crate::fx::{Fx, Vec2};
 use crate::input::{InputFrame, IntentKind};
-use crate::isqrt::dist_px;
+use crate::isqrt::{dist_px, hypot_fx};
 use crate::scratch::Scratch;
 use crate::state::{State, MAX_SUBSTEPS, WORLD_H, WORLD_W};
 use crate::trig::{self, Angle};
@@ -38,8 +38,8 @@ use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
 use crate::worm::{
-    fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, MAX_WORMS,
-    WORM_H, WORM_HALF_W,
+    fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, FLY_JUMP,
+    FLY_ROPE, MAX_WORMS, WORM_H, WORM_HALF_W,
 };
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
@@ -155,8 +155,13 @@ fn fire(s: &mut State, out: &mut EventSink) {
     if slot >= MAX_WORMS || s.worms[slot].alive == 0 {
         return;
     }
-    // 半空中打不了（自己跳起来、被绳索拉着、正在掉）：和"半空中不能再跳"同一条。
-    // 被绳索拉着的时候再按开火，于是既不会叠一根绳，也不会顺手打出一发火箭。
+    // 挂在绳上的时候按开火 = 松手（绳索第二版）：绳断了，虫子带着速度飞出去。
+    // 不叠一根绳，也不顺手打出一发火箭 —— 都是因为这里先返回。
+    if s.worms[slot].flying == FLY_ROPE {
+        release_rope(s, slot);
+        return;
+    }
+    // 半空中打不了（自己跳起来、正在掉）：和"半空中不能再跳"同一条。
     if s.worms[slot].flying != 0 || s.worms[slot].falling != 0 {
         return;
     }
@@ -232,12 +237,16 @@ fn fire(s: &mut State, out: &mut EventSink) {
 /// 像素厚的角时两个采样点可以分别落在角的两边，钩子就穿过它了。
 const ROPE_STEP: Fx = Fx::HALF;
 
-/// 绳索（第一版）：沿瞄准方向从身体中心甩出一条钩子，在 `rope_len × 力度` 以内
-/// 找第一块实体格，它**前一个**采样点就是钩点。够不着就什么都不发生，绳索也不算用过。
+/// 绳索：沿瞄准方向从身体中心甩出一条钩子，在 `rope_len × 力度` 以内找第一块实体格，
+/// 它**前一个**采样点就是钩点。够不着就什么都不发生，绳索也不算用过。
 ///
-/// 钩住了：`Turn::rope_used` 置位（一个回合一次），虫子开始沿直线被拉向钩点
-/// （[`Worm::pull`]），发一条 `RopeAttached`。**不置 `fired`、不结束回合** —— 甩完绳
-/// 回合还在，还能走、还能开一炮。半空中甩不了，那一条在 `fire` 里。
+/// 钩住了：`Turn::rope_used` 置位（一个回合一次），钩点记进 `State::rope_anchor`，
+/// 虫子开始沿直线被拉向钩点（[`Worm::pull`]；绳长 `State::rope_len` 是 0 = 还在收），
+/// 发一条 `RopeAttached`。**不置 `fired`、不结束回合** —— 甩完绳回合还在，还能走、
+/// 还能开一炮。半空中甩不了，那一条在 `fire` 里。
+///
+/// 之后被拉着的每一步见 [`step_worms`]：没按方向键是直线拉近（第一版），按着方向键
+/// 是荡（第二版），按开火是松手（[`release_rope`]）。
 fn fire_rope(s: &mut State, slot: usize, out: &mut EventSink) {
     if s.turn.rope_used != 0 {
         return;
@@ -262,6 +271,8 @@ fn fire_rope(s: &mut State, slot: usize, out: &mut EventSink) {
                 let rules = s.rules;
                 s.worms[slot].pull(&rules, tx, ty);
             }
+            s.rope_anchor = Vec2::new(Fx::from_int(anchor.0), Fx::from_int(anchor.1));
+            s.rope_len = Fx::ZERO;
             let pos = Vec2::new(Fx::from_int(anchor.0), Fx::from_int(anchor.1));
             out.push(Event::new(EventKind::RopeAttached, slot, pos, d as i32));
             return;
@@ -269,6 +280,22 @@ fn fire_rope(s: &mut State, slot: usize, out: &mut EventSink) {
         anchor = (px, py);
         i += 1;
     }
+}
+
+/// 绳断了：钩点和绳长清零。它们只在有虫子 `flying == FLY_ROPE` 时有意义。
+fn rope_done(s: &mut State) {
+    s.rope_anchor = Vec2::ZERO;
+    s.rope_len = Fx::ZERO;
+}
+
+/// 松手（绳索第二版）：被绳拉着的虫子按开火。绳断了，虫子带着**这一刻的速度**飞出去
+/// （拉着的那份、或者荡出来的那份），之后走和跳跃同一条飞行规则 —— 受重力、落地伤害
+/// 从**松手的地方**算。不算开火、不结束回合。
+fn release_rope(s: &mut State, slot: usize) {
+    let worm = &mut s.worms[slot];
+    worm.flying = FLY_JUMP;
+    worm.fall_from = worm.y;
+    rope_done(s);
 }
 
 // ── 虫子 ────────────────────────────────────────────────────────
@@ -285,14 +312,45 @@ fn step_worms(s: &mut State, out: &mut EventSink) {
         // 被炸飞的虫子先飞。飞行结束（撞上东西）的那一 tick 就交给下落
         // 规则：脚下有地就落地（伤害按飞行最高点算），没有就从这里开始掉。
         if s.worms[i].flying != 0 {
-            match s.worms[i].fly(&s.terrain, s.gravity) {
+            let on_rope = s.worms[i].flying == FLY_ROPE;
+            let flight = if on_rope && s.turn.walk != 0 {
+                // 荡（绳索第二版）：被拉着的时候按住了方向键，绳不再收。按下的第一 tick
+                // 把绳长定在此时离钩点的距离上，速度清零 —— 拉着的那份速度是绳在收，
+                // 不是虫子的。之后每 tick 受重力、被按键往那一边推（[`Worm::swing`]）。
+                if s.rope_len == Fx::ZERO {
+                    let centre = s.worms[i].fly_pos - Vec2::new(Fx::ZERO, Fx::from_int(WORM_H / 2));
+                    let off = centre - s.rope_anchor;
+                    s.rope_len = hypot_fx(off.x, off.y).max(Fx::ONE);
+                    s.worms[i].fly_vel = Vec2::ZERO;
+                }
+                let (anchor, len, gravity) = (s.rope_anchor, s.rope_len, s.gravity);
+                let rules = s.rules;
+                s.worms[i].swing(&s.terrain, &rules, gravity, anchor, len, s.turn.walk as i32)
+            } else {
+                if on_rope && s.rope_len != Fx::ZERO {
+                    // 松开方向键：绳又开始收，从虫子此刻的位置朝钩点直着拉（第一版的路）。
+                    s.rope_len = Fx::ZERO;
+                    let tx = s.rope_anchor.x.floor_int();
+                    let ty = s.rope_anchor.y.floor_int() + WORM_H / 2;
+                    let rules = s.rules;
+                    s.worms[i].pull(&rules, tx, ty);
+                }
+                s.worms[i].fly(&s.terrain, s.gravity)
+            };
+            match flight {
                 Flight::Flying => continue,
                 Flight::OutOfWorld => {
+                    if on_rope {
+                        rope_done(s);
+                    }
                     let hp = s.worms[i].hp;
                     damage_worm(s, i, hp, DEATH_VOID, out);
                     continue;
                 }
                 Flight::Stopped => {
+                    if on_rope {
+                        rope_done(s);
+                    }
                     s.worms[i].falling = 1;
                     if s.worms[i].supported(&s.terrain) {
                         land(s, i, out);
@@ -471,6 +529,11 @@ fn explode(
         // 而 1024² 会饱和（§3.7）。
         let d = dist_px(wx - cx, wy - cy);
         let dmg = w.damage_at(d);
+        // 被炸到 = 绳断了（活着的话 `knock` 把 `flying` 换成 `FLY_KNOCKED`）：钩点和绳长
+        // 一并清掉。**没伤到的不算**：擦个边不是松手，虫子照旧挂在绳上。
+        if dmg > 0 && s.worms[i].flying == FLY_ROPE {
+            rope_done(s);
+        }
         damage_worm(s, i, dmg, DEATH_BLAST, out);
         // 击退：活下来的才飞。伤害先结算、再飞 —— 死于这次爆炸的虫子
         // 不会在死后还被推一把（死虫的位置是墓碑的位置）。

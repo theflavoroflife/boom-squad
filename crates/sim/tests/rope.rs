@@ -1,14 +1,16 @@
-//! 绳索（第一版）：沿瞄准方向甩出钩子，钩住地形，把虫子沿绳**直线**拉近。
-//! golden 场景没用它 —— 这条路径只有这里在跑。
+//! 绳索：沿瞄准方向甩出钩子，钩住地形，把虫子沿绳**直线**拉近（第一版）；
+//! 被拉着的时候按住方向键是**荡**、按开火是**松手**（第二版）。
+//! golden 场景的回合 4 甩一次绳（只覆盖第一版那条路）。
 
 use sim::event::{EventKind, EventSink};
-use sim::fx::Fx;
+use sim::fx::{Fx, Vec2};
+use sim::isqrt::dist_px;
 use sim::state::{SimSpec, State, WORLD_H, WORLD_W};
 use sim::step::sim_step;
 use sim::terrain::{Terrain, TW};
 use sim::turn::TurnPhase;
 use sim::view::{render_view, RenderView};
-use sim::worm::{team_of, FLY_JUMP, FLY_ROPE};
+use sim::worm::{team_of, FLY_JUMP, FLY_KNOCKED, FLY_ROPE, WORM_H};
 use sim::{golden, InputFrame, Scratch};
 
 /// 绳索所在的武器槽。
@@ -93,6 +95,19 @@ fn scene() -> H {
 fn add_wall(h: &mut H) {
     // 墙比虫子站的第 100 列远，摆位不用重做。
     fill_rect(&mut h.st.terrain, 200, 260, 200, 399);
+}
+
+/// 虫子头顶的一块石板：`x ∈ [70, 130]`，`y ∈ [200, 220]`。正上方甩绳的话钩子钩在
+/// 石板底下 (100, 221)。
+fn add_ceiling(h: &mut H) {
+    fill_rect(&mut h.st.terrain, 70, 130, 200, 220);
+}
+
+/// 槽 0 的虫子的身体中心离钩点（最近一次钩住的那个）多远，整数像素。
+fn rope_gap(h: &H) -> i32 {
+    let w = h.st.worms[0];
+    let (ax, ay) = h.ropes()[0];
+    dist_px(w.x as i32 - ax, (w.y as i32 - WORM_H / 2) - ay) as i32
 }
 
 /// 甩一次绳：选槽 7、瞄准、开火。
@@ -261,26 +276,200 @@ fn the_rope_needs_a_footing() {
     assert_eq!(h.st.worms[0].flying, FLY_JUMP, "甩绳不该打断跳跃");
 }
 
-/// 被拉着的时候再按开火不响应（绳索不叠加、也不打出别的武器）。
+/// 被绳拉着的时候按开火 = **松手**：绳断了，虫子带着那一刻的速度飞出去，之后走和跳跃
+/// 同一条飞行规则（受重力、落地伤害从**松手的地方**算）。不算开火、不结束回合。
 #[test]
-fn firing_while_being_pulled_does_nothing() {
+fn firing_while_on_the_rope_lets_go_and_the_worm_keeps_its_speed() {
     let mut h = scene();
-    add_wall(&mut h);
-    throw_rope(&mut h, 0, 65_535);
+    add_ceiling(&mut h);
+    let hp = h.st.worms[0].hp;
+    throw_rope(&mut h, 768, 65_535); // 正上方：被拉着往上走，4 像素/tick
     assert_eq!(h.st.worms[0].flying, FLY_ROPE);
-    h.step(&[
-        InputFrame::select(0, 0, 0),
-        InputFrame::aim(0, 0, 768, 65_535),
-        InputFrame::fire(0, 0),
-    ]);
-    assert_eq!(h.st.proj_count, 0, "被拉着的时候打出了一发火箭");
-    assert_eq!(h.ropes().len(), 1);
-    assert_eq!(h.st.worms[0].flying, FLY_ROPE);
-    assert_eq!(h.st.turn.weapon, 0, "选武器本身是允许的");
+    assert_ne!(h.st.rope_anchor, Vec2::ZERO, "钩住了却没记下钩点");
+    let from = h.st.worms[0].y;
+
+    h.step(&[InputFrame::fire(0, 0)]);
+    assert_eq!(
+        h.st.worms[0].flying, FLY_JUMP,
+        "松手之后虫子该像跳起来一样飞"
+    );
+    assert_eq!(h.st.proj_count, 0, "松手不该打出别的武器");
+    assert_eq!(h.st.turn.fired, 0, "松手不算开火");
+    assert_eq!(h.st.turn.rope_used, 1, "松手不会把绳还回来");
+    assert_eq!(h.st.turn.phase(), Some(TurnPhase::Aiming));
+    assert_eq!(h.st.worms[0].fall_from, from, "落地伤害该从松手的地方算");
+    assert_eq!(h.st.rope_anchor, Vec2::ZERO, "绳断了，钩点该清掉");
+
+    // 速度 4 像素/tick、重力 0.15：松手之后还要再升 50 像素左右，然后掉回平地 ——
+    // 从松手的地方算只掉了 4 像素，不掉血。
+    let mut top = from;
+    for _ in 0..200 {
+        h.step(&[]);
+        top = top.min(h.st.worms[0].y);
+        if h.st.worms[0].flying == 0 && h.st.worms[0].falling == 0 {
+            break;
+        }
+    }
+    assert!(
+        from - top >= 40,
+        "松手之后没有带着速度往上飞：最高只到第 {top} 行（松手在第 {from} 行）"
+    );
+    assert_eq!((h.st.worms[0].x, h.st.worms[0].y), (100, 399), "该掉回平地");
+    assert_eq!(h.st.worms[0].hp, hp, "从松手的地方算不该掉血");
+}
+
+/// 被拉着的时候**按住方向键** = 荡：绳长定在按下那一刻，虫子不再被拉向钩点，而是挂在
+/// 绳上 —— 受重力、被按键往那一边推，身体中心离钩点始终是那一段绳长。
+#[test]
+fn holding_a_direction_stops_the_pull_and_the_worm_swings_on_a_fixed_rope() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    throw_rope(&mut h, 768, 65_535);
+    let len = rope_gap(&h);
+
+    // 不按键的话 40 tick 出头就被拉到石板底下（170 像素、每 tick 4 像素）。
+    // 方向键是持续状态：按下一帧，之后每 tick 不发输入。
+    h.step(&[InputFrame::walk(0, 0, -1)]);
+    for _ in 0..60 {
+        h.step(&[]);
+    }
+    let w = h.st.worms[0];
+    assert_eq!(w.flying, FLY_ROPE, "按着方向键还是被拉到了头");
+    assert_ne!(h.st.rope_len, Fx::ZERO, "荡的时候绳长该定住");
+    assert!(
+        (rope_gap(&h) - len).abs() <= 1,
+        "绳长没定住：按下时离钩点 {len} 像素，60 tick 之后 {}",
+        rope_gap(&h)
+    );
+    assert!(w.x < 100 - 20, "按着左，虫子该往左荡：x = {}", w.x);
+}
+
+/// 按哪边就往哪边荡。
+#[test]
+fn the_swing_goes_the_way_the_key_points() {
+    fn swung_x(dir: i8) -> i16 {
+        let mut h = scene();
+        add_ceiling(&mut h);
+        throw_rope(&mut h, 768, 65_535);
+        h.step(&[InputFrame::walk(0, 0, dir)]);
+        for _ in 0..40 {
+            h.step(&[]);
+        }
+        assert_eq!(h.st.worms[0].flying, FLY_ROPE);
+        h.st.worms[0].x
+    }
+    assert!(swung_x(-1) < 100 - 10, "按左该往左荡");
+    assert!(swung_x(1) > 100 + 10, "按右该往右荡");
+}
+
+/// 松开方向键：绳又开始收，虫子被拉到钩点旁边、撞在石板底下停住，然后掉下来 ——
+/// 落地伤害照第一版的规矩，从**停住的地方**算。
+#[test]
+fn letting_go_of_the_direction_resumes_the_pull() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    let hp = h.st.worms[0].hp;
+    throw_rope(&mut h, 768, 65_535);
+    h.step(&[InputFrame::walk(0, 0, -1)]);
+    for _ in 0..30 {
+        h.step(&[]);
+    }
+    assert!(h.st.worms[0].x < 90, "按着左荡了 30 tick 还没荡开");
+    assert_ne!(h.st.rope_len, Fx::ZERO);
+
+    h.step(&[InputFrame::walk(0, 0, 0)]);
+    assert_eq!(h.st.rope_len, Fx::ZERO, "松开方向键之后绳长该清掉");
+
+    let mut stop_y = None;
+    for _ in 0..200 {
+        h.step(&[]);
+        if h.st.worms[0].flying == 0 {
+            stop_y = Some(h.st.worms[0].y);
+            break;
+        }
+    }
+    let stop_y = stop_y.expect("虫子没有被拉到头");
+    assert_eq!(
+        stop_y, 228,
+        "该贴着石板底下停住（身体顶上一行是 221，石板到 220）"
+    );
+
+    settle(&mut h);
+    let want = (399 - stop_y as i32 - 16) / 2;
+    assert!(want > 0, "测试场景该让它掉一段会受伤的高度");
+    assert_eq!(h.dealt(), want, "落地伤害该从停住的地方算");
+    assert_eq!(h.st.worms[0].hp, hp - want as u16);
+    assert_eq!(h.st.rope_anchor, Vec2::ZERO, "绳用完了，钩点该清掉");
+}
+
+/// 一次**没伤到**虫子的爆炸（爆心在伤害半径之外）不该把绳打断：虫子照旧被拉向原来的
+/// 钩点。伤到了才断（下一条）—— 否则擦个边就成了免费的松手。
+#[test]
+fn a_blast_that_misses_does_not_cut_the_rope() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    throw_rope(&mut h, 768, 65_535);
+    for _ in 0..5 {
+        h.step(&[]);
+    }
+    let anchor = h.st.rope_anchor;
+    assert_eq!(anchor, Vec2::new(Fx::from_int(100), Fx::from_int(221)));
+
+    // 一颗火箭筒在身体中心旁边 40 像素处炸开：外半径（24）之外，不掉血。
+    let w = h.st.worms[0];
+    let at = Vec2::new(
+        Fx::from_int(w.x as i32 + 40),
+        Fx::from_int(w.y as i32 - WORM_H / 2),
+    );
+    assert!(h.st.spawn_projectile(at, Vec2::ZERO, 0, 1), "弹丸槽满了");
+    h.step(&[]);
+    assert_eq!(h.st.proj_count, 0, "弹没炸");
+    assert!(
+        h.log.iter().any(|(_, e)| e.kind == EventKind::Impact as u8),
+        "没有爆炸"
+    );
+    assert_eq!(h.st.worms[0].hp, w.hp, "40 像素外炸了一下却掉了血");
+    assert_eq!(
+        h.st.worms[0].flying, FLY_ROPE,
+        "没伤到的爆炸把虫子从绳上打下来了"
+    );
+    assert_eq!(h.st.rope_anchor, anchor, "绳没断，钩点不该被清掉");
+
+    for _ in 0..5 {
+        h.step(&[]);
+    }
+    assert_eq!(h.st.worms[0].x, 100, "虫子该照旧被直直往上拉");
+    assert!(h.st.worms[0].y < w.y, "虫子该照旧被往上拉");
+}
+
+/// 伤到虫子的爆炸把它从绳上打下来：和别的虫子一样被击飞（`FLY_KNOCKED`），
+/// 绳的钩点和绳长一并清掉。
+#[test]
+fn a_blast_that_hurts_cuts_the_rope() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    throw_rope(&mut h, 768, 65_535);
+    for _ in 0..5 {
+        h.step(&[]);
+    }
+    let w = h.st.worms[0];
+    let at = Vec2::new(
+        Fx::from_int(w.x as i32 + 6),
+        Fx::from_int(w.y as i32 - WORM_H / 2),
+    );
+    assert!(h.st.spawn_projectile(at, Vec2::ZERO, 0, 1), "弹丸槽满了");
+    for _ in 0..3 {
+        h.step(&[]);
+    }
+    assert!(h.dealt() > 0, "贴着炸却没掉血");
+    assert_eq!(h.st.worms[0].flying, FLY_KNOCKED, "被炸到了还挂在绳上");
+    assert_eq!(h.st.rope_anchor, Vec2::ZERO, "绳断了，钩点该清掉");
+    assert_eq!(h.st.rope_len, Fx::ZERO, "绳断了，绳长该清掉");
 }
 
 /// 壳只读 `RenderView`。它要知道一只虫子正被绳拉着 —— 那是"绳画不画"在壳里
-/// 唯一的依据（钩点不在 `State` 里，是壳从 `RopeAttached` 事件里记下来的）。
+/// 唯一的依据（钩点在 `State::rope_anchor` 里，但视图不抄它：壳从 `RopeAttached`
+/// 事件里记下来）。
 #[test]
 fn the_view_says_when_a_worm_is_being_pulled() {
     let mut h = scene();
@@ -301,7 +490,7 @@ fn the_view_says_when_a_worm_is_being_pulled() {
     );
 }
 
-/// 默认内容的第 7 槽是绳索，规则表里有它的长度和速度。
+/// 默认内容的第 7 槽是绳索，规则表里有它的长度、速度和荡的推力。
 #[test]
 fn the_default_table_has_a_rope_in_slot_7() {
     let mut st = bytemuck::zeroed_box::<State>();
@@ -311,4 +500,5 @@ fn the_default_table_has_a_rope_in_slot_7() {
     assert!(w.rope(), "第 7 槽不是绳索");
     assert!(!st.weapons.get(8).is_valid(), "第 8 槽该是空的");
     assert!(st.rules.rope_len > 0 && st.rules.rope_speed > Fx::ZERO);
+    assert!(st.rules.rope_pump > Fx::ZERO, "荡不了（推力是 0）");
 }

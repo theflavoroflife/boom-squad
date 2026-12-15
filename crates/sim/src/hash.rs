@@ -46,7 +46,7 @@ pub const SEGMENT_NAMES: [&str; SEGMENTS] = [
     "content",
     "worms",
     "projectiles",
-    "water+reserved",
+    "water+rope+reserved",
     "terrain",
 ];
 
@@ -60,9 +60,10 @@ const WEAPONS_END: usize =
 const WORMS_END: usize = WEAPONS_END + core::mem::size_of::<Worm>() * MAX_WORMS;
 const PROJ_END: usize =
     WORMS_END + core::mem::size_of::<crate::state::Projectile>() * MAX_PROJECTILES;
-// `water_y`（4 字节）+ `reserved`：一段。没有水的图这里全是 0，和这一段以前
-// （252 字节的 `reserved`）字节完全相同 —— 于是加水面不改 golden 哈希。
-const RESERVED_END: usize = PROJ_END + 4 + RESERVED_BYTES;
+// `water`（4 字节）+ 绳索的钩点和绳长（12 字节）+ `reserved`：一段。没有水、没有虫子
+// 挂在绳上的时候这里全是 0。
+const RESERVED_END: usize =
+    PROJ_END + 4 + core::mem::size_of::<crate::fx::Vec2>() + 4 + RESERVED_BYTES;
 
 /// 分段的字节边界。**这是唯一的一份** —— [`hash_segments`] 也读它。
 ///
