@@ -677,6 +677,10 @@ pub struct Report {
     /// 这一次发出去的是**前奏**，不是开火。开火要等虫子落稳、下一次调用
     /// （那时前奏只允许 `None`，见 [`BotMemory`]）。
     pub prelude: bool,
+    /// 这一次发出去的是**结束回合**（意图 `EndTurn`），不是开火：动过之后最好的一炮
+    /// 也一项都不涨（见 [`decide`]）。[`Report::chosen`] 这时是 `None`，
+    /// [`Report::best`] 是它没开的那一炮的伤害得分。
+    pub passed: bool,
     pub budget_exhausted: bool,
     pub millis: u32,
 }
@@ -696,7 +700,8 @@ pub struct Report {
 ///
 /// 轮不到 `seat`、或者当前虫子还在前奏里（[`mid_prelude`]）时**一帧也不发**
 /// （`out` 不变）。托管路径会在任何一个 tick 调它，包括 `Resolving` /
-/// `Settling` / `GameOver`。
+/// `Settling` / `GameOver`。动过之后没有炮值得开时发的是一帧 `EndTurn`
+/// （[`Report::passed`]），和开火一样算这个回合的"最后一步"。
 pub fn decide(
     arena: &mut Arena<'_>,
     cfg: &BotConfig,
@@ -853,6 +858,17 @@ pub fn decide(
     match best {
         Some((v, c)) => {
             rep.best = Some(v.damage);
+            // 动过之后，最好的一炮也一项都不涨（伤害 ≤ 0，位置也不涨）：主动结束回合，
+            // 不白打那一炮。它只会把真实地形炸出一个坑，而坑值多少不在分数里 ——
+            // 动这一步（比如一根绳把虫子带离水边）的好处已经拿到了，开火是多余的。
+            //
+            // **只管动过之后的那次决策。** 站着不动、没有炮值得开的时候照旧开火：
+            // 那是"搜索什么都没找到"的保底，改它要量过对基线的胜负再说。
+            if mem.used && v.damage <= 0 && v.position <= 0 {
+                rep.passed = true;
+                out.push(InputFrame::end_turn(0, seat));
+                return rep;
+            }
             let c = apply_noise(c, arena.view(), cfg.noise);
             rep.chosen = Some(c);
             out.push(InputFrame::select(0, seat, c.weapon));

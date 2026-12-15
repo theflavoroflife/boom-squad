@@ -75,6 +75,9 @@ pub struct Outcome {
     /// 数的是"选了绳索"，不是"钩住了"：后者要放一遍日志数事件
     /// （`tests/bot.rs::ropes_thrown`）。随机地图上绳索多久被选一次，看这个数就够。
     pub ropes: u32,
+    /// 其中有几次决策是**主动结束回合**（[`crate::Report::passed`]，按席位合计）：
+    /// 动过之后一炮都不值得开，bot 发的是 `EndTurn` 而不是开火。
+    pub passes: u32,
 }
 
 /// 把一局打完。
@@ -138,6 +141,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         tiles_peak: 0,
         preludes: 0,
         ropes: 0,
+        passes: 0,
     };
 
     // 一个回合的"最后一步"（开火，或者保底着法）发出去了没有。它发出去了
@@ -175,6 +179,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         prelude = rep.prelude;
                         out.preludes += u32::from(prelude);
                         out.ropes += u32::from(is_rope(&rep));
+                        out.passes += u32::from(rep.passed);
                     }
                     Seat::Baseline => baseline_intents(&state, seat, &mut frames),
                 }

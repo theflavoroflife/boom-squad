@@ -6,7 +6,7 @@
 //! match    map 0xa17e0001  bot seat 1  winner team  1  turns   7  nodes   5312  unknown   0  OK
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
-//! preludes  31 moves, 0 ropes, in 0 of 8 matches
+//! preludes  31 moves, 0 ropes, in 0 of 8 matches, 0 passes
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
 //! ```
@@ -82,6 +82,13 @@
 //! 是这一局选了几次绳索前奏（两个席位合计，`driver::Outcome::ropes`），收场的 `preludes`
 //! 那一行是合计；`-v` 的 `weapons` 那一行里槽 7 的次数是另一次数法（它每一根前面都发一帧
 //! `select`），两个数应当相同。
+//!
+//! ## 动完之后不开火
+//!
+//! 动过一步之后最好的一炮也一项都不涨（伤害 ≤ 0，位置也不涨）时，bot 发 `EndTurn`
+//! 而不是白打一炮（`Report::passed`）。每一局那一行里的 `passes N` 是这一局这样结束了
+//! 几次（两个席位合计），收场的 `preludes` 那一行是合计。站着不动、没有炮值得开的时候
+//! 它照旧开火，所以这个数只在"动过之后"长。
 //!
 //! ## 换成默认配置那张网格
 //!
@@ -380,6 +387,8 @@ fn main() {
     let mut preludes = 0u32;
     let mut ropes = 0u32;
     let mut rope_matches = 0u32;
+    // 其中有几次决策是动完之后主动结束回合（`driver::Outcome::passes`）。
+    let mut passes = 0u32;
     // bot 每次开火选的是哪把（它每一发前都发一帧 `select`）。平衡性报告用：
     // 一把从来没被选过的武器，要么是没被搜到，要么是它不值得用。
     let mut picks = [0u32; sim::weapon::MAX_WEAPONS];
@@ -408,6 +417,7 @@ fn main() {
             preludes += o.preludes;
             ropes += o.ropes;
             rope_matches += u32::from(o.ropes > 0);
+            passes += o.passes;
             for f in &o.log {
                 if f.slot as usize == bot_seat
                     && f.kind == sim::IntentKind::UseItem as u8
@@ -429,7 +439,7 @@ fn main() {
             }
             println!(
                 "match    map {seed:#x}  bot seat {bot_seat}  winner team {:2}  turns {:3}  \
-                 nodes {:6}  unknown {:3}  drowned {}+{}  ropes {}  {}",
+                 nodes {:6}  unknown {:3}  drowned {}+{}  ropes {}  passes {}  {}",
                 o.winner,
                 o.turns,
                 o.nodes,
@@ -437,6 +447,7 @@ fn main() {
                 o.drowned[bot_seat],
                 o.drowned[1 - bot_seat],
                 o.ropes,
+                o.passes,
                 if ok { "OK" } else { "DIVERGED" }
             );
             if !ok && verbose {
@@ -461,7 +472,7 @@ fn main() {
     );
     // 先动了几步、其中几次是绳索。没有判定词：它是"要量的数"（同 `bot-seat`
     // 收场那几行）。
-    println!("preludes  {preludes} moves, {ropes} ropes, in {rope_matches} of {matches} matches");
+    println!("preludes  {preludes} moves, {ropes} ropes, in {rope_matches} of {matches} matches, {passes} passes");
 
     // 判据跟着对手换（见模块头注释那张表）。对基线的那一组是量出来的
     // （见 `tests/bot.rs::the_bot_beats_a_fixed_angle_baseline` 的注释）。

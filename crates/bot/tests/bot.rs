@@ -1153,11 +1153,11 @@ fn a_worm_by_the_water_moves_away_when_nothing_is_worth_shooting() {
             "teleport {teleport}: the bot found a way to hurt the enemy"
         );
         if !teleport {
-            // 传不了，那它只能先动一步再开火。
+            // 传不了，那它只能先动一步（动完之后有没有炮值得开是另一回事）。
             assert_eq!(
                 driver::preludes_per_turn(&start, &o).get(1),
                 Some(&1),
-                "without teleport the bot did not move exactly once before firing"
+                "without teleport the bot did not move exactly once before ending the turn"
             );
         }
         let above = feet_above_water_at_turn_end(&start, &o, 1);
@@ -1664,6 +1664,45 @@ fn ropes_thrown(start: &State, o: &driver::Outcome) -> u32 {
     n
 }
 
+/// 第 `turn` 个回合里喂进 sim 的帧中，意图是 `kind` 的有几帧。
+///
+/// 照 [`driver::preludes_per_turn`] 的走法放一遍日志：一帧属于它被喂进去那一刻的
+/// 回合。数的是**真的喂进 sim 的那一份**，不是 bot 自己说它发了什么。
+fn intents_in_turn(start: &State, o: &driver::Outcome, turn: u32, kind: sim::IntentKind) -> u32 {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    let mut n = 0;
+    let mut cursor = 0;
+    while st.tick < o.ticks {
+        let t = st.tick;
+        let mine = st.turn.index == turn;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, t + 1);
+        while cursor < o.log.len() && o.log[cursor].tick == t {
+            n += u32::from(mine && o.log[cursor].kind() == Some(kind));
+            cursor += 1;
+        }
+    }
+    n
+}
+
+/// 第 `turn` 个回合一共走了多少个 tick（轮到下一只虫子之前的那些）。日志里没有这个
+/// 回合的话是 `None`。
+fn ticks_in_turn(start: &State, o: &driver::Outcome, turn: u32) -> Option<u32> {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    let mut ticks = None;
+    while st.tick < o.ticks {
+        if st.turn.index == turn {
+            ticks = Some(ticks.unwrap_or(0) + 1);
+        }
+        let next = st.tick + 1;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, next);
+    }
+    ticks
+}
+
 /// **绳索出坑**：坑比后空翻高，跳、走都出不去；朝着顶棚甩一根绳，虫子被拉上台地，
 /// 从那里打得到敌人。
 ///
@@ -1832,6 +1871,58 @@ fn a_worm_on_an_islet_ropes_onto_the_bank_when_nothing_is_worth_shooting() {
         above.is_some_and(|a| a > ISLET_ABOVE_WATER),
         "the bot roped, but ended the turn {above:?} rows above the water \
          (it started {ISLET_ABOVE_WATER} rows above it)"
+    );
+    assert_eq!(
+        replayed_hash(&start, &roped),
+        roped.hash,
+        "the log of this turn does not replay to the same state"
+    );
+}
+
+/// **甩了绳就不开火**：绳索把虫子带上岸之后一炮都不值得开（敌人封在碉堡里）——
+/// bot 主动结束回合（意图 `EndTurn`），不再朝碉堡白打一炮。
+///
+/// 绳索本身是"开火"（选绳索、瞄准、开火三帧），所以判据是：第一个回合里 `Fire`
+/// 意图**恰好一帧**（绳索自己那一帧），`EndTurn` 恰好一帧，谁都没掉血。另一句盯着
+/// "什么都没发"的那种假通过：那样回合里同样只有一帧 `Fire`，但要等到回合时限
+/// （`turn_ticks`，300）才交出去 —— 主动结束的回合比它短。
+///
+/// 站着不动、没有炮值得开的时候 bot 照旧开火（那一炮还能炸地形，分数里看不见
+/// 它值多少，改不改要量过胜负再说）；这一条只管"动过之后"的那次决策。
+#[test]
+fn a_bot_that_roped_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing() {
+    let (start, roped) = islet_game(true);
+    assert_eq!(
+        ropes_thrown(&start, &roped),
+        1,
+        "precondition broken: no rope caught, so the Fire count below says nothing"
+    );
+    let fires = intents_in_turn(&start, &roped, 1, sim::IntentKind::Fire);
+    assert_eq!(
+        fires, 1,
+        "the bot roped onto the bank and then fired again: {fires} Fire intents in turn 1 \
+         (the rope's own is one of them)"
+    );
+    assert_eq!(
+        intents_in_turn(&start, &roped, 1, sim::IntentKind::EndTurn),
+        1,
+        "the turn did not end by the bot's own EndTurn intent"
+    );
+    assert_eq!(
+        damage_in_turn(&start, &roped, 1, 0),
+        0,
+        "the bot hurt itself"
+    );
+    assert_eq!(
+        damage_in_turn(&start, &roped, 1, 1),
+        0,
+        "the enemy can be hurt"
+    );
+    let ticks = ticks_in_turn(&start, &roped, 1);
+    assert!(
+        ticks.is_some_and(|t| t < 300),
+        "turn 1 lasted {ticks:?} ticks: the bot sent nothing after the rope and the turn \
+         ran out of time"
     );
     assert_eq!(
         replayed_hash(&start, &roped),
