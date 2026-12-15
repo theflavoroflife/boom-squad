@@ -272,6 +272,199 @@ pub fn preludes_per_turn(start: &State, out: &Outcome) -> Vec<u32> {
     counts
 }
 
+/// 从这只虫子**现在站的地方**出发，要靠什么才打得到人（[`reach`]）。
+///
+/// 按代价从小到大问：站着不动、先跳或走一步、先甩一根绳。先问到的那一类就是答案，
+/// 所以"动一步就够"的位置不会因为绳索也到得了而算成绳索那一类。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Reach {
+    /// 站着不动就有一炮伤得到人。
+    Standing,
+    /// 站着打不到；跳一下或者走一步之后能。
+    ByMoving,
+    /// 跳、走都打不到；甩一根绳到别处之后能。武器表里没有绳索时不会有这一类。
+    OnlyByRope,
+    /// 怎么都打不到。
+    Nothing,
+}
+
+/// 替席位 `seat` 问一句 [`Reach`]：它现在站的地方，是被墙封死了，还是只是要走一步。
+///
+/// 同一个局面搜三遍，每一遍都只问**伤害**：位置价值（[`BotConfig::position_weight`]）
+/// 和对手的应着（[`BotConfig::reply`]）关掉 —— "够不够得着"是地形的事，
+/// "够着了划不划算"不是。预算和网格照 `cfg`。
+///
+/// 绳索那一遍**不看 `cfg.rope`**：问的是"要是有绳索呢"，而不是"这个 bot 带了绳索
+/// 没有"。带没带，看一局的日志（[`turn_starts`]）。
+///
+/// "打得到" = 那一遍里最好的一炮伤害得分 > 0（[`crate::Report::best`]）。一炮都
+/// 没伤到人的位置，按这里的说法就是封死的 —— 哪怕 bot 照旧会朝那儿白打一炮
+/// （它能炸地形，见 [`crate::Report::passed`]）。
+pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
+    // 拷一份：`decide` 要 `&mut State`（它回来时逐字节没变，但签名上要可变借用）。
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(state));
+    let (mut sc, mut ev, mut undo) = (
+        zeroed_box::<Scratch>(),
+        zeroed_box::<EventSink>(),
+        zeroed_box::<UndoLog>(),
+    );
+
+    /// 站着打（`preludes` 关），或者先动一步（开；`rope` 决定动的那一步里有没有绳索）
+    /// 时，最好的一炮伤得到人吗。
+    fn hits(
+        st: &mut State,
+        sc: &mut Scratch,
+        ev: &mut EventSink,
+        undo: &mut UndoLog,
+        seat: u8,
+        cfg: &BotConfig,
+        (preludes, rope): (bool, bool),
+    ) -> bool {
+        let cfg = BotConfig {
+            preludes,
+            rope,
+            reply: false,
+            position_weight: 0,
+            ..*cfg
+        };
+        let mut arena = Arena::new(st, sc, ev, undo, seat);
+        let rep = decide(&mut arena, &cfg, &mut BotMemory::default(), &mut Vec::new());
+        rep.best.is_some_and(|d| d > 0)
+    }
+
+    if hits(
+        &mut st,
+        &mut sc,
+        &mut ev,
+        &mut undo,
+        seat,
+        cfg,
+        (false, false),
+    ) {
+        Reach::Standing
+    } else if hits(
+        &mut st,
+        &mut sc,
+        &mut ev,
+        &mut undo,
+        seat,
+        cfg,
+        (true, false),
+    ) {
+        Reach::ByMoving
+    } else if hits(
+        &mut st,
+        &mut sc,
+        &mut ev,
+        &mut undo,
+        seat,
+        cfg,
+        (true, true),
+    ) {
+        Reach::OnlyByRope
+    } else {
+        Reach::Nothing
+    }
+}
+
+/// bot 在一个回合**开始**时面对的那个局面，和它的第一步。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct TurnStart {
+    pub reach: Reach,
+    /// 它这一批帧里有"选绳索"那一帧（绳索前奏的开头，见 [`crate::is_prelude_start`]）。
+    pub roped: bool,
+}
+
+/// 几次 [`TurnStart`] 按 [`Reach`] 分类的合计（[`Walled::of`]）。
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct Walled {
+    /// 一共数了几次回合开始的决策。
+    pub decisions: u32,
+    pub standing: u32,
+    pub by_moving: u32,
+    pub only_by_rope: u32,
+    pub nothing: u32,
+    /// 其中第一步就是绳索的次数（不管分类）。
+    pub roped: u32,
+    /// 其中"只有绳索打得到"的位置上第一步真是绳索的次数。
+    pub roped_only_by_rope: u32,
+}
+
+impl Walled {
+    pub fn of(starts: &[TurnStart]) -> Walled {
+        let mut w = Walled::default();
+        for s in starts {
+            w.add(*s);
+        }
+        w
+    }
+
+    pub fn add(&mut self, s: TurnStart) {
+        self.decisions += 1;
+        match s.reach {
+            Reach::Standing => self.standing += 1,
+            Reach::ByMoving => self.by_moving += 1,
+            Reach::OnlyByRope => {
+                self.only_by_rope += 1;
+                self.roped_only_by_rope += u32::from(s.roped);
+            }
+            Reach::Nothing => self.nothing += 1,
+        }
+        self.roped += u32::from(s.roped);
+    }
+}
+
+/// 把一局的日志从头放一遍，记下每个 bot 席位**每个回合开始的那次决策**
+/// （[`TurnStart`]）：那一刻它站的地方靠什么才打得到人（[`reach`]），
+/// 以及它发的第一批帧是不是绳索。
+///
+/// 一个回合里 bot 可以决策两次（先动一步，落稳之后再开火，见 [`crate::Prelude`]）；
+/// 这里只数第一次 —— "地图把它放在了哪儿、第一步该不该是绳索"问的就是它，
+/// 第二次是在它自己挑的落点上。数的是**真的喂进 sim 的那一份日志**，不是 bot
+/// 自己说它发了什么；分类的是喂进去**之前**的局面，也就是 bot 当时看着的那一份
+/// （照 [`preludes_per_turn`] 的走法）。
+///
+/// 基线席位（[`Seat::Baseline`]）不算：它不挑位置，也从来不动。
+pub fn turn_starts(start: &State, out: &Outcome, seats: &[Seat]) -> Vec<TurnStart> {
+    let mut state = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *state).copy_from_slice(bytemuck::bytes_of(start));
+    let mut scratch = zeroed_box::<Scratch>();
+    let mut events = zeroed_box::<EventSink>();
+    // 每个席位上一次是在哪个回合里发过帧：同一个回合里的第二批是落稳之后的那次。
+    let mut decided_in: Vec<Option<u32>> = vec![None; seats.len()];
+    let mut starts = Vec::new();
+    let mut cursor = 0;
+
+    while state.tick < out.ticks {
+        let t = state.tick;
+        let turn = state.turn.index;
+        let n = out.log[cursor..].iter().take_while(|f| f.tick == t).count();
+        for (seat, s) in seats.iter().enumerate() {
+            let Seat::Bot(cfg) = s else { continue };
+            let mine = || {
+                out.log[cursor..cursor + n]
+                    .iter()
+                    .filter(|f| f.slot as usize == seat)
+            };
+            if mine().next().is_none() || decided_in[seat] == Some(turn) {
+                continue;
+            }
+            decided_in[seat] = Some(turn);
+            let roped = mine().any(|f| {
+                f.kind() == Some(sim::IntentKind::UseItem) && state.weapons.get(f.weapon).rope()
+            });
+            starts.push(TurnStart {
+                reach: reach(&state, seat as u8, cfg),
+                roped,
+            });
+        }
+        replay::drive(&mut state, &mut scratch, &mut events, &out.log, t + 1);
+        cursor += n;
+    }
+    starts
+}
+
 /// 把 [`play`] 吐出的日志原样放回来，返回终局哈希。
 ///
 /// 两步，因为它们问的不是同一件事：

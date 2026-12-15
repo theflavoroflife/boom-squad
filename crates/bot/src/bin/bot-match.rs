@@ -7,6 +7,7 @@
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
 //! preludes  31 moves, 0 ropes, in 0 of 8 matches, 0 passes
+//! walled    12 turn starts: standing 9, move 2, rope-only 1, nothing 0; roped 1 (1 of the rope-only)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
 //! ```
@@ -89,6 +90,18 @@
 //! 而不是白打一炮（`Report::passed`）。每一局那一行里的 `passes N` 是这一局这样结束了
 //! 几次（两个席位合计），收场的 `preludes` 那一行是合计。站着不动、没有炮值得开的时候
 //! 它照旧开火，所以这个数只在"动过之后"长。
+//!
+//! ## 数一数被墙封死的位置
+//!
+//! `--walled` 把每一局打完的日志再放一遍，bot **每个回合开始**时站的地方按
+//! [`driver::Reach`] 分四类：站着就打得到（`standing`）、跳或走一步才打得到（`move`）、
+//! 只有甩一根绳才打得到（`rope-only`）、怎么都打不到（`nothing`）。分类只看伤害，
+//! 而且**不看这个 bot 带没带绳索** —— 问的是地图，不是配置。
+//! `roped` 是第一步就甩了绳的决策次数，括号里是其中发生在"只有绳索"的位置上的次数。
+//!
+//! 绳索在联机里值不值得默认开着，看的就是 `rope-only` 这一项：它在全部决策里占的
+//! 份额，就是绳索能救回来的那些回合。每一局的那一行缩进（和 `-v` 的细节行一样），
+//! 收场那一行是合计。
 //!
 //! ## 换成默认配置那张网格
 //!
@@ -175,6 +188,9 @@ fn main() {
     // `--rope`：受测的 bot 在前奏里也搜绳索（默认关，和 `BotConfig` 一样）。
     let mut rope = false;
     let mut foe_rope: Option<bool> = None;
+    // `--walled`：每局打完再把日志放一遍，数 bot 每个回合开始时站的地方靠什么才打得到人
+    // （见模块头注释「数一数被墙封死的位置」）。
+    let mut walled = false;
     // `--fine`：用默认配置的网格，而不是这张量具写死的粗网格（见模块头注释）。
     let mut fine = false;
     // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
@@ -237,6 +253,7 @@ fn main() {
                 })
             }
             "--rope" => rope = true,
+            "--walled" => walled = true,
             "--foe-rope" => {
                 foe_rope = Some(match it.next().as_deref() {
                     Some("on") => true,
@@ -352,9 +369,10 @@ fn main() {
     let reply_mark = if reply { "  reply" } else { "" };
     let rope_mark = if rope { "  rope" } else { "" };
     let fine_mark = if fine { "  fine" } else { "" };
+    let walled_mark = if walled { "  walled" } else { "" };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{fine_mark}  lang={}",
+         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{fine_mark}{walled_mark}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
@@ -389,6 +407,8 @@ fn main() {
     let mut rope_matches = 0u32;
     // 其中有几次决策是动完之后主动结束回合（`driver::Outcome::passes`）。
     let mut passes = 0u32;
+    // `--walled`：bot 每个回合开始的决策按 [`driver::Reach`] 分类的合计。
+    let mut walled_all = driver::Walled::default();
     // bot 每次开火选的是哪把（它每一发前都发一帧 `select`）。平衡性报告用：
     // 一把从来没被选过的武器，要么是没被搜到，要么是它不值得用。
     let mut picks = [0u32; sim::weapon::MAX_WEAPONS];
@@ -453,6 +473,16 @@ fn main() {
             if !ok && verbose {
                 println!("         live {:#018x}  {detail}", o.hash);
             }
+            if walled {
+                // 开局再摆一遍（`play_checked` 查日志用的就是同一个开局），把这一局的
+                // 日志放一遍。每局那一行缩进，收场那一行才是合计。
+                let starts = driver::turn_starts(&opening(&sp, seed, water_y, lang), &o, &seats);
+                let w = driver::Walled::of(&starts);
+                for s in starts {
+                    walled_all.add(s);
+                }
+                println!("         {}", walled_line(&w));
+            }
         }
     }
 
@@ -473,6 +503,11 @@ fn main() {
     // 先动了几步、其中几次是绳索。没有判定词：它是"要量的数"（同 `bot-seat`
     // 收场那几行）。
     println!("preludes  {preludes} moves, {ropes} ropes, in {rope_matches} of {matches} matches, {passes} passes");
+    // 没有判定词：它是"要量的数"。`roped` 是第一步就甩了绳的次数（不管分类），
+    // 括号里是其中有多少次发生在"只有绳索打得到"的位置上。
+    if walled {
+        println!("walled    {}", walled_line(&walled_all));
+    }
 
     // 判据跟着对手换（见模块头注释那张表）。对基线的那一组是量出来的
     // （见 `tests/bot.rs::the_bot_beats_a_fixed_angle_baseline` 的注释）。
@@ -564,6 +599,22 @@ fn opening(sp: &SimSpec, seed: u64, water_y: Option<i32>, lang: Lang) -> Box<sim
             lang,
         )
     })
+}
+
+/// `--walled` 的那一行：bot 回合开始的决策，按"靠什么才打得到人"分类的合计
+/// （[`driver::Walled`]）。左边的词和四类的名字不随语言变 —— 它们是 `CI` 要 grep 的。
+fn walled_line(w: &driver::Walled) -> String {
+    format!(
+        "{} turn starts: standing {}, move {}, rope-only {}, nothing {}; \
+         roped {} ({} of the rope-only)",
+        w.decisions,
+        w.standing,
+        w.by_moving,
+        w.only_by_rope,
+        w.nothing,
+        w.roped,
+        w.roped_only_by_rope
+    )
 }
 
 /// `-v`：这张图上每只虫子开局时脚底离水面多少行，按队伍排。

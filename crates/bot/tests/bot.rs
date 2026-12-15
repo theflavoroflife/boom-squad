@@ -1366,6 +1366,44 @@ fn bot_match_fine_searches_the_default_grid() {
     );
 }
 
+/// `bot-match --walled` 收场多一行：每个 bot 回合开始的决策按"靠什么才打得到人"分类的
+/// 合计（[`driver::turn_starts`]）。两局各打两个 tick —— 开局那一个，加上轮到第一只虫子
+/// 的那一个 —— 只有先手那局里是 bot 在想，所以它数到的决策正好是**一次**，四类加起来
+/// 是它：数漏了或者数重了，这个和都对不上。
+#[test]
+fn bot_match_walled_counts_each_turn_start_once() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"))
+        .args(["--seeds", "1", "--max-ticks", "2", "--walled"])
+        .output()
+        .expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let line = report
+        .lines()
+        .find(|l| l.starts_with("walled"))
+        .unwrap_or_else(|| panic!("no walled line in the report:\n{report}"));
+    let nums: Vec<u32> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().expect("a number in the walled line"))
+        .collect();
+    let [decisions, standing, moving, rope_only, nothing, roped, roped_rope_only] = nums[..] else {
+        panic!("expected 7 numbers in the walled line, got {nums:?}: {line}");
+    };
+    assert_eq!(
+        decisions, 1,
+        "exactly one of the two matches has the bot thinking in its first two ticks: {line}"
+    );
+    assert_eq!(
+        standing + moving + rope_only + nothing,
+        decisions,
+        "the four classes do not add up to the decisions: {line}"
+    );
+    assert!(
+        roped_rope_only <= rope_only && roped_rope_only <= roped,
+        "more rope-only positions were roped than there are rope-only positions: {line}"
+    );
+}
+
 // ── ⑨ 对手的应着 ─────────────────────────────────────────────────
 
 /// 算应着的配置：[`seeking`] 的网格，加上"动之前先看对手最好能回多少"
@@ -1982,6 +2020,78 @@ fn the_rope_layer_is_bounded_and_fits_its_own_search_size() {
         bot::search_size(&st, &cfg),
         without,
         "a table without a rope still pays for the rope layer"
+    );
+}
+
+/// **数一数被墙封死的位置**：[`driver::reach`] 回答"从这只虫子现在站的地方出发，靠什么
+/// 才打得到人"；[`driver::turn_starts`] 把一局里 bot **回合开始**的每次决策这样分一遍类，
+/// 再照日志里真的喂进 sim 的帧记下第一步是不是绳索。
+///
+/// 三个手搭的场景各代表一类。分类**不看 bot 自己带没带绳索** —— 问的是"要是有绳索
+/// 呢"：深坑里的那个位置，带着绳的 bot 甩了（`roped`），没带绳的 bot 没法甩，
+/// 但两局数出来是同一类。一张随机图的开局是第四类：站着就打得到。
+#[test]
+fn walled_positions_are_counted_by_what_it_takes_to_reach_anyone() {
+    let mut cfg = small(u32::MAX);
+    cfg.rope = true;
+    assert_eq!(
+        driver::reach(&pit_scene(), 0, &cfg),
+        driver::Reach::OnlyByRope
+    );
+    assert_eq!(
+        driver::reach(&islet_scene(), 0, &cfg),
+        driver::Reach::Nothing
+    );
+    assert_eq!(
+        driver::reach(&wall_scene(WayUp::Ledge), 0, &cfg),
+        driver::Reach::ByMoving
+    );
+    let mut opening = zeroed_box::<State>();
+    sim::replay::open(&mut opening, &spec(0x5EED_0001), MAPS[0]);
+    // 开局那一刻还没轮到谁（`turn.worm` 是 15）：走一步，到第一只虫子的回合。
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    sim::sim_step(&mut opening, &mut sc, &[], &mut ev);
+    assert!(opening.turn.accepts_from(0) && !mid_prelude(&opening));
+    assert_eq!(
+        driver::reach(&opening, 0, &cfg),
+        driver::Reach::Standing,
+        "the first worm of a random opening cannot hit anyone standing still"
+    );
+
+    let bot = |rope: bool| {
+        let mut c = seeking();
+        c.rope = rope;
+        Seat::Bot(c)
+    };
+    // 只打一个 tick：够记下第一只虫子回合开始的那次决策，下面三局问的都只是它。
+    let first = |scene: fn() -> Box<State>, rope: bool| {
+        let seats = [bot(rope), Seat::Baseline];
+        let o = driver::play_from(scene(), &seats, scene().tick + 1);
+        driver::turn_starts(&scene(), &o, &seats)[0]
+    };
+    assert_eq!(
+        first(pit_scene, true),
+        driver::TurnStart {
+            reach: driver::Reach::OnlyByRope,
+            roped: true
+        },
+        "the pit is rope-only, and a bot with a rope throws one"
+    );
+    assert_eq!(
+        first(pit_scene, false),
+        driver::TurnStart {
+            reach: driver::Reach::OnlyByRope,
+            roped: false
+        },
+        "the same pit, counted the same way for a bot without a rope"
+    );
+    assert_eq!(
+        first(|| wall_scene(WayUp::Ledge), true),
+        driver::TurnStart {
+            reach: driver::Reach::ByMoving,
+            roped: false
+        },
+        "behind the wall a jump is enough -- no rope in the first step"
     );
 }
 

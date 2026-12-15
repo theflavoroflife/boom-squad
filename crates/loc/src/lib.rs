@@ -272,7 +272,7 @@ impl Msg {
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--fine] \
+                 [--position-weight N] [--reply] [--rope] [--walled] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
@@ -291,6 +291,9 @@ impl Msg {
                  under test search a rope throw among its preludes (pull to a\n\
                  hook point, then fire from there); --foe-rope on|off makes the\n\
                  opponent the same bot with that switch set the other way.\n\
+                 --walled replays each match and, for every turn a bot starts,\n\
+                 classifies what it takes to reach anyone from where it stands\n\
+                 (standing / after a step / only by rope / nothing).\n\
                  --fine searches the\n\
                  default grid instead of this tool's coarse one (about ten times\n\
                  slower; its numbers are not comparable with runs without it).\n\
@@ -308,7 +311,7 @@ impl Msg {
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--fine] \
+                 [--position-weight N] [--reply] [--rope] [--walled] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
@@ -322,6 +325,8 @@ impl Msg {
                  回击；--foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --rope 让受测的 bot 在前奏里也搜绳索（被拉到钩点旁边，再从那儿开火）；\n\
                  --foe-rope on|off 让对手变成同一个 bot，只是这一项反过来。\n\
+                 --walled 把每一局的日志再放一遍，数 bot 每个回合开始时站的地方靠什么才\n\
+                 打得到人（站着 / 动一步 / 只有绳索 / 都打不到）。\n\
                  --fine 改用默认配置的网格，而不是这个工具自己的粗网格（慢十倍左右；\n\
                  它打出来的数不能和不带它的那些比）。\n\
                  \n\
