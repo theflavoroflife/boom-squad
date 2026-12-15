@@ -636,6 +636,21 @@ pub fn is_prelude_start(f: &InputFrame, state: &State) -> bool {
     }
 }
 
+/// 这一次决策挑中的前奏是绳索吗。
+///
+/// `driver::Outcome::ropes` 和 `bot-seat` 收场那一行 `ropes N of M decisions`
+/// 数的都是它 —— 联机那一侧没有别的地方看得见"bot 选了绳索"（钩子钩没钩住
+/// 是服务端的事件，客户端只收到哈希）。
+pub fn is_rope(rep: &Report) -> bool {
+    matches!(
+        rep.chosen,
+        Some(Candidate {
+            prelude: Prelude::Rope { .. },
+            ..
+        })
+    )
+}
+
 /// 搜了多少、花了多少、挑到了什么。
 ///
 /// 它不是日志，是**判据和"要量的数"的来源** —— 照 `sim_undo_tiles_saved`

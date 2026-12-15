@@ -28,7 +28,9 @@
 //! 候选的闸，红了也不知道是谁的错。
 
 use bot::driver::{self, Seat};
-use bot::{baseline_intents, decide, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order};
+use bot::{
+    baseline_intents, decide, is_rope, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order,
+};
 use bytemuck::zeroed_box;
 use sim::golden::{self, Prefill, PREFILLS};
 use sim::state::SimSpec;
@@ -1554,6 +1556,33 @@ fn the_reply_pass_is_bounded_and_fits_its_own_search_size() {
 
 // ── ⑩ 绳索 ─────────────────────────────────────────────────────────
 
+/// [`is_rope`] 认得出绳索，而且**只**认绳索：站着打、跳、走、什么都没挑中都不算。
+///
+/// `driver::Outcome::ropes` 和 `bot-seat` 收场那一行 `ropes N of M decisions`
+/// 数的都是它 —— 闸表里那条"联机时真的甩过绳"的判据建立在这个数上，它把
+/// 一次前空翻也数成绳的话，那条闸绿得毫无意义。
+#[test]
+fn a_rope_prelude_is_told_apart_from_a_jump_a_walk_and_a_standing_shot() {
+    let chosen = |prelude| bot::Report {
+        chosen: Some(bot::Candidate {
+            prelude,
+            weapon: 0,
+            angle: 0,
+            power: 0,
+        }),
+        ..bot::Report::default()
+    };
+    assert!(is_rope(&chosen(bot::Prelude::Rope {
+        weapon: 7,
+        angle: 200,
+        power: 700
+    })));
+    assert!(!is_rope(&chosen(bot::Prelude::None)));
+    assert!(!is_rope(&chosen(bot::Prelude::Jump { flip: true })));
+    assert!(!is_rope(&chosen(bot::Prelude::Walk { dir: -1, ticks: 15 })));
+    assert!(!is_rope(&bot::Report::default()));
+}
+
 /// 摆好地形和虫子之后走开局那一步：从 `init` 留下的 `Settling` 落进换手，
 /// 轮到槽 0 —— 和真开局是同一条路（[`built_scene`] 里是同一段）。
 fn to_first_turn(st: &mut State) {
@@ -1653,6 +1682,10 @@ fn a_rope_pulls_the_worm_out_of_a_pit_it_cannot_jump_out_of() {
     let (start, still) = pit_game(false);
     assert_eq!(ropes_thrown(&start, &still), 0);
     assert_eq!(
+        still.ropes, 0,
+        "the rope layer was off, yet the driver counted a rope decision"
+    );
+    assert_eq!(
         damage_in_turn(&start, &still, 1, 1),
         0,
         "precondition broken: the enemy on the plateau can be hit from the pit, \
@@ -1660,6 +1693,10 @@ fn a_rope_pulls_the_worm_out_of_a_pit_it_cannot_jump_out_of() {
     );
 
     let (start, roped) = pit_game(true);
+    assert!(
+        roped.ropes >= 1,
+        "the bot never chose a rope prelude, so the hook below caught nothing of its doing"
+    );
     let per_turn = driver::preludes_per_turn(&start, &roped);
     assert_eq!(
         per_turn.get(1),

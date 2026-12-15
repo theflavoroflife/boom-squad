@@ -29,6 +29,7 @@ type botworker struct {
 	tickets  map[int]string // seat → 票据文件
 	preludes bool
 	reply    bool
+	rope     bool
 	nodes    uint
 
 	mu    sync.Mutex
@@ -89,6 +90,9 @@ func (w *botworker) spawn(seat int, resume bool) {
 	}
 	if w.reply {
 		args = append(args, "--reply")
+	}
+	if w.rope {
+		args = append(args, "--rope")
 	}
 	if w.nodes != 0 {
 		args = append(args, "--nodes", strconv.FormatUint(uint64(w.nodes), 10))

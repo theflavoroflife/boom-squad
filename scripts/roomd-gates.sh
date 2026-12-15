@@ -3,7 +3,7 @@
 # roomd-gates.sh —— M4 的闸表。
 #
 # 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 二十条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 二十二条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -28,7 +28,7 @@
 # 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
 # 第 39 条也是这一种（开火前先动一步的那一局），第 41 条也是（动之前替对手
-# 搜一遍回击的那一局）。
+# 搜一遍回击的那一局），第 42 条也是（开火前先甩一根绳的那一局，地图是挑过的）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -1622,6 +1622,8 @@ ticket mv.t0 501 0
 ticket mv.t1 502 1
 ticket rp.t0 511 0
 ticket rp.t1 512 1
+ticket ro.t0 521 0
+ticket ro.t1 522 1
 # Tickets are signed. Stop the gate and wait for Windows to release its executable.
 kill "$GATED_PID" 2>/dev/null
 wait "$GATED_PID" 2>/dev/null
@@ -1762,6 +1764,93 @@ else
 fi
 [ $rp -eq 1 ] && ok bot-reply "$(field "$WORK/rp.srv" tick) ticks, winner=$(field "$WORK/rp.srv" winner), replayed to $RP_HASH, answered$answered"
 
+# ── 42. bot-rope ─────────────────────────────────────────────────
+#
+# 两个 `bot-seat --preludes --rope` 把一局打完，而且**这一局里真的甩了绳**。
+#
+# 绳索的前奏和跳、走不是一回事：三帧盖在同一个 tick 上（选绳索、瞄准、开火），
+# 之后虫子要被拉最多 80 个 tick 才落稳，开火那一次决策才轮得到 —— 两次发送各要
+# 一份提前量，装不下的那些决策干脆不搜绳（`bot-seat` 的 `ROPE_TRAVEL_TICKS`）。
+# 这一段只在联机那一侧发生：`crates/bot` 的闸里没有时钟，也没有 socket。
+#
+# 数的是"选了绳索的决策"（`ropes N of M decisions`），不是"钩住了"：钩子钩没钩住
+# 是服务端的事件，客户端只收到哈希。"钩住了、虫子被拉出坑、再打到人"是
+# `crates/bot/tests/bot.rs` 里手搭的深坑场景那条闸验的。
+#
+# 地图是挑过的（`-map-seed 0xa17e0003`，经典图的第 3 张）。不挑的话这一条的非空性
+# 时红时绿：随机地图上绳索很少被选中 —— 同一个 bot 在经典图前 64 张的开局上，
+# 第一步就是绳索的只有 3 张（第 2、3、47 张）。这一张上先手的 bot 朝上甩一根绳
+# 再打是 200 分（满伤害），站着打不到这个数。换了搜索、武器表或者评分之后这张图
+# 可能不再甩绳 —— 那时这条会红在 "never chose a rope" 上，该做的是重新挑图，不是
+# 把非空性拿掉。
+#
+# 非空性只对席位 0（先手）断言：它的第一步是开局局面的函数，和两个进程的快慢
+# 无关。席位 1 的次数只打印。
+#
+# 票（`ro.t0` / `ro.t1`）是在第 39 条关掉 gated 之前签的。
+
+port
+RO_REPLAY=$WORK/ro.wrpl
+rot0=$WORK/ro.t0
+rot1=$WORK/ro.t1
+if [ "$EXE" = .exe ]; then
+	rot0=$(cygpath -m "$rot0")
+	rot1=$(cygpath -m "$rot1")
+fi
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-map-seed 0xa17e0003 -record "$RO_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" \
+	-bot-preludes -bot-rope -fill 0,1 -bot "0=$rot0" -bot "1=$rot1" >"$WORK/ro.srv" 2>&1
+srvcode=$?
+
+ro=1
+zero bot-rope "$srvcode" "roomd" || ro=0
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/ro.srv" >"$WORK/ro.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/ro.srv"; then
+		no bot-rope "seat $seat did not report a clean exit"
+		ro=0
+	fi
+	if ! grep -Eq '^bot +welcome .*preludes=true reply=false rope=true' "$WORK/ro.c$seat"; then
+		no bot-rope "seat $seat did not start with the rope layer switched on"
+		ro=0
+	fi
+done
+bot_endgame bot-rope "$WORK/ro.srv" "$WORK/ro.c0" "$WORK/ro.c1" || ro=0
+# 和第 39 条一样保留两边的最大决策耗时和锁步落后量。
+roped=
+for f in c0 c1; do
+	if ! awk -v seat="$f" '
+		$1 == "bot" && $2 == "think" { think = $0 }
+		$1 == "bot" && $2 == "lag" { lag = $0 }
+		END {
+			if (!think || !lag) exit 1
+			printf "         bot-rope %s  %s\n         bot-rope %s  %s\n", seat, think, seat, lag
+		}
+	' "$WORK/ro.$f"; then
+		no bot-rope "$f did not report think and lag metrics"
+		ro=0
+	fi
+	n=$(grep -oE 'ropes +[0-9]+' "$WORK/ro.$f" | tail -1 | tr -dc '0-9')
+	roped="$roped $f=${n:-0}"
+	if [ "$f" = c0 ] && [ "${n:-0}" -lt 1 ]; then
+		no bot-rope "$f never chose a rope — the rope path was not exercised"
+		ro=0
+	fi
+done
+RO_HASH=$(field "$WORK/ro.srv" hash)
+if [ -f "$RO_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$RO_REPLAY" \
+		-expect "$RO_HASH" >"$WORK/ro.replay" 2>&1
+	code=$?
+	zero bot-rope "$code" "roomcli -replay" || ro=0
+	want bot-rope "$WORK/ro.replay" "hash  $RO_HASH  OK" \
+		"the recording of a match with a rope did not replay to the same hash" || ro=0
+else
+	no bot-rope "roomd never wrote $RO_REPLAY"
+	ro=0
+fi
+[ $ro -eq 1 ] && ok bot-rope "$(field "$WORK/ro.srv" tick) ticks, winner=$(field "$WORK/ro.srv" winner), replayed to $RO_HASH, ropes$roped"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -1769,4 +1858,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (21 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (22 green + 20 that had to be red)"

@@ -31,7 +31,7 @@ use sim::undo::UndoLog;
 use sim::worm::MAX_TEAMS;
 use sim::{replay, sim_step, EventSink, Scratch, State};
 
-use crate::{baseline_intents, decide, is_prelude_start, Arena, BotConfig, BotMemory};
+use crate::{baseline_intents, decide, is_prelude_start, is_rope, Arena, BotConfig, BotMemory};
 
 /// 一个席位由谁来打。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -70,6 +70,11 @@ pub struct Outcome {
     pub tiles_peak: u32,
     /// bot 一共先动了几步（发出前奏帧的决策次数，按席位合计）。
     pub preludes: u32,
+    /// 其中甩了几次绳（[`crate::is_rope`]，按席位合计）。
+    ///
+    /// 数的是"选了绳索"，不是"钩住了"：后者要放一遍日志数事件
+    /// （`tests/bot.rs::ropes_thrown`）。随机地图上绳索多久被选一次，看这个数就够。
+    pub ropes: u32,
 }
 
 /// 把一局打完。
@@ -132,6 +137,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         unknown: 0,
         tiles_peak: 0,
         preludes: 0,
+        ropes: 0,
     };
 
     // 一个回合的"最后一步"（开火，或者保底着法）发出去了没有。它发出去了
@@ -168,6 +174,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         out.tiles_peak = out.tiles_peak.max(rep.tiles_peak);
                         prelude = rep.prelude;
                         out.preludes += u32::from(prelude);
+                        out.ropes += u32::from(is_rope(&rep));
                     }
                     Seat::Baseline => baseline_intents(&state, seat, &mut frames),
                 }

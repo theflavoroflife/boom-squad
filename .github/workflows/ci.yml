@@ -198,7 +198,7 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (21 green + 20 that must be red)
+    name: roomd gates (22 green + 20 that must be red)
     runs-on: ubuntu-latest
     # 账号存储的 PostgreSQL（M5 第三刀）。开发机上不装 PG，所以 `pgStore`
     # 那条路径唯一跑的地方是 CI。
@@ -253,7 +253,7 @@ jobs:
             exit 1
           fi
 
-      # 二十条绿 + 二十条**必须红**。
+      # 二十二条绿 + 二十条**必须红**。
       - name: roomd gate table
         run: bash scripts/roomd-gates.sh
 

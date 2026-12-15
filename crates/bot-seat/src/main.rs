@@ -6,6 +6,8 @@
 //! bot      copy     531248 bytes x 11  max 38 us
 //! bot      lag      max 11 ticks
 //! bot      preludes 0 of 11 decisions
+//! bot      replies 0 of 11 decisions (0 with a threat)
+//! bot      ropes    0 of 11 decisions
 //! bot      replay   1746 ticks from the authoritative log  OK
 //! bot      seat 0  11 turns  OK
 //! ```
@@ -52,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::zeroed_box;
 
-use bot::{decide, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order};
+use bot::{decide, is_rope, mid_prelude, Arena, BotConfig, BotMemory, Budget, Order};
 use roomnet::client::{Client, Config, Notice};
 use roomnet::wire::NetError;
 use sim::undo::UndoLog;
@@ -261,6 +263,9 @@ struct Meter {
     /// 替对手搜过回击的决策次数（`--reply`），以及其中回击大于 0 的次数。
     replies: u32,
     threatened: u32,
+    /// 挑中的前奏是绳索的决策次数（`--rope`）。数的是"选了绳索"，不是"钩住了"：
+    /// 钩子钩没钩住是服务端的事件，这个客户端只收到哈希。
+    ropes: u32,
     lag_max: i64,
     /// 想完那一刻落后多少。和上一个分开量：那一个量的是 step 跟不跟得上，
     /// 这一个量的是一次搜索吃掉了多少提前量。
@@ -452,6 +457,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
                 m.replies += 1;
                 m.threatened += u32::from(threat > 0);
             }
+            m.ropes += u32::from(rep.prelude && is_rope(&rep));
 
             // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
             // 的帧 `tick` 是相对此刻的偏移（0 = 现在）—— 它不猜 tick，而这里
@@ -577,6 +583,9 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         "bot      replies {} of {} decisions ({} with a threat)",
         m.replies, m.decisions, m.threatened
     );
+    // 前奏里选了绳索的那些决策（`--rope`）。闸表里那条 `bot-rope` 的"联机时真的
+    // 甩过"数的就是这一行 —— 开关传到了没有看 `welcome` 那一行的 `rope=`。
+    println!("bot      ropes    {} of {} decisions", m.ropes, m.decisions);
 
     fails.extend(c.finish_checks());
     // 一个搜索被预算截断过的 bot 不是红的 —— 但它必须**说出来**：
