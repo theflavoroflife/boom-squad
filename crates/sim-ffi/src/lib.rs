@@ -215,7 +215,8 @@ pub extern "C" fn sim_spec_size() -> u32 {
 /// `RenderView` 里那三个嵌套结构体的大小。
 ///
 /// 宿主要按偏移解 `RenderView` 的字节，而那些偏移是**算出来的**：
-/// `8 + turn + worm_view * max_worms`。于是加一个字段的症状是
+/// `8 + turn + worm_view * max_worms`，抛射物之后是钢梁的尾巴
+/// （`2 + 2 * max_teams + 2`：一局几根 + 每队剩几根 + 对齐）。于是加一个字段的症状是
 /// "尺寸不符"，不是"虫子画在了奇怪的地方"。
 #[no_mangle]
 pub extern "C" fn sim_turn_size() -> u32 {

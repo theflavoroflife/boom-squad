@@ -238,6 +238,51 @@ fn density_colour(d: u8) -> u32 {
     }
 }
 
+/// 钢梁余量的 HUD：力度条（16..176 × 16..26）右边，一根一个小方块。
+const GIRDER_X: usize = 184;
+const GIRDER_Y: usize = 16;
+const GIRDER_W: usize = 6;
+const GIRDER_H: usize = 10;
+const GIRDER_PITCH: usize = 10;
+
+/// 剩几根钢梁就画几个小方块；用完了是一个虚线框；不限量（`unlimited`）是一条长条。
+///
+/// 数字来自 `RenderView`（`girders_left`，FFI 上就是 `sim_render_view`），这里只负责画。
+fn girders_hud(canvas: &mut Canvas, left: u16, unlimited: bool) {
+    if unlimited {
+        canvas.rect(
+            GIRDER_X as i32,
+            GIRDER_Y as i32,
+            (2 * GIRDER_W) as i32,
+            GIRDER_H as i32,
+            C_GIRDER,
+        );
+        return;
+    }
+    if left == 0 {
+        canvas.outline(
+            Rect {
+                x0: GIRDER_X as u16,
+                y0: GIRDER_Y as u16,
+                x1: (GIRDER_X + GIRDER_W) as u16,
+                y1: (GIRDER_Y + GIRDER_H) as u16,
+            },
+            C_GIRDER,
+            true,
+        );
+        return;
+    }
+    for i in 0..(left as usize).min(16) {
+        canvas.rect(
+            (GIRDER_X + i * GIRDER_PITCH) as i32,
+            GIRDER_Y as i32,
+            GIRDER_W as i32,
+            GIRDER_H as i32,
+            C_GIRDER,
+        );
+    }
+}
+
 /// 把一批事件打进日志，并返回要重画的那一个矩形。
 ///
 /// 两件事合在一个函数里是故意的：两种模式的事件处理必须逐字一样，
@@ -394,6 +439,17 @@ pub fn draw_frame(
             let ay = my + d.y.mul_int(len).floor_int();
             canvas.line(mx, my, ax, ay, C_AIM, true);
             canvas.disc(mx, my, 3, if flash > 0 { C_FLASH } else { C_MUZZLE });
+            // 钢梁余量：选着钢梁时在力度条右边画这一队还剩几根。两个数都来自 `RenderView`
+            // （`girder_limit` / `girders_left`，FFI 上就是 `sim_render_view`），不拿上限减
+            // 用掉的 —— 那个减法 sim 已经做过了。只在轮到本地席位时画（和准星同一个门）：
+            // 对手选钢梁的那一回合，我的屏幕上显示的不该是"我的余量"配"他的选择"。
+            if state.weapons.get(state.turn.weapon as u16).girder() {
+                girders_hud(
+                    canvas,
+                    view.girders_left[slot as usize % MAX_TEAMS],
+                    view.girder_limit == 0,
+                );
+            }
             // 钢梁预览：选着钢梁时把**将要铺下的那块**画成一个框。落点和"铺不铺得下去"
             // 都问 sim（`step::girder_target`，FFI 上是 `sim_girder_rect`）—— 和 `fire_girder`
             // 是同一个判断，于是画出来的那块就是铺下去的那块。铺不下去（这一队的根数用完、
@@ -499,5 +555,38 @@ mod tests {
             (10..=40).any(|x| d.buf[20 * W + x] != 0x1234_5678),
             "虚线画成了实线"
         );
+    }
+
+    /// 钢梁余量：剩几根就画几个小方块，第一个固定在力度条右边；用完了是一个虚线框；
+    /// 不限量是一条长条（不是一排方块 —— "数不清"和"数出来是 N"要分得开）。
+    #[test]
+    fn girder_pips_show_how_many_are_left() {
+        let pip =
+            |c: &Canvas, i: usize| c.buf[(GIRDER_Y + 5) * W + GIRDER_X + i * GIRDER_PITCH + 3];
+        let mut c = Canvas::new();
+        girders_hud(&mut c, 2, false);
+        assert_eq!(pip(&c, 0), C_GIRDER, "第 1 根该画出来");
+        assert_eq!(pip(&c, 1), C_GIRDER, "第 2 根该画出来");
+        assert_eq!(pip(&c, 2), C_SKY, "只剩 2 根却画了第 3 个");
+
+        let mut c = Canvas::new();
+        girders_hud(&mut c, 0, false);
+        assert_eq!(pip(&c, 0), C_SKY, "用完了还画了一个实心的方块");
+        assert!(
+            c.buf[GIRDER_Y * W + GIRDER_X..GIRDER_Y * W + GIRDER_X + GIRDER_W]
+                .iter()
+                .any(|&p| p == C_GIRDER),
+            "用完了该有一个虚线框"
+        );
+
+        let mut c = Canvas::new();
+        girders_hud(&mut c, u16::MAX, true);
+        assert_eq!(pip(&c, 0), C_GIRDER);
+        assert_eq!(
+            c.buf[(GIRDER_Y + 5) * W + GIRDER_X + GIRDER_W + 2],
+            C_GIRDER,
+            "不限量该是一条长条"
+        );
+        assert_eq!(pip(&c, 1), C_SKY, "不限量画成了一排方块");
     }
 }

@@ -9,7 +9,7 @@
 use crate::fx::Vec2;
 use crate::state::State;
 use crate::turn::Turn;
-use crate::worm::{team_of, MAX_WORMS};
+use crate::worm::{team_of, MAX_TEAMS, MAX_WORMS};
 use bytemuck::{Pod, Zeroable};
 
 pub const MAX_PROJ_VIEW: usize = 256;
@@ -73,11 +73,26 @@ pub struct RenderView {
     pub turn: Turn,
     pub worms: [WormView; MAX_WORMS],
     pub projectiles: [ProjView; MAX_PROJ_VIEW],
+    /// 钢梁一局每队几根 —— 所有钢梁武器共用的那一个数（它们的 `fuse`，内容保证一致；
+    /// 0 = 不限；表里没有钢梁也是 0）。
+    ///
+    /// 和 [`Self::girders_left`] 一起给出去，是因为"还剩几根"要拿上限减用掉的 ——
+    /// 那个减法在 sim 里做一次（§4.1：派生数据只有一份实现），壳只负责显示。
+    pub girder_limit: u16,
+    /// 每队还剩几根钢梁。**不限量时是 `u16::MAX`**，不是 0：壳把 0 读成"一根都没有"
+    /// 是最自然的误读，而不限量的意思恰恰相反。
+    pub girders_left: [u16; MAX_TEAMS],
+    pub _pad: [u8; 2],
 }
 
 const _: () = assert!(
     core::mem::size_of::<RenderView>()
-        == 8 + core::mem::size_of::<Turn>() + 12 * MAX_WORMS + 20 * MAX_PROJ_VIEW
+        == 8 + core::mem::size_of::<Turn>()
+            + 12 * MAX_WORMS
+            + 20 * MAX_PROJ_VIEW
+            + 2
+            + 2 * MAX_TEAMS
+            + 2
 );
 
 impl Default for RenderView {
@@ -88,6 +103,9 @@ impl Default for RenderView {
             turn: Turn::default(),
             worms: [WormView::default(); MAX_WORMS],
             projectiles: [ProjView::default(); MAX_PROJ_VIEW],
+            girder_limit: 0,
+            girders_left: [u16::MAX; MAX_TEAMS],
+            _pad: [0; 2],
         }
     }
 }
@@ -118,6 +136,22 @@ pub fn render_view(s: &State, out: &mut RenderView) {
             vel: p.vel,
             kind: p.kind,
             alive: p.alive,
+        };
+    }
+    // 钢梁：上限是钢梁武器的 `fuse`（`Content::validate` 保证所有钢梁写的是同一个数，
+    // 所以取第一把就够了；没有钢梁武器就是 0）。用掉的根数在 `State::girders_used`。
+    let limit = s
+        .weapons
+        .slots
+        .iter()
+        .find(|w| w.girder())
+        .map_or(0, |w| w.fuse);
+    out.girder_limit = limit;
+    for (t, left) in out.girders_left.iter_mut().enumerate() {
+        *left = if limit == 0 {
+            u16::MAX
+        } else {
+            limit.saturating_sub(s.girders_used[t])
         };
     }
 }

@@ -325,8 +325,19 @@ fn play(
             .as_ref()
             .map(|a| format!("coins {} rating {}  ", a.before.coins, a.before.mmr))
             .unwrap_or_default();
+        // 钢梁余量：和热座同一个数、同一种写法（都来自 `RenderView`）。
+        let girder_hud = if cl.state().weapons.get(view.turn.weapon as u16).girder() {
+            let left = view.girders_left[cl.seat() as usize % sim::worm::MAX_TEAMS];
+            if view.girder_limit == 0 {
+                "  girders inf".to_string()
+            } else {
+                format!("  girders {left}/{}", view.girder_limit)
+            }
+        } else {
+            String::new()
+        };
         window.set_title(&format!(
-            "sim-dev — {acct_hud}seat {}  tick {}  lag {}  turn {} {} worm {}  aim {}/{}  pow {}  wpn {}  proj {}  {}  hash {:#018x}",
+            "sim-dev — {acct_hud}seat {}  tick {}  lag {}  turn {} {} worm {}  aim {}/{}  pow {}  wpn {}{girder_hud}  proj {}  {}  hash {:#018x}",
             cl.seat(),
             cl.tick(),
             lag,

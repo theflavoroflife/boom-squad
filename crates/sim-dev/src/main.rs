@@ -571,8 +571,20 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
         // 那不是 bug，而是标题栏这一行的全部用处：它和旁边的哈希一起
         // 回答"sim 现在认为是什么"。把它也改成请求值，就没有任何地方
         // 还看得到真相了。热座下两者恒等。
+        // 选着钢梁时标题栏多一段"这一队还剩几根 / 一局几根"，和画面上的小方块是同一对数
+        // （都来自 `RenderView`）。不限量是 ∞。
+        let girder_hud = if h.state.weapons.get(h.view.turn.weapon as u16).girder() {
+            let left = h.view.girders_left[slot as usize % sim::worm::MAX_TEAMS];
+            if h.view.girder_limit == 0 {
+                "  girders inf".to_string()
+            } else {
+                format!("  girders {left}/{}", h.view.girder_limit)
+            }
+        } else {
+            String::new()
+        };
         window.set_title(&format!(
-            "sim-dev — tick {}  turn {} {} worm {}/T{}  aim {}/{}  pow {}  wpn {}  proj {}  hash {:#018x}{}",
+            "sim-dev — tick {}  turn {} {} worm {}/T{}  aim {}/{}  pow {}  wpn {}{}  proj {}  hash {:#018x}{}",
             h.state.tick,
             h.view.turn.index,
             phase_name(h.view.turn.phase),
@@ -582,6 +594,7 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
             sim::trig::ANGLE_STEPS,
             h.view.turn.power,
             h.view.turn.weapon,
+            girder_hud,
             h.state.proj_count,
             title_hash,
             if paused { Msg::DevPaused.get(lang) } else { "" }

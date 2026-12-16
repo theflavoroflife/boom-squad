@@ -113,6 +113,7 @@ namespace BoomSquad
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_worm_view_size();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_proj_view_size();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_max_worms();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_max_teams();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_max_proj_view();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_w();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_h();

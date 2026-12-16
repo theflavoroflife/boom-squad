@@ -13,7 +13,7 @@ namespace BoomSquad
         private static readonly int ProjectileSize = Marshal.SizeOf<ProjectileView>();
 
         private readonly SimBuffer state, scratch, events, view;
-        private readonly int eventSize, eventCapacity, projectileOffset;
+        private readonly int eventSize, eventCapacity, projectileOffset, girderOffset;
         private RenderHeader header;
 
         public uint Tick => header.Tick;
@@ -21,6 +21,7 @@ namespace BoomSquad
         public int ProjectileCount => checked((int)header.ProjectileCount);
         public int ProjectileCapacity { get; }
         public int WormCapacity { get; }
+        public int TeamCapacity { get; }
         public int EventCount { get; private set; }
         public uint DroppedEvents { get; private set; }
         public TerrainRect MapBounds { get; }
@@ -44,9 +45,12 @@ namespace BoomSquad
             VerifySize("Rect", Marshal.SizeOf<TerrainRect>(), SimNative.sim_rect_size());
             WormCapacity = checked((int)SimNative.sim_max_worms());
             ProjectileCapacity = checked((int)SimNative.sim_max_proj_view());
+            TeamCapacity = checked((int)SimNative.sim_max_teams());
             projectileOffset = checked(HeaderSize + WormCapacity * WormSize);
+            // After the projectiles: girder limit (u16), girders left per team (u16 * teams), 2 bytes of padding.
+            girderOffset = checked(projectileOffset + ProjectileCapacity * ProjectileSize);
             uint viewSize = SimNative.sim_render_view_size();
-            VerifySize("RenderView", checked(projectileOffset + ProjectileCapacity * ProjectileSize), viewSize);
+            VerifySize("RenderView", checked(girderOffset + 2 + 2 * TeamCapacity + 2), viewSize);
 
             uint eventBufferSize = SimNative.sim_event_buf_size();
             eventSize = checked((int)SimNative.sim_event_size());
@@ -106,6 +110,18 @@ namespace BoomSquad
         // An alive projectile can occupy any slot, even when ProjectileCount is one.
         public ProjectileView Projectile(int slot) =>
             ReadView<ProjectileView>(slot, ProjectileCapacity, projectileOffset, ProjectileSize);
+
+        // Girders a team may lay in a match; 0 means unlimited (the table has no girder weapon either).
+        public ushort GirderLimit => unchecked((ushort)Marshal.ReadInt16(BufferAddress(view), girderOffset));
+
+        // Girders a team has not laid yet. Unlimited reads as ushort.MaxValue, never 0.
+        public ushort GirdersLeft(int team)
+        {
+            CheckIndex(team, TeamCapacity);
+            ushort left = unchecked((ushort)Marshal.ReadInt16(BufferAddress(view), checked(girderOffset + 2 + 2 * team)));
+            GC.KeepAlive(view);
+            return left;
+        }
 
         // Valid indices refer to the last step. Other event kinds return an empty rectangle.
         public TerrainRect CarvedRect(int eventIndex)

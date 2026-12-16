@@ -10,6 +10,7 @@ use sim::step::{girder_target, sim_step, sim_step_speculative};
 use sim::terrain::{Rect, Terrain, TH, TW};
 use sim::turn::TurnPhase;
 use sim::undo::tile_of;
+use sim::view::{render_view, RenderView};
 use sim::worm::team_of;
 use sim::{golden, InputFrame, Scratch, UndoLog};
 
@@ -434,6 +435,31 @@ fn girder_weapons_must_agree_on_the_count() {
     let mut c = st.content();
     sim::content::apply_content_text(&mut c, "weapon.9.fuse = 2").unwrap();
     assert_eq!(st.set_content(&c), Err(ContentError::BadWeapon(9)));
+}
+
+/// 壳只读 `RenderView`：每队还剩几根钢梁、一局几根，都在视图里，壳不用自己拿上限减用掉的。
+/// 不限量（`fuse = 0`）时上限是 0、剩余是 `u16::MAX`（不是 0 —— 那会读成"一根都没有"）。
+#[test]
+fn the_view_carries_the_girder_count() {
+    let mut h = H::new();
+    let mut view = RenderView::default();
+    render_view(&h.st, &mut view);
+    assert_eq!(view.girder_limit, 3, "默认每队 3 根");
+    assert_eq!(view.girders_left, [3, 3, 3, 3], "开局每队都是满的");
+
+    assert!(place_and_move_on(&mut h, 8, 32_768));
+    render_view(&h.st, &mut view);
+    assert_eq!(view.girders_left, [2, 3, 3, 3], "队 0 用掉一根，别的队不动");
+    assert!(place_and_move_on(&mut h, 9, 32_768));
+    render_view(&h.st, &mut view);
+    assert_eq!(view.girders_left, [2, 2, 3, 3], "横放、竖放共用队 1 的池");
+
+    let mut h = H::new();
+    recontent(&mut h.st, "weapon.8.fuse = 0\nweapon.9.fuse = 0");
+    assert!(place_and_move_on(&mut h, 8, 32_768));
+    render_view(&h.st, &mut view);
+    assert_eq!(view.girder_limit, 0, "不限量的上限该是 0");
+    assert_eq!(view.girders_left, [u16::MAX; 4], "不限量时剩余不该显示成 0");
 }
 
 /// 钢梁的尺寸是内容：`weapon.8.blast_r` / `blast_core` 改了，铺出来的钢梁跟着变。

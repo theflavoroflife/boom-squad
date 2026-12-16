@@ -130,7 +130,11 @@ const (
 	viewHeaderSize = 8 // tick: u32, proj_count: u32
 	maxWorms       = 16
 	maxProjView    = 256
-	renderViewSize = viewHeaderSize + turnSize + wormViewSize*maxWorms + projViewSize*maxProjView
+	// RenderView 的尾巴：钢梁一局每队几根（u16）+ 每队还剩几根（u16 × 队数）+ 2 字节对齐。
+	// 宿主不解它（服务端不显示 HUD），但尺寸要算对，否则 sim 加 / 减一个字段时这里不红。
+	girderTailSize = 2 + 2*maxTeams + 2
+	maxTeams       = 4
+	renderViewSize = viewHeaderSize + turnSize + wormViewSize*maxWorms + projViewSize*maxProjView + girderTailSize
 	// 开局契约。M1 时是 16 —— M2 加了 turn_ticks 和三个席位字段。
 	simSpecSize      = 24
 	fxFracBits       = 16
@@ -695,16 +699,17 @@ func (h *host) checkSizes() {
 		"mirrors  input=%d event=%d rect=%d view=%d spec=%d event_cap=%d",
 		inputFrameSize, eventSize, rectSize, renderViewSize, simSpecSize, cap)
 
-	// `RenderView` 的三块。它们和上面那个 view 总尺寸是两件事：
+	// `RenderView` 的三块 + 钢梁尾巴。它们和上面那个 view 总尺寸是两件事：
 	// 总尺寸对得上而某一块的步长错了，宿主会解出一堆合法但错位的数字 ——
 	// 而那种 bug 的症状是"虫子画在了奇怪的地方"，不是一个错误。
 	nWorms := h.u32("sim_max_worms")
 	nProj := h.u32("sim_max_proj_view")
+	nTeams := h.u32("sim_max_teams")
 	h.check(turn == turnSize && worm == wormViewSize && proj == projViewSize &&
-		nWorms == maxWorms && nProj == maxProjView &&
-		view == viewHeaderSize+turn+worm*nWorms+proj*nProj,
-		"view     turn=%d worm=%d proj=%d max_worms=%d max_proj=%d",
-		turn, worm, proj, nWorms, nProj)
+		nWorms == maxWorms && nProj == maxProjView && nTeams == maxTeams &&
+		view == viewHeaderSize+turn+worm*nWorms+proj*nProj+2+2*nTeams+2,
+		"view     turn=%d worm=%d proj=%d max_worms=%d max_proj=%d max_teams=%d",
+		turn, worm, proj, nWorms, nProj, nTeams)
 
 	// 容量。宿主不需要它们来分配（`RenderView` 是定容的），但它需要它们
 	// 来**遍历** —— 把 max_worms 写死成 16 的那天，加第 17 个槽位会让这个

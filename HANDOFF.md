@@ -6,16 +6,14 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `bf928cc`（**钢梁**，槽 8 横放、
-   槽 9 竖放，2026-12-16 推送），GitHub Actions 对它**全绿**（第 27 次运行，7 个作业，闸表作业
-   4 分 42 秒，见 §3）；它记的 `0f327bd`（只有文档）和 `18a17bb`（bot 学会荡、松手）也分别是
-   全绿（第 26 次运行闸表 4 分 40 秒、第 25 次 4 分 43 秒）。本地 `main` 比远端多一刀**钢梁每队
-   限量**（`fuse` = 每队一局几根，默认 3；`State` 的 `reserved` 里拿了 8 个字节记用掉的根数，
-   golden → `0xa063c1d6cb693739`，见 §4、§5；**没有推送**，远端还没有在这个 golden 上跑过）。
-   再往前 `7ff5461`（绳索第二版）全绿时 golden 是 `0xd0c2a225e4a2e119`
-   （第 23 次运行，12 格矩阵和 Windows 列的 C# 桥都在它上）；`c1277e1` 红过一条 —— 闸表写死了
-   席位号，不是代码的问题，已在 `5d05717` 修掉（§3、§6 第 19 条）。工作区是干净的（每一次改动都
-   已经提交）。
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `1d63453`（**钢梁每队限量**，
+   2026-12-16 推送）；本地 `main` 比它多一刀（**壳看得见剩余钢梁根数**，没有推送，见 §5），golden
+   没变。GitHub Actions 第 28 次运行对 `1d63453` **全绿**：第 1 次尝试 Apple 作业被取消、
+   没有日志（runner 的问题，不是代码，§6 第 24 条），经用户同意用 API 重跑失败作业之后第 2 次
+   尝试 7 个作业全绿（闸表作业 4 分 57 秒，见 §3）。它记的 `bf928cc`（钢梁）是第 27 次运行全绿
+   （闸表 4 分 42 秒）。golden 现在是 `0xa063c1d6cb693739`（见 §4）。再往前 `7ff5461`（绳索第二版）
+   全绿时 golden 是 `0xd0c2a225e4a2e119`（第 23 次运行）；`c1277e1` 红过一条 —— 闸表写死了
+   席位号，不是代码的问题，已在 `5d05717` 修掉（§3、§6 第 19 条）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
    `crates/sim-dev/src/replay_view.rs` 和 `worms/record_test.go`。恢复命令见压缩包内
@@ -27,7 +25,7 @@
    也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `bf928cc`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
+   完整闸表。远端全绿到 `1d63453`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
 
 ## 1. 项目一句话
@@ -83,7 +81,7 @@ Claude Code 会，见 §6 第 1 条），验证类命令要绕过它（`rtk prox
 # Rust
 cargo fmt --all -- --check
 cargo clippy --all-targets --workspace -- -D warnings ; echo $?
-cargo test --workspace                       # 2026-12-16：246 过、2 忽略（钢梁限量那一刀之后）
+cargo test --workspace                       # 2026-12-16：248 过、2 忽略（壳看得见剩余根数那一刀之后）
 
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
@@ -200,7 +198,7 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   `0xd43ffd392e85b65e`；Windows 原生列 08:57:05→08:58:45、wasm 08:57:05→08:57:34、Apple
   08:57:06→08:58:14、Linux 08:57:05→08:57:57、矩阵 08:58:49→08:58:52（这几个作业的日志这次
   没有逐行读，只看了作业是绿的）。
-- 2026-12-16 钢梁每队限量（本地提交，**还没有推送**）：本机整表 **42 条**全过（4 分 49 秒；golden
+- 2026-12-16 钢梁每队限量（本地提交 `1d63453`）：本机整表 **42 条**全过（4 分 49 秒；golden
   `0xa063c1d6cb693739`，`3way` / `mixed` / `stamp-tick` / `spoof-seat` / `ticketed` / `match-pair` /
   `acct-play` 都在它上，闸表日志里 7 处新哈希、旧哈希 0 处；第 39 条两席最大决策耗时 45 / 40 ms、
   思考后最多落后 17 / 17 tick，2,557 tick，`moved c0=2 c1=2`，回放到 `0xc01a124d4ac2886d`；
@@ -208,6 +206,26 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   第 42 条 54 / 39 ms、0 tick（想完那一刻 23 / 17 tick），2,064 tick，`ropes c0=2 c1=0`，
   `0x2a1fefd355ed27d0`）。bot 不用钢梁，bot 那几局和上一轮不是同一局只是因为决策落在的
   tick 不一样。
+- **2026-12-16，`1d63453`（钢梁每队限量）在 GitHub Actions 上全绿**（7 个作业，第 28 次运行，
+  **第 2 次尝试**）：第 1 次尝试整轮在队列里排了约 10 分钟，Apple 作业等了 16 分钟后被取消
+  （`cancelled`，日志 blob 不存在 —— 它没在 runner 上跑过），依赖它的矩阵作业被跳过；其余 6 个
+  作业第 1 次尝试就是绿的。经用户同意用 API 重跑失败作业（`target/hv/ci-rerun.sh <run-id>`，
+  §6 第 24 条）：Apple 10:32:30→10:33:46、矩阵 10:33:50→10:33:55，日志里 `golden_replay_matches`
+  等 4 条在新哈希上 ok。第 1 次尝试里就是绿的：fmt + clippy 10:00:29→10:00:48Z；闸表作业
+  10:00:30→10:05:27Z（**4 分 57 秒**），**42 条**全过，闸表日志里 7 处 golden 都是
+  `0xa063c1d6cb693739`、旧哈希 0 处；第 39 条两席最大决策耗时 48 / 49 ms、思考后最多落后
+  23 / 23 tick，2,593 tick，`moved c0=2 c1=2`，终局哈希 `0xe78478b80b9e52fc`；第 41 条
+  86 / 75 ms、41 / 35 tick，1,735 tick，`answered c0=5/1 c1=1/1`，`0xce52506998f213c0`；
+  第 42 条 70 / 53 ms、0 tick（想完那一刻 29 / 23 tick），2,100 tick，`ropes c0=2 c1=0`，
+  `0xe8820a8b4324f42c`；`acct-play` 用的是 PostgreSQL 账号库；Windows 原生列 →10:02:19、
+  wasm →10:01:02、Linux →10:01:32。矩阵作业的日志只有摘要，没有哈希行。
+- 2026-12-16 壳看得见剩余钢梁根数（本地提交，**没有推送**）：本机整表 **42 条**全过（4 分 39 秒；
+  golden 仍是 `0xa063c1d6cb693739`，闸表日志里 7 处、旧哈希 0 处；第 39 条两席最大决策耗时
+  51 / 47 ms、思考后最多落后 23 / 17 tick，2,581 tick，`moved c0=2 c1=2`，回放到
+  `0xa1e6639710f60b10`；第 41 条 81 / 73 ms、35 / 29 tick，1,717 tick，`answered c0=5/1 c1=1/1`，
+  `0x05833999d01435b2`；第 42 条 163 / 55 ms、0 tick（想完那一刻 89 / 23 tick），2,190 tick，
+  `ropes c0=2 c1=0`，`0x2d1bf627c4aaa456`）。这一刀不碰 `sim` 的模拟路径（只改 `render_view`），
+  bot 那几局和上一轮不是同一局只是因为决策落在的 tick 不一样。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -457,8 +475,29 @@ TDD：`tests/girder.rs` 6 条，先红（方法不存在）后绿 —— 横放 
 go test`、确定性三件套（`sim-check` 三格 + golden 都是 `0xa063c1d6cb693739`，内容段
 `0x31b729e47e5ec386`，地形段 `0xd4794ac565eea0c2` 没变；`wazero-check` 三格 MATCH；`wazero-ffi -v`
 63 个导出、golden 一致；`roomd -sizes` 镜像一致）、重编 wasm 和 release 的 `room-check` /
-`bot-seat` 之后闸表（数字见 §3）。**没有推送**，远端还没有在这个 golden 上跑过。跳过的验证
+`bot-seat` 之后闸表（数字见 §3）。已推送为 `1d63453`，GitHub Actions 第 28 次运行第 2 次
+尝试全绿（§3）。跳过的验证
 见下面「欠下的验证」。
+
+**壳看得见剩余钢梁根数**（2026-12-16；说明见 `README.md`「钢梁」里的「壳看得见剩余根数」）：
+`RenderView` 的尾巴多了 12 个字节 —— `girder_limit: u16`（一局每队几根，取第一把钢梁武器的
+`fuse`；0 = 不限或表里没有钢梁）和 `girders_left: [u16; MAX_TEAMS]`（每队还剩几根；
+**不限量时是 `u16::MAX`**，不是 0），外加 2 字节对齐。5,340 → 5,352 字节，加在尾巴上所以
+此前的偏移都不动。"上限减用掉的"这个减法只在 `view::render_view` 里做一次，壳只显示（§4.1）。
+**不碰 `State`，golden 不变**（仍是 `0xa063c1d6cb693739`）。三个宿主的镜像一起改：Go
+`hosts/wazero-ffi/main.go` 的 `renderViewSize`（`checkSizes` 顺带用 `sim_max_teams` 核对
+`2 + 2 * max_teams + 2` 那一段，`-v` 多打印 `max_teams=4`）、C# 桥 `SimMatch.cs`（`TeamCapacity`、
+`girderOffset`、尺寸检查、`GirderLimit` / `GirdersLeft(team)`；`SimNative.cs` 多一个
+`sim_max_teams` 的 DllImport；`SimBridgeSmoke.cs` 多一条"开局每队 3 根"）、sim-dev（选着钢梁且
+轮到本地席位时，力度条右边一根一个小方块，用完了是虚线框，不限量是长条 —— `draw.rs` 的
+`girders_hud`；标题栏多一段 `girders 2/3` / `girders inf`，热座和联机都加）。TDD：
+`tests/girder.rs` 加了 `the_view_carries_the_girder_count`（先红：`RenderView` 没有这两个字段），
+sim-dev 加了 `girder_pips_show_how_many_are_left`（先红：`girders_hud` 不存在）。在本机验证了：
+`cargo test --workspace` 248 过 0 败 2 忽略、`clippy -D warnings` 零警告、`go vet` +
+`WORMS_REQUIRE_WASM=1 go test`、确定性三件套（`wazero-ffi -v` 报 `view=5352`、三格都在
+`0xa063c1d6cb693739`；`roomd -sizes` 63 个导出、镜像一致）、`unity-bridge-smoke.ps1`
+（900 tick，哈希 `0xa063c1d6cb693739`）、闸表（数字见 §3）。**没有推送。**跳过的验证见下面
+「欠下的验证」。
 
 **bot 学会荡、松手**（2026-12-16；说明见 `README.md`「绳索（默认关）」里的「荡 + 松手」）：绳索前奏
 多了第二种 `Prelude::Swing { weapon, angle, power, dir, grip, release }`：tick 0 照旧甩绳，`grip` 那一帧
@@ -648,11 +687,11 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   `driver::reach` 只探不荡的绳（"只有荡才过得去"的位置没有数过）；默认网格和 `--rope --reply`
   没有重量；第 42 条（wasm + `bot-seat --rope`）那一局里 bot 选没选荡的牌没有看，所以
   **wasm 那两列跑没跑过 `Worm::swing` 仍然不知道**。
-- 钢梁（2026-12-16；清单在 `README.md`「钢梁 → 待验证」）：`tests/girder.rs` 的 9 条没有做变异
-  验证；golden 剧本里没有钢梁，**wasm 那两列一次都没跑过 `fire_girder`**；**没有人在 `sim-dev`
-  的窗口里实际放过一次**（预览框和按键 `8` / `9` 只写了、没看过）；数值（够得到 160 像素、长 31、
-  厚 5）是占位手感值；每队 3 根也是占位，没打过一局看够不够；**宿主看不到剩余根数**
-  （`RenderView` 里没有 `girders_used`，sim-dev 里也没显示）；钢梁和水的关系没有定义（水面以下
+- 钢梁（2026-12-16；清单在 `README.md`「钢梁 → 待验证」）：`tests/girder.rs` 的 10 条（外加
+  sim-dev 里画小方块那一条）没有做变异验证；golden 剧本里没有钢梁，**wasm 那两列一次都没跑过
+  `fire_girder`**；**没有人在 `sim-dev` 的窗口里实际放过一次**（预览框、余量小方块、标题栏的
+  `girders 2/3` 和按键 `8` / `9` 只写了、没在真窗口里看过）；数值（够得到 160 像素、长 31、
+  厚 5）是占位手感值；每队 3 根也是占位，没打过一局看够不够；钢梁和水的关系没有定义（水面以下
   也能铺，铺了也没用，站上去照样淹死）；`sim_girder_rect` 这个 FFI 导出只验了"存在、
   `roomd -sizes` 数得进去"，没有宿主调过它（`sim-dev` 直接调的 Rust 函数）。
 
@@ -743,6 +782,13 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     和 `state_has_no_implicit_padding` 都是绿的，`replay.rs` 里钉住的 `M0_TERRAIN_HASH` 红了。
     症状是"改了内容、地形段哈希却变了"。从 `reserved` 拿字节的那一刀，`grep RESERVED_BYTES`
     出来的每一处都要看一遍（§4）。
+24. **GitHub 的 runner 紧张时，一个作业会被取消而且没有日志。** 2026-12-16 第 28 次运行：
+    整轮排队约 10 分钟才开跑，Apple 作业等了 16 分钟后 `cancelled`，下载它的日志得到
+    `BlobNotFound`（它没在 runner 上跑过），依赖它的矩阵作业 `skipped`，其余 6 个作业全绿。
+    这不是代码的问题。处理办法是**重跑失败作业**（`POST actions/runs/<id>/rerun-failed-jobs`，
+    `target/hv/ci-rerun.sh <run-id>`，同一运行号的第 2 次尝试）—— 这是一次写 API，要用户
+    点头；只读的轮询 / 下载日志不需要。区分办法：作业 `cancelled` + 日志 blob 不存在 =
+    runner 的问题；作业 `failure` + 日志里有 `error` = 代码的问题。
 
 ## 7. 和用户合作的方式
 
@@ -814,11 +860,10 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    目前只在测试里放过；(b) golden 剧本里加一次钢梁，让 wasm 那两列也跑一遍 `fire_girder`
    （改剧本按 §4 第 3–5 条走：`hostScript` 镜像、时间线测试、`TURNS` / `REJOIN_AT` / `CMP_AT`
    都要重新确认）；(c) ~~每队限量几根~~（已做：`fuse` = 每队几根，默认 3，`State.girders_used`
-   记用掉的）；(c2) **让宿主看得见剩余根数**（`RenderView` 多一个字段或加一个只读导出
-   `sim_girders_left`；sim-dev 里画在力度条旁边）—— 不碰 `State` 布局，碰 `RenderView` 的
-   话 Go 侧的 `WormView` 镜像不用动、但 `roomd -sizes` 的 `worm_view` 之类的数要重新确认；
+   记用掉的）；(c2) ~~让宿主看得见剩余根数~~（已做：`RenderView` 尾巴多了 `girder_limit` /
+   `girders_left`，三个宿主镜像一起改，sim-dev 画小方块 + 标题栏；见 §5）；
    (d) 钢梁和水的关系（现在水面以下也能铺，铺了也没用）；(e) `tests/girder.rs` 的变异验证
-   （9 条）；(f) 数一数随机地图上"铺一座桥之后打得更多"的位置有多常见，常见的话 bot 学会
+   （10 条）；(f) 数一数随机地图上"铺一座桥之后打得更多"的位置有多常见，常见的话 bot 学会
    用钢梁（要做成前奏，`grid()` 现在跳过它）；(g) 手感数值（够得到 160 像素、长 31、厚 5、
    每队 3 根）是占位。
 

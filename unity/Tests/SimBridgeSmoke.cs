@@ -38,6 +38,10 @@ internal static class SimBridgeSmoke
         {
             Require(match.Tick == 0 && match.Worm(0).Alive == 1 && match.Worm(0).Hp == spec.WormHp,
                 "Initial worm projection is incorrect.");
+            // The girder tail sits after the projectiles: a wrong offset would read projectile bytes, not 3.
+            Require(match.TeamCapacity == 4 && match.GirderLimit == 3 && match.GirdersLeft(0) == 3
+                && match.GirdersLeft(3) == 3,
+                "Initial girder projection is incorrect.");
             var bounds = match.MapBounds;
             int mapSize = bounds.Width * bounds.Height;
             var initial = new byte[mapSize];
