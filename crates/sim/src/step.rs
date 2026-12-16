@@ -246,14 +246,20 @@ fn fire(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
 /// （FFI 上是 `sim_girder_rect`）用的是这一个判断，于是画出来的那块和铺下去的那块
 /// 永远一致。
 ///
-/// 铺不下去的四种情况：这一队的钢梁用完了（[`State::has_girder_left`]）、目标点在世界外、
-/// 钢梁的边出了世界（两者 [`Weapon::girder_rect`] 都给 `None`）、钢梁压着一只活虫子
+/// 铺不下去的五种情况：这一队的钢梁用完了（[`State::has_girder_left`]）、目标点在世界外、
+/// 钢梁的边出了世界（两者 [`Weapon::girder_rect`] 都给 `None`）、钢梁碰到了水（整块都得在
+/// 水面之上 —— 水面以下不是落脚处，传送是同一条规则；半截泡在水里的钢梁露出来的那一截
+/// 贴着水面，不如一律拒绝，预览也只是一个判断）、钢梁压着一只活虫子
 /// （[`any_body_in`]）—— 铺在虫子身上就是把它埋在地里。
 pub fn girder_target(s: &State, slot: usize, w: Weapon, aim: u16, power: u16) -> Option<Rect> {
     if !s.has_girder_left(team_of(slot), w) {
         return None;
     }
     let rect = w.girder_rect(s.worms[slot].centre_fx(), aim, power)?;
+    let water = s.water_level();
+    if water > 0 && rect.y1 as i32 > water {
+        return None;
+    }
     (!any_body_in(&s.worms, rect)).then_some(rect)
 }
 

@@ -477,3 +477,69 @@ fn the_girder_size_is_content() {
         .unwrap();
     assert_eq!((rect.w(), rect.h()), (61, 7));
 }
+
+/// 钢梁碰到水就铺不下：水面以下不是落脚处（传送是同一条规则），而钢梁是给人站的，所以整块
+/// 都得在水面之上。铺不下去的和出界一样 —— 预览是虚线框，按开火不铺、不消耗回合、地形一个
+/// 字节不动、这一队的根数不减。水面上方的钢梁不受影响；没有水的图（经典图）更不受影响。
+#[test]
+fn a_girder_that_touches_the_water_is_refused() {
+    let mut h = H::new();
+    let (w, team) = h.me();
+    // 水面放在地板下面 40 行：虫子都站在地板上（脚底 439），离水远；朝下铺的钢梁够得到水。
+    h.st.water = 1;
+    h.st.rules.water_y = FLOOR_Y + 40;
+    let water = h.st.water_level();
+    let beam = h.st.weapons.get(8);
+    let centre = h.st.worms[w].centre_fx();
+    // 朝下（256 = 90°），力度 0.3 × 160 = 48 像素：目标点在身体中心下面 48 像素，钢梁厚 5，
+    // 整块都在水面之下。
+    let wet = beam
+        .girder_rect(centre, 256, 19_660)
+        .expect("目标点在世界里");
+    assert!(
+        wet.y0 as i32 >= water,
+        "场景前提：这根钢梁没整块在水下 {wet:?}"
+    );
+    assert!(
+        !sim::worm::any_body_in(&h.st.worms, wet),
+        "场景前提：这根钢梁压到了虫子"
+    );
+    assert!(
+        girder_target(&h.st, w, beam, 256, 19_660).is_none(),
+        "碰到水的钢梁铺得下去 {wet:?}"
+    );
+
+    // 真按一次开火：不铺、不消耗回合、地形不动、根数不减。
+    let before = h.st.terrain;
+    h.step(&[
+        InputFrame::select(0, team, 8),
+        InputFrame::aim(0, team, 256, 19_660),
+        InputFrame::fire(0, team),
+    ]);
+    assert_eq!(h.st.turn.fired, 0, "碰到水的钢梁算开过火了");
+    assert_eq!(
+        h.st.turn.phase(),
+        Some(TurnPhase::Aiming),
+        "碰到水的钢梁消耗了回合"
+    );
+    assert_eq!(h.st.girders_used[team as usize], 0, "没铺成却数了一根");
+    assert!(
+        bytemuck::bytes_of(&h.st.terrain) == bytemuck::bytes_of(&before),
+        "没铺成却动了地形"
+    );
+    assert!(h.carved().is_empty(), "没铺成却发了挖地形事件");
+
+    // 水面上方的钢梁照铺：朝左（512）力度 0.5，钢梁在虫子的高度上，离水 40 多行。
+    assert!(
+        place_and_move_on(&mut h, 8, 32_768),
+        "水面上方的钢梁铺不下去"
+    );
+
+    // 没有水的图：同一根"碰到水"的钢梁铺得下去。
+    h.st.water = 0;
+    assert_eq!(h.st.water_level(), 0);
+    assert!(
+        girder_target(&h.st, w, beam, 256, 19_660).is_some(),
+        "没有水却铺不下去"
+    );
+}

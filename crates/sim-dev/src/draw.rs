@@ -453,7 +453,7 @@ pub fn draw_frame(
             // 钢梁预览：选着钢梁时把**将要铺下的那块**画成一个框。落点和"铺不铺得下去"
             // 都问 sim（`step::girder_target`，FFI 上是 `sim_girder_rect`）—— 和 `fire_girder`
             // 是同一个判断，于是画出来的那块就是铺下去的那块。铺不下去（这一队的根数用完、
-            // 出界、压着虫子）是虚线框：按开火也不会铺，回合不消耗。
+            // 出界、碰到水、压着虫子）是虚线框：按开火也不会铺，回合不消耗。
             let weapon = state.weapons.get(state.turn.weapon as u16);
             if weapon.girder() {
                 let placeable = sim::step::girder_target(state, cur, weapon, aim.angle, aim.power);
