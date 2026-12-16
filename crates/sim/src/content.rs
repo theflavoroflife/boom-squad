@@ -106,11 +106,20 @@ impl Content {
 
         let mut usable = 0;
         for (i, w) in self.weapons.slots.iter().enumerate() {
+            // 钢梁的 `max_power` 是"够得到多远"（像素），不是初速：上限是世界宽度，再远也
+            // 没有地方可铺。半长或厚度是 0 的话它永远铺不出去 —— 一把选得了却用不了的武器，
+            // 和 `rope_len = 0` 是同一种死内容。
+            let (power_cap, shape_ok) = if w.girder() {
+                (Fx::from_int(WORLD_W), w.blast_r > 0 && w.blast_core > 0)
+            } else {
+                (Fx::from_int(32), true)
+            };
             let ok = w.blast_r >= 0
                 && w.blast_core >= 0
                 && w.damage >= 0
                 && w.max_power >= Fx::ZERO
-                && w.max_power <= Fx::from_int(32)
+                && w.max_power <= power_cap
+                && shape_ok
                 && w._pad == 0;
             if !ok {
                 return Err(ContentError::BadWeapon(i));

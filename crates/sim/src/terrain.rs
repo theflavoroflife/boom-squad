@@ -174,6 +174,17 @@ impl Rect {
     pub const fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x0 as i32 && x < self.x1 as i32 && y >= self.y0 as i32 && y < self.y1 as i32
     }
+
+    /// 两者的公共部分；不相交时是空矩形（某一边的 `lo > hi`，[`Rect::is_empty`] 认得）。
+    #[inline]
+    pub const fn intersect(self, o: Rect) -> Rect {
+        Rect {
+            x0: if self.x0 > o.x0 { self.x0 } else { o.x0 },
+            y0: if self.y0 > o.y0 { self.y0 } else { o.y0 },
+            x1: if self.x1 < o.x1 { self.x1 } else { o.x1 },
+            y1: if self.y1 < o.y1 { self.y1 } else { o.y1 },
+        }
+    }
 }
 
 // ── 密度场 ──────────────────────────────────────────────────────
@@ -321,9 +332,9 @@ impl Terrain {
     ///
     /// ## `undo` 那个参数
     ///
-    /// 这是**局中唯一的地形写入者**（`clear` 只在 `State::init` 里，
-    /// `fill_test_map` 只在开局），所以投机模拟的撤销日志只需要钩在这里
-    /// 一处（`crate::undo`）。
+    /// 局中的地形写入者只有两个：这里是挖，[`Self::fill_rect`] 是铺（`clear` 只在
+    /// `State::init` 里，`fill_test_map` 只在开局），所以投机模拟的撤销日志只需要钩在
+    /// 这两处（`crate::undo`）。
     ///
     /// 记录发生在早返回**之后**、逐格循环**之前**，一次调用覆盖整个脏矩形：
     /// 于是关掉投机时那个内循环里压根没有新代码。
@@ -377,6 +388,26 @@ impl Terrain {
                 };
                 let c = &mut self.cells[row + x as usize];
                 *c = c.saturating_sub(remove);
+            }
+        }
+        rect
+    }
+
+    /// 钢梁铺地（`W_GIRDER`）：把 `rect` 里每一格写成 `density`（现在只有 255）。
+    ///
+    /// 返回真正写了的那一块（已裁到场内；裁完是空的话一个字节都不写）。它是局中
+    /// 第二个地形写入者，和 [`Self::carve_circle`] 一样在逐格循环**之前**记撤销日志 ——
+    /// 参数在签名上的理由见那边。
+    pub fn fill_rect(&mut self, rect: Rect, density: u8, undo: &mut Undo<'_>) -> Rect {
+        let rect = rect.intersect(Rect::WHOLE);
+        if rect.is_empty() {
+            return Rect::EMPTY;
+        }
+        undo.save_rect(&self.cells, rect);
+        for y in rect.y0 as usize..rect.y1 as usize {
+            let row = y * TW;
+            for x in rect.x0 as usize..rect.x1 as usize {
+                self.cells[row + x] = density;
             }
         }
         rect

@@ -150,7 +150,7 @@ wasm global 这类藏身处**只存在于真实宿主里**。
 ```
 replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
 replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0xd0c2a225e4a2e119  OK
+replay   played back from disk, 0x7f41785cfe055599  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -700,6 +700,9 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 打开，要和 `preludes` 一起开：`bot-match --rope --foe-rope off`、`bot-seat --rope`。
 2026-12-16 起每个方向的绳除了"拉到底"（`Prelude::Rope`），还配几张**荡 + 松手**的牌
 （`Prelude::Swing`，见下面「荡 + 松手」）。
+
+钢梁（武器槽 8 / 9，见下面「钢梁」）同样不进这张网格：它不伤人，只算伤害的搜索不会为
+"搭一座桥"得分。bot 现在完全不用它；要让它学会，得先有一条给"位置变好了"记分的前奏。
 
 搜索分两步，都有上限：
 
@@ -1508,7 +1511,7 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
   这一条变）
 - **为什么没用 `InputFrame.x/y`**（交接文档原来的设想）：绳索要的是「朝哪个方向、够多远」，
   瞄准相位已经有这两个数（角度 + 力度条），线上不需要多两个参数。`x/y` 继续留给真正
-  需要一个点的道具（例如搭桥的钢梁）
+  需要一个点的道具（2026-12-16 进来的钢梁用的也是角度 + 力度条，见下面「钢梁」；`x/y` 仍空着）
 - 规则表多了两个字段：`rope_len`（1..2048）、`rope_speed`（大于 0、至多 32）。`Rules`
   最后两个保留的 `i32` 变成了它们（布局大小不变）。`RenderView` 里 `WormView` 的一个保留
   字节变成了 `flying`（0 = 不在飞，否则是 `FLY_KNOCKED` / `FLY_JUMP` / `FLY_ROPE`）——
@@ -1604,6 +1607,56 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
 - ~~bot 还不会荡、不会松手~~ ✅ 2026-12-16 会了（见上面「绳索（默认关）」里的「荡 + 松手」）。
   **wasm 那两列跑没跑过 `Worm::swing` 仍然没有看**：第 42 条（wasm + `bot-seat --rope`）数的是
   `ropes N`，不分荡不荡
+
+### 钢梁
+
+经典里和绳索配套的那件工具：在目标点铺一块实体地形 —— 搭桥、封顶、垫脚。**没有新输入、没有新
+事件、`SIM_VERSION` 没升、`State` / `Content` 一个字节都没变大**：
+
+- **两个槽位**：8 横放、9 竖放（位 `W_GIRDER`，竖放多一位 `W_GIRDER_TALL`）。横是桥、竖是柱子；
+- 方向用选槽来表达，于是不需要给 `InputFrame` 加字段。`x/y` 那两个保留字段继续空着
+- **目标点 = 身体中心沿瞄准方向走 `力度 × max_power` 像素**，钢梁以它为中心。角度和力度条都
+  真的在用（空袭 / 传送只借力度条选一列）。和绳索一样，线上一个参数都不带（§4.1）
+- 武器表的 16 字节是满的、规则表也是满的，所以这把武器把三个字段**换了意思**：
+  `max_power` = 够得到多远（默认 160 像素；`validate` 对钢梁的上限是世界宽度，别的武器仍是
+  32）、`blast_r` = 半长（默认 15，钢梁长 31）、`blast_core` = 厚度（默认 5）。半长或厚度是 0
+  的钢梁在装内容时被拒 —— 一把选得了却永远铺不出去的武器是死内容。`damage` / `carve` / `fuse`
+  对它没有意义
+- **铺下去的钢梁是普通地形**（密度 255）：站得上去、挡得住炮、炸得掉，没有材质位。新的是
+  `Terrain::fill_rect` —— 局中第二个地形写入者（第一个是 `carve_circle`），一样在逐格循环之前
+  记撤销日志；`undo` 因此从 `step` 一路传到 `fire` → `fire_girder`
+- **铺不下去 = 打不出去、回合不消耗**（和传送同一条规则）：目标点或钢梁的边出了世界
+  （`Weapon::girder_rect` 给 `None`）、钢梁压着一只活虫子（`worm::any_body_in` —— 铺在虫子身上
+  就是把它埋在地里）。**不要求贴着现有地形**：悬在半空的钢梁就是一块盾、一块跳板（经典也不要求）
+- 铺下去 = 回合用掉（`fired = 1`，没有炮弹，和传送一样直接进 Settling）。发一条 `TerrainCarved`：
+  宿主已经在按它刷地形，不用改任何宿主；`pos` = 钢梁的中心格、`param` = 盖住整块钢梁的半径
+  （事件只认圆这一种形状，`carved_rect` 于是恰好盖住它，某一侧可能多一格）
+- **sim-dev 里按 `8` / `9`**。选着钢梁时窗口把将要铺下的那块画成一个灰色的框；铺不下去的落点
+  是虚线框。落点和"铺不铺得下去"都问 sim（`Weapon::girder_rect` + `any_body_in`，FFI 上是新加的
+  `sim_girder_rect`，导出 62 → 63 个）：画出来的那块和铺下去的那块是同一个函数算的
+- **bot 先不用它**：`grid()` 跳过钢梁 —— 只算伤害的搜索不会为"搭一座桥"得分，和绳索当初一样。
+  要让它学会，得先有一条给"位置变好了"记分的前奏，那是另一刀
+- golden → `0x7f41785cfe055599`，内容指纹 → `0x0e7a4d3c287f0f06`（钢梁进了武器表；这一局没用它，
+  变的只是内容）。闸表 `GOLDEN=`、`sim-check` / `OVERVIEW.md` / 本文件里的示例输出一起改。
+  `tests/turn.rs` 和 `tests/rope.rs` 里"空槽位"的例子从 8 挪到 10
+- `tests/girder.rs` 6 条：横放的钢梁落在目标点、整块实体、外面一格不动、事件盖住它、回合用掉、
+  顶上站得住；竖放的尺寸对调；压着虫子不铺；出界不铺；投机里铺下的钢梁回滚之后一个字节不剩、
+  它压到的瓦片在脏集合里；尺寸是内容（`weapon.8.blast_r = 30` 铺出 61 像素长的钢梁）
+- 本机验证了：`cargo test --workspace` 243 过 0 败 2 忽略、`clippy -D warnings`、fmt、`go vet` +
+  `WORMS_REQUIRE_WASM=1 go test`、确定性三件套、重编 wasm 和 release 的 `room-check` / `bot-seat`
+  之后闸表 42 条全过（4 分 37 秒；第 39 条两席最大决策耗时 46 / 43 ms、思考后最多落后 17 / 17 tick；
+  第 41 条 83 / 76 ms、35 / 35 tick；第 42 条 63 / 46 ms、0 tick、2,076 tick）。推送之后远端的
+  结果记在 `HANDOFF.md` §3
+
+待验证（钢梁）：
+
+- 6 条测试都没有做变异验证（例如删掉 `any_body_in` 那一句、把 `fill_rect` 里的 `save_rect` 去掉）
+- **golden 场景里没有铺过钢梁，wasm 那两列一次都没跑过 `fire_girder`**。`tests/speculation.rs`
+  的垃圾输入那条会随机选到槽 8 / 9 并开火，所以回滚那条路径在原生测试里跑过，但那不是有意的场景
+- 没有在 sim-dev 的窗口里实际铺过一次；预览框只按代码审过。手感数值（够得到 160 像素、长 31、
+  厚 5）是占位
+- 一队能用几根钢梁没有数（经典里每队有限量）：现在一个回合一根，想用多少回合都行
+- 钢梁和水的关系没有定义：水面以下也能铺（铺了也没用，站上去照样淹死），没有拒绝也没有测试
 
 ## 不许做的事
 

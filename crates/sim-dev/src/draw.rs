@@ -15,7 +15,8 @@
 //! 和 `main.rs` 受同一条红线约束（§9.4）。本模块每一次对 `sim` 的调用
 //! 都有一个 FFI 对应物（`Terrain::blit` = `sim_terrain_blit`、
 //! `body_box`、`Worm::muzzle` = `sim_muzzle`、`Event::carved_rect` =
-//! `sim_carved_rect`、`Turn::accepts_from` = `sim_accepts_input`），因为
+//! `sim_carved_rect`、`Turn::accepts_from` = `sim_accepts_input`、钢梁预览的
+//! `Weapon::girder_rect` + `any_body_in` = `sim_girder_rect`），因为
 //! Unity 壳只有那些口子。开发宿主走一条别人走不了的捷径，上面那个蕴含
 //! 就不成立了。
 //!
@@ -29,7 +30,7 @@
 use sim::state::{WORLD_H, WORLD_W};
 use sim::terrain::{Terrain, SOLID};
 use sim::turn::TurnPhase;
-use sim::worm::{body_box, FLY_ROPE, MAX_TEAMS, WORM_H};
+use sim::worm::{any_body_in, body_box, FLY_ROPE, MAX_TEAMS, WORM_H};
 use sim::{Event, EventKind, Rect, RenderView, SimSpec, State};
 
 use crate::controls::Requested;
@@ -58,6 +59,8 @@ const C_CURSOR: u32 = 0xFF_FF_FF;
 /// 绳。暖色，在地形和四支队色里都不重样 —— 它是画面上唯一一条从虫子
 /// 通向远处的东西，得一眼认出来是"连着地形"而不是一条瞄准线。
 const C_ROPE: u32 = 0xE6_D2_8C;
+/// 钢梁预览的框。冷灰 —— 钢的颜色，和地形（低饱和绿）、瞄准线（暗蓝）都分得开。
+const C_GIRDER: u32 = 0xB8_C4_CC;
 /// 队伍色。高饱和、互为对比色 —— 四队要在一张低饱和的地形上能一眼分开。
 ///
 /// 长度和 `MAX_TEAMS` 绑在一起（下面那条断言），于是加第五队的那天
@@ -192,6 +195,19 @@ impl Canvas {
             }
             n += 1;
         }
+    }
+
+    /// 一个矩形的四条边（左闭右开，和 [`Rect`] 一致）。`dashed` 时是虚线。
+    fn outline(&mut self, r: Rect, c: u32, dashed: bool) {
+        if r.is_empty() {
+            return;
+        }
+        let (x0, y0) = (r.x0 as i32, r.y0 as i32);
+        let (x1, y1) = (r.x1 as i32 - 1, r.y1 as i32 - 1);
+        self.line(x0, y0, x1, y0, c, dashed);
+        self.line(x0, y1, x1, y1, c, dashed);
+        self.line(x0, y0, x0, y1, c, dashed);
+        self.line(x1, y0, x1, y1, c, dashed);
     }
 }
 
@@ -378,6 +394,16 @@ pub fn draw_frame(
             let ay = my + d.y.mul_int(len).floor_int();
             canvas.line(mx, my, ax, ay, C_AIM, true);
             canvas.disc(mx, my, 3, if flash > 0 { C_FLASH } else { C_MUZZLE });
+            // 钢梁预览：选着钢梁时把**将要铺下的那块**画成一个框。落点和"铺不铺得下去"
+            // 都问 sim（`Weapon::girder_rect` / `any_body_in`，FFI 上是 `sim_girder_rect`）
+            // —— 和 `fire_girder` 用的是同一个函数，于是画出来的那块就是铺下去的那块。
+            // 铺不下去（出界、压着虫子）是虚线框：按开火也不会铺，回合不消耗。
+            let weapon = state.weapons.get(state.turn.weapon as u16);
+            if weapon.girder() {
+                if let Some(r) = weapon.girder_rect(w.centre_fx(), aim.angle, aim.power) {
+                    canvas.outline(r, C_GIRDER, any_body_in(&state.worms, r));
+                }
+            }
         }
     }
 

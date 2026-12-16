@@ -233,7 +233,7 @@ impl Controls {
         }
 
         // 数字键 = 武器槽。槽 4 是集束炸弹的子弹（选不了），所以 5 键直接对槽 5（空袭）、
-        // 6 键对槽 6（传送）、7 键对槽 7（绳索）。
+        // 6 键对槽 6（传送）、7 键对槽 7（绳索）、8 / 9 键对槽 8 / 9（钢梁横放 / 竖放）。
         for (i, k) in [
             (0, Key::Key1),
             (1, Key::Key2),
@@ -242,6 +242,8 @@ impl Controls {
             (5, Key::Key5),
             (6, Key::Key6),
             (7, Key::Key7),
+            (8, Key::Key8),
+            (9, Key::Key9),
         ] {
             if w.is_key_pressed(k, KeyRepeat::No) {
                 out.push(InputFrame::select(0, slot, i));

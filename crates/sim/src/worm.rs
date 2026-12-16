@@ -37,7 +37,7 @@
 use crate::fx::{Fx, Vec2};
 use crate::rules::Rules;
 use crate::state::{WORLD_H, WORLD_W};
-use crate::terrain::Terrain;
+use crate::terrain::{Rect, Terrain};
 use bytemuck::{Pod, Zeroable};
 
 /// 队伍数上限。
@@ -279,6 +279,20 @@ pub fn supported_at(t: &Terrain, x: i32, y: i32) -> bool {
         xx += 1;
     }
     false
+}
+
+/// 这个矩形里有没有活虫子的身体。钢梁铺下去之前问它：铺在一只虫子身上就是把它埋进
+/// 地里（`fits_at` 从此为假，它既站不住也走不出来）。
+///
+/// 身体盒子四边闭、`Rect` 左闭右开，所以两头一个是 `<`、一个是 `>=`。
+pub fn any_body_in(worms: &[Worm; MAX_WORMS], r: Rect) -> bool {
+    worms.iter().any(|w| {
+        if w.alive == 0 {
+            return false;
+        }
+        let (x0, x1, y0, y1) = body_box(w.x as i32, w.y as i32);
+        x0 < r.x1 as i32 && x1 >= r.x0 as i32 && y0 < r.y1 as i32 && y1 >= r.y0 as i32
+    })
 }
 
 impl Worm {

@@ -2136,7 +2136,7 @@ pub struct RenderView {
 ```
 replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
 replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0xd0c2a225e4a2e119  OK
+replay   played back from disk, 0x7f41785cfe055599  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```

@@ -27,7 +27,7 @@ use sim::fx::Vec2;
 use sim::trig::Angle;
 use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
 use sim::weapon::MAX_WEAPONS;
-use sim::worm::{MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
+use sim::worm::{any_body_in, MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
 use sim::{
     golden, hash, render_view, sim_step, sim_step_speculative, Event, EventSink, InputFrame, Rect,
     RenderView, ReplayHeader, Scratch, SimSpec, State, Turn, UndoLog,
@@ -50,6 +50,8 @@ pub const ERR_SPEC_INACTIVE: i32 = -3;
 /// [`sim_content_set`] 拿到一份不合法的内容（`sim::content::Content::validate`）。
 /// 什么都没装 —— 先验后装。
 pub const ERR_BAD_CONTENT: i32 = -4;
+/// [`sim_girder_rect`]：这个槽位不是钢梁。壳什么都不画。
+pub const ERR_NOT_GIRDER: i32 = -5;
 
 // ── 内容（武器表 + 规则表）：开局契约的一部分 ─────────────────────
 //
@@ -778,6 +780,48 @@ pub unsafe extern "C" fn sim_carved_rect(ev: *const Event, out: *mut Rect) -> i3
     }
     *out = (*ev).carved_rect();
     OK
+}
+
+/// 钢梁会铺在哪、铺不铺得下去 —— 壳画预览用。
+///
+/// `weapon` / `aim` / `power` 由壳给，不从 `State.turn` 读：预览要跟着玩家**已经请求过**的
+/// 角度和力度走（那 100 ms，见 `sim-dev` 的 `controls.rs`）。本体是 `sim::Weapon::girder_rect`
+/// 和 `sim::worm::any_body_in` —— 和 `step.rs::fire_girder` 铺下去的是同一块，壳不自己算
+/// （§4.1）：自己算的话差一格的症状是"预览画在岸上、钢梁铺在水里"。
+///
+/// 返回 `1` = 铺得下去，`out` 是那块矩形；`0` = 是钢梁但这个落点铺不下去
+/// （出界：`out` 是空矩形；压着虫子：`out` 仍是那块矩形，壳画成虚线）；
+/// [`ERR_NOT_GIRDER`] = 这个槽位不是钢梁。
+///
+/// # Safety
+/// 见模块头的契约。`out` 必须指向 `sim_rect_size()` 个可写字节。
+#[no_mangle]
+pub unsafe extern "C" fn sim_girder_rect(
+    state: *const u8,
+    weapon: u16,
+    aim: u16,
+    power: u16,
+    out: *mut Rect,
+) -> i32 {
+    if state.is_null() || out.is_null() {
+        return ERR_NULL;
+    }
+    *out = Rect::EMPTY;
+    let s = &*(state as *const State);
+    let w = s.weapons.get(weapon);
+    if !w.girder() {
+        return ERR_NOT_GIRDER;
+    }
+    let Some(worm) = s.worms.get(s.turn.worm as usize) else {
+        return 0;
+    };
+    match w.girder_rect(worm.centre_fx(), aim, power) {
+        Some(r) => {
+            *out = r;
+            i32::from(!any_body_in(&s.worms, r))
+        }
+        None => 0,
+    }
 }
 
 // ── golden 场景：宿主自检用 ──────────────────────────────────────

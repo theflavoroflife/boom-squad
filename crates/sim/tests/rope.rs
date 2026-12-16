@@ -498,7 +498,9 @@ fn the_default_table_has_a_rope_in_slot_7() {
     let w = st.weapons.get(ROPE);
     assert!(w.is_valid(), "第 7 槽没有武器");
     assert!(w.rope(), "第 7 槽不是绳索");
-    assert!(!st.weapons.get(8).is_valid(), "第 8 槽该是空的");
+    // 第 8、9 槽是钢梁（`tests/girder.rs`）；再往后是空的。
+    assert!(st.weapons.get(8).girder() && st.weapons.get(9).girder());
+    assert!(!st.weapons.get(10).is_valid(), "第 10 槽该是空的");
     assert!(st.rules.rope_len > 0 && st.rules.rope_speed > Fx::ZERO);
     assert!(st.rules.rope_pump > Fx::ZERO, "荡不了（推力是 0）");
 }

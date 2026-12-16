@@ -22,7 +22,9 @@
 //! 宿主在 `sim_init` 之后把表写进 `State`，之后一局之内不再改。
 //! 局中改武器参数就是局中改规则，那在 lockstep 里没有正确语义。
 
-use crate::fx::Fx;
+use crate::fx::{Fx, Vec2};
+use crate::terrain::{Rect, TH, TW};
+use crate::trig::{self, Angle};
 use bytemuck::{Pod, Zeroable};
 
 /// 武器表的槽位数。
@@ -71,6 +73,26 @@ pub const W_TELEPORT: u8 = 1 << 4;
 /// 一个回合只能甩一次（`Turn::rope_used`）。
 /// 绳有多长、拉得多快、荡的时候推多猛是规则表的事，不占这 16 个字节。
 pub const W_ROPE: u8 = 1 << 5;
+
+/// `flags` 的位：钢梁。不出弹、不炸：在**目标点**铺一块实体地形 —— 搭桥、封顶、垫脚。
+/// 目标点 = 身体中心沿瞄准方向走 `力度 × max_power` 像素（角度和力度条都真的在用，
+/// 和空袭 / 传送只借力度条选一列不一样）。
+///
+/// 这把武器把三个字段**换了个意思**（武器表 16 字节已经满了，规则表也满了）：
+///
+/// | 字段 | 别的武器 | 钢梁 |
+/// |---|---|---|
+/// | `max_power` | 初速上限（px/tick） | 够得到多远（像素） |
+/// | `blast_r` | 爆炸外半径 | 半长（像素） |
+/// | `blast_core` | 核心半径 | 厚度（像素） |
+///
+/// 铺下去的钢梁是**普通地形**（密度 255）：站得上去、挡得住炮、炸得掉 —— 没有材质位。
+/// 铺不成（目标点在世界外、压着一只活虫子）= 打不出去、回合不消耗，和传送同一条规则。
+pub const W_GIRDER: u8 = 1 << 6;
+
+/// `flags` 的位：钢梁竖放（[`W_GIRDER`]）。横放是桥，竖放是柱子；两种各占一个槽位，
+/// 于是不需要新的输入 —— 选槽就是选方向。
+pub const W_GIRDER_TALL: u8 = 1 << 7;
 
 /// 一把武器的全部模拟参数。16 字节。
 ///
@@ -169,6 +191,50 @@ impl Weapon {
     #[inline]
     pub const fn rope(&self) -> bool {
         self.flags & W_ROPE != 0
+    }
+
+    /// 钢梁（见 [`W_GIRDER`]）。
+    #[inline]
+    pub const fn girder(&self) -> bool {
+        self.flags & W_GIRDER != 0
+    }
+
+    /// 钢梁竖放（见 [`W_GIRDER_TALL`]）。
+    #[inline]
+    pub const fn girder_tall(&self) -> bool {
+        self.flags & W_GIRDER_TALL != 0
+    }
+
+    /// 钢梁铺在哪（见 [`W_GIRDER`]）：从 `from`（身体中心）沿瞄准方向 `aim` 走
+    /// `力度 × max_power` 像素，走到的那一格是中心。
+    ///
+    /// 横放：宽 `2 × 半长 + 1`、高 `厚度`；竖放两者对调。长是奇数，于是中心那一格
+    /// 两边一样多；厚度是偶数时上面（竖放时是左边）多一格 —— 写下来是为了各处一致，
+    /// 不是因为哪一边更好。整块矩形必须落在世界里，否则 `None`（打不出去）。
+    ///
+    /// 宿主画预览用的也是这一个函数（§4.1）：画出来的那块和铺下去的那块是同一块。
+    pub fn girder_rect(&self, from: Vec2, aim: u16, power: u16) -> Option<Rect> {
+        let (half, thick) = (self.blast_r as i32, self.blast_core as i32);
+        if half <= 0 || thick <= 0 {
+            return None;
+        }
+        let a = Angle::from_steps(aim as i32);
+        let dist = self.max_power * Fx::from_bits(power as i32);
+        let (tx, ty) = (from + trig::dir(a).scale(dist)).to_px();
+        let (hw, hh) = if self.girder_tall() {
+            (thick / 2, half)
+        } else {
+            (half, thick / 2)
+        };
+        let (x0, x1) = (tx - hw, tx + hw + 1);
+        let (y0, y1) = (ty - hh, ty + hh + 1);
+        let inside = |lo: i32, hi: i32, size: i32| lo >= 0 && hi > lo && hi <= size;
+        (inside(x0, x1, TW as i32) && inside(y0, y1, TH as i32)).then_some(Rect {
+            x0: x0 as u16,
+            y0: y0 as u16,
+            x1: x1 as u16,
+            y1: y1 as u16,
+        })
     }
 
     /// 距爆心 `d` 像素处的伤害。核心内全额，核心外线性衰减到 0。
@@ -360,6 +426,25 @@ impl WeaponTable {
             effects: 0,
             flags: W_ROPE,
             _pad: 0,
+        };
+        // 8 —— 钢梁，横放。够得到 160 像素以内，长 31、厚 5。`damage` / `carve` / `fuse`
+        // 对它没有意义（不出弹、不炸）；`max_power` / `blast_r` / `blast_core` 换了意思，
+        // 见 `W_GIRDER`。
+        t.slots[8] = Weapon {
+            max_power: Fx::from_int(160),
+            blast_r: 15,
+            blast_core: 5,
+            damage: 0,
+            fuse: 0,
+            carve: 0,
+            effects: 0,
+            flags: W_GIRDER,
+            _pad: 0,
+        };
+        // 9 —— 钢梁，竖放。尺寸同上，方向由 `W_GIRDER_TALL` 定。
+        t.slots[9] = Weapon {
+            flags: W_GIRDER | W_GIRDER_TALL,
+            ..t.slots[8]
         };
         // 4 —— 集束炸弹的子弹。`max_power = 0`：不能被选中、不能被直接发射
         // （`is_valid` 为假），只能由槽 3 撒出来。碰到就炸，不受风。

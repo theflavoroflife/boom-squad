@@ -1038,6 +1038,12 @@ fn grid(state: &State, cfg: &BotConfig, targeted: bool) -> Vec<Candidate> {
         if weapon.rope() {
             continue;
         }
+        // 钢梁不伤人、不结束在"一发"上：只算伤害的搜索不会为"搭一座桥"得分，和绳索
+        // 当初一样，先不进这张网格（要让它学会用钢梁，得先有一条给"位置变好了"记分的
+        // 前奏 —— 那是另一刀）。
+        if weapon.girder() {
+            continue;
+        }
         if weapon.airstrike() || weapon.teleport() {
             if !targeted {
                 continue;

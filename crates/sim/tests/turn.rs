@@ -585,7 +585,7 @@ fn an_empty_weapon_slot_can_be_neither_selected_nor_fired() {
     h.step(&[]);
 
     let t = h.st.tick;
-    h.step(&[InputFrame::select(t, 0, 8)]); // 8 号是空的（7 号是绳索）
+    h.step(&[InputFrame::select(t, 0, 10)]); // 10 号是空的（8、9 号是钢梁）
     assert_eq!(h.st.turn.weapon, 0, "空槽位选不中，维持原选择");
 
     let t = h.st.tick;

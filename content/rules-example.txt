@@ -10,9 +10,14 @@
 #     rope_len（绳索够多远，像素）rope_speed（被绳拉动的速度，像素/tick）
 #     rope_pump（荡绳时按住方向键每 tick 加的水平速度，像素/tick²；0 = 挂着不动）
 #
-# 武器数值：weapon.<槽位>.<字段>。槽位从 0 开始，0 是火箭筒，4 是集束子弹。
+# 武器数值：weapon.<槽位>.<字段>。槽位从 0 开始，0 是火箭筒，4 是集束子弹，
+# 8 / 9 是钢梁（横放 / 竖放：max_power = 够得到多远，blast_r = 半长，blast_core = 厚度，都是像素）。
 # 海绵火箭筒：降低爆心伤害，保持弹道和挖土强度。
 weapon.0.damage = 24
+
+# 长一点的钢梁。
+# weapon.8.blast_r = 24
+# weapon.9.blast_r = 24
 
 # 降低摔伤，增加击退。
 fall_safe = 48

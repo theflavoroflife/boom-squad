@@ -38,8 +38,8 @@ use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
 use crate::worm::{
-    fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER, FLY_JUMP,
-    FLY_ROPE, MAX_WORMS, WORM_H, WORM_HALF_W,
+    any_body_in, fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER,
+    FLY_JUMP, FLY_ROPE, MAX_WORMS, WORM_H, WORM_HALF_W,
 };
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
@@ -83,14 +83,14 @@ fn step(
     // 而那一项在范围上不做（§4.7）。签名仍然带着它，见 scratch.rs 头注释。
     let _ = scratch;
 
-    apply_inputs(s, inputs, out);
+    apply_inputs(s, inputs, out, undo);
     step_worms(s, out);
     step_projectiles(s, out, undo);
     step_turn(s, out);
     s.tick += 1;
 }
 
-fn apply_inputs(s: &mut State, inputs: &[InputFrame], out: &mut EventSink) {
+fn apply_inputs(s: &mut State, inputs: &[InputFrame], out: &mut EventSink, undo: &mut Undo<'_>) {
     for inp in inputs {
         // 两道门，都在 sim 里（不在宿主里 —— 宿主各写一遍就各错一遍）：
         //   1. 字节是个合法意图吗（§5.4：Pod 转换安全，语义校验显式）
@@ -119,7 +119,7 @@ fn apply_inputs(s: &mut State, inputs: &[InputFrame], out: &mut EventSink) {
                     s.turn.weapon = inp.weapon as u8;
                 }
             }
-            IntentKind::Fire => fire(s, out),
+            IntentKind::Fire => fire(s, out, undo),
             IntentKind::Jump => {
                 // 只在瞄准相位、站着的时候 —— 半空中不能再跳（那是飞行）。
                 let slot = s.turn.worm as usize;
@@ -147,7 +147,10 @@ fn apply_inputs(s: &mut State, inputs: &[InputFrame], out: &mut EventSink) {
 }
 
 /// 开火。角度、力度、武器全部来自 `State`，**线上一个参数都不带**（§4.1）。
-fn fire(s: &mut State, out: &mut EventSink) {
+///
+/// `undo` 只有一条路用得上：钢梁铺地形（[`fire_girder`]）。传到这儿而不是让钢梁自己
+/// 找日志，是为了「谁改地形谁把日志写在签名上」在调用点上看得见。
+fn fire(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
     if s.turn.fired != 0 {
         return; // 一个回合一发
     }
@@ -174,6 +177,11 @@ fn fire(s: &mut State, out: &mut EventSink) {
 
     if w.rope() {
         fire_rope(s, slot, out);
+        return;
+    }
+
+    if w.girder() {
+        fire_girder(s, slot, w, out, undo);
         return;
     }
 
@@ -231,6 +239,36 @@ fn fire(s: &mut State, out: &mut EventSink) {
     if s.spawn_projectile(pos, vel, s.turn.weapon as u16, w.fuse as u32) {
         s.turn.fired = 1;
     }
+}
+
+/// 钢梁（`W_GIRDER`）：不出弹、不炸、不伤。目标点和那块矩形由 [`Weapon::girder_rect`] 算
+/// （宿主画预览用的也是它），整块铺成实体地形。铺下去 = 回合用掉（和传送一样），
+/// 发一条 `TerrainCarved` —— 宿主已经在按它刷地形，`param` 是盖住整块钢梁的半径。
+///
+/// 铺不下去的三种情况都**不算开火、不消耗回合**：目标点在世界外、钢梁的边出了世界
+/// （两者 `girder_rect` 都给 `None`）、钢梁压着一只活虫子（[`any_body_in`]）—— 铺在虫子
+/// 身上就是把它埋在地里。
+fn fire_girder(s: &mut State, slot: usize, w: Weapon, out: &mut EventSink, undo: &mut Undo<'_>) {
+    let Some(rect) = w.girder_rect(s.worms[slot].centre_fx(), s.turn.aim, s.turn.power) else {
+        return;
+    };
+    if any_body_in(&s.worms, rect) {
+        return;
+    }
+    if s.terrain.fill_rect(rect, 255, undo).is_empty() {
+        return;
+    }
+    // 事件带的是圆心和半径（`Event::carved_rect` 只认这一种形状）：取钢梁的中心格，
+    // 半径 = 中心到最远那条边的距离，`Rect::from_circle` 于是恰好盖住它（某一侧可能多一格，
+    // 宿主多画一行不要紧）。
+    let (cx, cy) = ((rect.x0 + rect.x1 - 1) / 2, (rect.y0 + rect.y1 - 1) / 2);
+    let r = (cx - rect.x0)
+        .max(rect.x1 - 1 - cx)
+        .max(cy - rect.y0)
+        .max(rect.y1 - 1 - cy);
+    let pos = Vec2::new(Fx::from_int(cx as i32), Fx::from_int(cy as i32));
+    out.push(Event::new(EventKind::TerrainCarved, slot, pos, r as i32));
+    s.turn.fired = 1;
 }
 
 /// 钩子每走多远问一次地形（像素）。半像素：一整像素一步的话，斜着穿过一个
