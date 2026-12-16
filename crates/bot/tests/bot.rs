@@ -1615,6 +1615,15 @@ fn a_rope_prelude_is_told_apart_from_a_jump_a_walk_and_a_standing_shot() {
         angle: 200,
         power: 700
     })));
+    // 荡 + 松手也是绳索：钩子照样要钩住，闸表里那条"联机时真的甩过绳"数的也是它。
+    assert!(is_rope(&chosen(bot::Prelude::Swing {
+        weapon: 7,
+        angle: 896,
+        power: u16::MAX,
+        dir: 1,
+        grip: 32,
+        release: 72
+    })));
     assert!(!is_rope(&chosen(bot::Prelude::None)));
     assert!(!is_rope(&chosen(bot::Prelude::Jump { flip: true })));
     assert!(!is_rope(&chosen(bot::Prelude::Walk { dir: -1, ticks: 15 })));
@@ -1793,6 +1802,134 @@ fn a_rope_pulls_the_worm_out_of_a_pit_it_cannot_jump_out_of() {
         replayed_hash(&start, &roped),
         roped.hash,
         "the log of a game with a rope prelude does not replay to the same state"
+    );
+}
+
+/// 手搭的"隔着一条水沟"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///                     ┌──────────────────────┐                        ┌─────────────────────────┐
+///                     └──────────────────────┘                        └─────────────────────────┘
+///                                     ↗ 石板底面 y = 220                            ↖ 顶篷：x ∈ [700, 1000]，y ∈ [230, 255]
+///          ┌──┐                                                ╔═════════════════════════════════════════╗
+///          │A →│    ~~~~ 水 ~~~~                                ║                     B                 ║  ← 对岸顶 y = 300
+///          └──┘                                                 ╚═════════════════════════════════════════╝
+/// ══════════════════════════════════════════════════════════════════════════════════════════════   ← 左岸顶 y = 400，水面 y = 472
+/// ```
+///
+/// A 站在左岸的一条壕里（两壁 x ∈ [300, 320] 和 [440, 460]，顶在 y = 350，比它的头顶高
+/// 33 行）：跳、走都出不去，打出去的炮要越过壕壁就得有 28° 以上那么陡。对岸比左岸高
+/// 100 行，B 站在它上面、头顶一块顶篷 —— 从这边打过去的炮落下来时至少和发出去时一样陡，
+/// 都砸在顶篷上。所以不管站着打、跳一下打、走两步打，B 一点血都不掉。
+///
+/// 头顶偏右有一块石板：朝着右上 45° 甩一根绳，钩子钩在石板底下 (551, 221)。
+/// **被一路拉到头**的话虫子撞在石板底下、笔直掉进水里 —— 不荡不松手的绳在这里是死路。
+///
+/// 松手就不一样：沿着绳飞过壕壁、飞到一半松手（`SWINGS` 里是第 36 个 tick 那一张），带着
+/// 4 像素/tick 的速度往右上飞，落在对岸上。更早松手的几张飞不过去；按住方向键荡的几张
+/// 朝着钩点正下方荡 —— 钩点在水沟上方，荡下去就是水。落在对岸上和 B 站得一样高，打过去
+/// 的炮从顶篷底下走，是直的。
+fn gap_scene() -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let (w, h) = (TW as i32 - 1, TH as i32 - 1);
+    fill_rect(&mut st.terrain, 0, 400, 400, h); // 左岸
+    fill_rect(&mut st.terrain, 300, 320, 350, 399); // 壕的左壁
+    fill_rect(&mut st.terrain, 440, 460, 350, 399); // 壕的右壁
+    fill_rect(&mut st.terrain, 560, w, 300, h); // 对岸
+    fill_rect(&mut st.terrain, 470, 600, 200, 220); // 石板
+    fill_rect(&mut st.terrain, 700, 1000, 230, 255); // B 头顶的顶篷
+    st.water = 1;
+    aimed_weapons_with_rope(&mut st);
+    assert!(st.worms[0].place(&st.terrain, &st.rules, 380, 100));
+    st.worms[0].facing = 1;
+    assert!(st.worms[1].place(&st.terrain, &st.rules, 880, 100));
+    st.worms[1].facing = -1;
+    to_first_turn(&mut st);
+    st
+}
+
+/// "水沟"场景打一局：席位 0 是 bot（绳索开或关），席位 1 是基线。
+fn gap_game(rope: bool) -> (Box<State>, driver::Outcome) {
+    let mut cfg = seeking();
+    cfg.rope = rope;
+    let o = driver::play_from(gap_scene(), &[Seat::Bot(cfg), Seat::Baseline], WALL_TICKS);
+    (gap_scene(), o)
+}
+
+/// 第 `turn` 个回合交出去（轮到下一只虫子）那一刻，槽 0 站在哪（脚底）。它之前就死了
+/// 的话是 `None`。
+fn worm_at_turn_end(start: &State, o: &driver::Outcome, turn: u32) -> Option<(i32, i32)> {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    while st.turn.index == turn && st.tick < o.ticks {
+        let next = st.tick + 1;
+        sim::replay::drive(&mut st, &mut sc, &mut ev, &o.log, next);
+    }
+    (st.worms[0].alive != 0).then(|| (i32::from(st.worms[0].x), i32::from(st.worms[0].y)))
+}
+
+/// **荡、松手过沟**：虫子困在壕里，走和跳都出不去、打出去的炮都被顶篷接住；被一路
+/// 拉到头的绳把它送进水里；拉着拉着**松手**（或者按住方向键荡一阵再松手）才落得到
+/// 对岸上，从那儿打得到敌人。
+///
+/// 判据分两半，缺一半这条闸就什么都没验：
+///
+/// 1. **前提**：关掉绳索，敌人一点血都不掉 —— 跳、走、站着打都够不着 B。
+/// 2. 开着绳索：第一个回合里钩子**恰好钩住一次**，这一回合里 bot 一共按了**三次**开火
+///    （甩绳、松手、真开火那一炮 —— 数的是喂进 sim 的日志），回合结束时虫子站在对岸上
+///    （右岸顶 y = 299、x ≥ 560，而不是水沟这一侧），而且敌人就在这个回合里掉了血。
+///
+/// 它不断言松手是哪一刻、按没按方向键 —— 那是 bot 的选择（见本文件头注释）。
+#[test]
+fn letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over() {
+    let (start, still) = gap_game(false);
+    assert_eq!(ropes_thrown(&start, &still), 0);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: the enemy on the far bank can be hit from this side, \
+         so this gate would prove nothing"
+    );
+
+    let (start, swung) = gap_game(true);
+    assert_eq!(
+        swung.swings, 1,
+        "the bot did not choose exactly one swing-and-let-go prelude"
+    );
+    assert_eq!(swung.ropes, 1, "a plain rope cannot cross the gap");
+    assert_eq!(
+        ropes_thrown(&start, &swung),
+        1,
+        "the bot did not throw exactly one rope that caught"
+    );
+    assert_eq!(
+        driver::preludes_per_turn(&start, &swung).get(1),
+        Some(&1),
+        "the rope did not count as the turn's one move"
+    );
+    assert_eq!(
+        intents_in_turn(&start, &swung, 1, sim::IntentKind::Fire),
+        3,
+        "turn 1 should hold exactly three Fire intents: the throw, the release, the shot"
+    );
+    let at = worm_at_turn_end(&start, &swung, 1);
+    assert!(
+        at.is_some_and(|(x, y)| x >= 560 && y == 299),
+        "the worm did not end turn 1 standing on the far bank (x ≥ 560, feet at y = 299): {at:?}"
+    );
+    assert!(
+        damage_in_turn(&start, &swung, 1, 1) > 0,
+        "the bot let go of the rope, but the enemy took no damage in that turn"
+    );
+    assert_eq!(
+        replayed_hash(&start, &swung),
+        swung.hash,
+        "the log of a game with a swing prelude does not replay to the same state"
     );
 }
 

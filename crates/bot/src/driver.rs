@@ -31,7 +31,9 @@ use sim::undo::UndoLog;
 use sim::worm::MAX_TEAMS;
 use sim::{replay, sim_step, EventSink, Scratch, State};
 
-use crate::{baseline_intents, decide, is_prelude_start, is_rope, Arena, BotConfig, BotMemory};
+use crate::{
+    baseline_intents, decide, is_prelude_start, is_rope, is_swing, Arena, BotConfig, BotMemory,
+};
 
 /// 一个席位由谁来打。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -75,6 +77,8 @@ pub struct Outcome {
     /// 数的是"选了绳索"，不是"钩住了"：后者要放一遍日志数事件
     /// （`tests/bot.rs::ropes_thrown`）。随机地图上绳索多久被选一次，看这个数就够。
     pub ropes: u32,
+    /// 其中几次是荡 + 松手（[`crate::is_swing`]，按席位合计）—— [`Self::ropes`] 的一部分。
+    pub swings: u32,
     /// 其中有几次决策是**主动结束回合**（[`crate::Report::passed`]，按席位合计）：
     /// 动过之后一炮都不值得开，bot 发的是 `EndTurn` 而不是开火。
     pub passes: u32,
@@ -141,6 +145,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         tiles_peak: 0,
         preludes: 0,
         ropes: 0,
+        swings: 0,
         passes: 0,
     };
 
@@ -179,6 +184,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         prelude = rep.prelude;
                         out.preludes += u32::from(prelude);
                         out.ropes += u32::from(is_rope(&rep));
+                        out.swings += u32::from(is_swing(&rep));
                         out.passes += u32::from(rep.passed);
                     }
                     Seat::Baseline => baseline_intents(&state, seat, &mut frames),

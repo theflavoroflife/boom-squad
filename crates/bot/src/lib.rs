@@ -92,7 +92,7 @@ use sim::trig::ANGLE_STEPS;
 use sim::turn::{TurnPhase, AIM_UP_LEFT, AIM_UP_RIGHT, DEFAULT_POWER};
 use sim::undo::UndoLog;
 use sim::weapon::MAX_WEAPONS;
-use sim::worm::{team_of, MAX_TEAMS, MAX_WORMS, WORM_H, WORM_HALF_W};
+use sim::worm::{team_of, FLY_ROPE, MAX_TEAMS, MAX_WORMS, WORM_H, WORM_HALF_W};
 use sim::{sim_step_speculative, EventKind, EventSink, Scratch, State};
 
 pub mod driver;
@@ -443,9 +443,11 @@ pub struct BotConfig {
     /// 两样现成的：甩完之后开火那一发是在**真实**落点上用整张网格重新搜的，
     /// 以及"一个回合只动一次"。
     ///
-    /// 开着时多一层：每个方向（[`rope_angles`]）先甩一次看落在哪儿，只给互不相同、
-    /// 不在出发点的落点各打一遍粗网格（[`rope_landings`]）。代价见 [`search_size`]。
-    /// 默认关：开着的胜负要量过才改默认值（`bot-match --rope --foe-rope off`）。
+    /// 开着时多一层：每个方向（[`rope_angles`]）先甩一次看落在哪儿，再把它那几张
+    /// "荡 + 松手"的牌（[`SWINGS`]：拉着拉着松手，或者按住方向键荡一阵再松手）各甩
+    /// 一次，只给互不相同、不在出发点的落点各打一遍粗网格（[`rope_landings`]）。
+    /// 代价见 [`search_size`]。默认关：开着的胜负要量过才改默认值
+    /// （`bot-match --rope --foe-rope off`）。
     pub rope: bool,
 }
 
@@ -501,8 +503,9 @@ pub struct Candidate {
 /// 开火之前先做的那个动作。**一个回合最多一个** —— 这条记在 [`BotMemory`] 里，
 /// 不在 `State` 里（那是 bot 的私事，进了 `State` 就改了哈希）。
 ///
-/// 四种都只经 `InputFrame`：跳是意图 `Jump`，走是意图 `Move`，绳索是选武器 + 瞄准 +
-/// 开火三帧，和玩家按的是同一扇门（原则一，见模块头注释）。
+/// 五种都只经 `InputFrame`：跳是意图 `Jump`，走是意图 `Move`，绳索是选武器 + 瞄准 +
+/// 开火三帧，荡 + 松手在那三帧后面再按一次方向键、再按一次开火，和玩家按的是同一扇门
+/// （原则一，见模块头注释）。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Prelude {
     /// 不动，直接开火。
@@ -518,6 +521,26 @@ pub enum Prelude {
     /// 绳索在 sim 里不结束回合（`step.rs::fire_rope`），所以它和跳、走一样是一种
     /// "先动一步"：一个回合最多一次，记在 [`BotMemory`] 里。
     Rope { weapon: u16, angle: u16, power: u16 },
+    /// 甩一根绳（`weapon` / `angle` / `power` 同 [`Prelude::Rope`]），被拉着的时候
+    /// **荡**、再**松手**：`dir` 是按住的方向键（`-1` / `1`；`0` = 不按，只是被拉着），
+    /// 在第 `grip` 个 tick 按下（`dir == 0` 时不用这个数），到第 `release` 个 tick 按开火
+    /// 松手 —— 虫子带着那一刻的速度飞出去，落地伤害从松手的地方算。
+    ///
+    /// 不按方向键松手 = 沿绳的方向被拉到一半、带着 4 像素/tick 的速度飞出去，比跳远得多；
+    /// 按住方向键 = 绳长定在按下那一刻，虫子挂在绳上荡，荡到有速度的时候再松手。
+    /// 哪一种、什么时候松，是 [`SWINGS`] 里那几张固定的牌，推演挑。
+    ///
+    /// 钩子没钩住、或者绳在松手那一帧之前就没了（撞上地形、被炸断）的话，这一步
+    /// 没有**炮**可开（[`arrive`]）：真跑的时候虫子一落稳就会重新想一次，后面的帧
+    /// 晚些才到 —— 那是另一步棋，不是这里推演的这一步。
+    Swing {
+        weapon: u16,
+        angle: u16,
+        power: u16,
+        dir: i8,
+        grip: u16,
+        release: u16,
+    },
 }
 
 /// 搜哪几步前奏。**没有"走 0 个 tick"** —— 那就是 [`Prelude::None`]。
@@ -550,6 +573,45 @@ const ROPE_ANGLE_STEP: u16 = 64;
 /// （[`rope_landings`]）。出发点也算一处：站在那儿打的那一遍已经搜过，而且细得多。
 const ROPE_SPOT_RADIUS: i32 = 8;
 
+/// 每一个方向的绳再配几张"荡 + 松手"的牌：`(按住的方向键, 按下的 tick, 松手的 tick)`。
+///
+/// 两组，各四张。**不按键、拉着拉着松手**：第 12 / 20 / 28 / 36 个 tick 松手（沿绳
+/// 走了 48 / 80 / 112 / 144 像素），带着 4 像素/tick 的速度飞出去 —— 松得越晚飞得越远，
+/// 也摔得越重。**按住方向键荡、荡够了再松手**：按下得晚（绳已经收了大半，绳短荡得快），
+/// 荡 40 或 48 个 tick；左右各两张。
+///
+/// 手搭的"隔着一条水沟"场景里把 8 张牌各走一遍量过（`tests/bot.rs`，钩点在水沟上方）：
+/// 只有第 36 个 tick 松手那一张落到对岸上 (589, 299)；更早松手的三张飞不过去，按住方向键
+/// 的四张朝着"钩点正下方"荡进水沟 —— 钟摆要钩点在落地上方才有用，这几张今天没有自己的
+/// 闸场景，留着是给那种地形的。
+///
+/// 每一张是一次探路推演（[`rope_landings`]），落点互不相同的话再各打一遍粗网格 ——
+/// 和不荡的那一根记同一笔账（[`search_size`] 按上限记）。
+const SWINGS: [(i8, u16, u16); 8] = [
+    (0, 0, 12),
+    (0, 0, 20),
+    (0, 0, 28),
+    (0, 0, 36),
+    (-1, 32, 72),
+    (1, 32, 72),
+    (-1, 40, 88),
+    (1, 40, 88),
+];
+
+/// [`SWINGS`] 里最晚的一张牌在第几个 tick 松手：绳索那一层最久的一段要到那时候才完
+/// （`bot-seat` 按它决定回合里还来不来得及搜绳索）。
+pub const fn swing_release_latest() -> u32 {
+    let mut latest = 0;
+    let mut i = 0;
+    while i < SWINGS.len() {
+        if SWINGS[i].2 as u32 > latest {
+            latest = SWINGS[i].2 as u32;
+        }
+        i += 1;
+    }
+    latest
+}
+
 impl Prelude {
     /// 这一步要发的帧，按发出去的顺序。[`Prelude::None`] 没有帧。
     ///
@@ -575,6 +637,28 @@ impl Prelude {
                 InputFrame::aim(0, seat, angle, power),
                 InputFrame::fire(0, seat),
             ],
+            Prelude::Swing {
+                weapon,
+                angle,
+                power,
+                dir,
+                grip,
+                release,
+            } => {
+                let mut f = vec![
+                    InputFrame::select(0, seat, weapon),
+                    InputFrame::aim(0, seat, angle, power),
+                    InputFrame::fire(0, seat),
+                ];
+                if dir != 0 {
+                    f.push(InputFrame::walk(u32::from(grip), seat, dir));
+                }
+                f.push(InputFrame::fire(u32::from(release), seat));
+                if dir != 0 {
+                    f.push(InputFrame::walk(u32::from(release), seat, 0));
+                }
+                f
+            }
         }
     }
 }
@@ -636,7 +720,8 @@ pub fn is_prelude_start(f: &InputFrame, state: &State) -> bool {
     }
 }
 
-/// 这一次决策挑中的前奏是绳索吗。
+/// 这一次决策挑中的前奏是绳索吗（被拉到钩点旁的 [`Prelude::Rope`]，或者荡 + 松手的
+/// [`Prelude::Swing`]）。
 ///
 /// `driver::Outcome::ropes` 和 `bot-seat` 收场那一行 `ropes N of M decisions`
 /// 数的都是它 —— 联机那一侧没有别的地方看得见"bot 选了绳索"（钩子钩没钩住
@@ -645,7 +730,20 @@ pub fn is_rope(rep: &Report) -> bool {
     matches!(
         rep.chosen,
         Some(Candidate {
-            prelude: Prelude::Rope { .. },
+            prelude: Prelude::Rope { .. } | Prelude::Swing { .. },
+            ..
+        })
+    )
+}
+
+/// 这一次决策挑中的前奏是荡 + 松手吗（[`Prelude::Swing`]，[`is_rope`] 的一部分）。
+///
+/// `driver::Outcome::swings` 数的是它。
+pub fn is_swing(rep: &Report) -> bool {
+    matches!(
+        rep.chosen,
+        Some(Candidate {
+            prelude: Prelude::Swing { .. },
             ..
         })
     )
@@ -776,9 +874,10 @@ pub fn decide(
         }
         let mut moves: Vec<Prelude> = PRELUDES.to_vec();
         if cfg.rope {
-            // 绳索跟着跳和走一起排：每个方向先探一次，探出来的落点各打一遍粗网格。
-            // 搜索规模按上限记（每个方向一处落点），实际用到的只少不多。
-            rep.candidates += rope_angles(cfg).count() as u32 * (1 + coarse.len() as u32);
+            // 绳索跟着跳和走一起排：每个方向先探一次、它的每张"荡 + 松手"再各探一次，
+            // 探出来的落点各打一遍粗网格。搜索规模按上限记（每次探路一处落点），
+            // 实际用到的只少不多。
+            rep.candidates += rope_probes(cfg) * (1 + coarse.len() as u32);
             moves.extend(rope_landings(arena, cfg, &mut rep, t0));
         }
         per_prelude.resize(moves.len(), None);
@@ -998,13 +1097,13 @@ fn coarse_grid(state: &State, cfg: &BotConfig) -> Vec<Candidate> {
 /// 一次不被预算截断的搜索最多要推演多少次 —— [`Budget::Nodes`] 数的就是这个。
 ///
 /// 站着打的那一遍整张网格，加上（配置开着前奏时）每个前奏各一遍粗网格，加上
-/// （[`BotConfig::rope`] 也开着时）绳索那一层的**上限**：每个方向探一次，每一处
-/// 互不相同的落点再打一遍粗网格（见 [`rope_landings`] —— 落空和撞在一起的落点
-/// 不打，所以实际用到的只少不多），再加上（前奏和 [`BotConfig::reply`] 都开着时）
-/// 应着那一遍的**上限**：每个决赛着法（站着打的最好一个，加上每个前奏和每处绳索
-/// 落点的最好一个）各把对手的整张网格搜一遍（[`reply_grid`]）。赢不了的决赛者
-/// 不搜（见 [`reply_pass`]）。默认预算必须等于默认配置的这个数
-/// （`tests/bot.rs::the_default_budget_covers_the_default_search`）。
+/// （[`BotConfig::rope`] 也开着时）绳索那一层的**上限**：每个方向探一次、再把它那几张
+/// 荡 + 松手的牌各探一次（[`rope_probes`]），每一处互不相同的落点再打一遍粗网格
+/// （见 [`rope_landings`] —— 落空和撞在一起的落点不打，所以实际用到的只少不多），
+/// 再加上（前奏和 [`BotConfig::reply`] 都开着时）应着那一遍的**上限**：每个决赛着法
+/// （站着打的最好一个，加上每个前奏和每处绳索落点的最好一个）各把对手的整张网格搜
+/// 一遍（[`reply_grid`]）。赢不了的决赛者不搜（见 [`reply_pass`]）。默认预算必须等于
+/// 默认配置的这个数（`tests/bot.rs::the_default_budget_covers_the_default_search`）。
 pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     let plain = candidates(state, cfg).len() as u32;
     if !cfg.preludes {
@@ -1013,7 +1112,7 @@ pub fn search_size(state: &State, cfg: &BotConfig) -> u32 {
     let coarse = coarse_grid(state, cfg).len() as u32;
     // 没有绳索的武器表：这一层什么都不搜（`rope_landings` 一进去就返回）。
     let ropes = if cfg.rope && rope_slot(state).is_some() {
-        rope_angles(cfg).count() as u32
+        rope_probes(cfg)
     } else {
         0
     };
@@ -1136,6 +1235,61 @@ fn reply_pass(
     Some((rank, c, rank.damage - net))
 }
 
+#[cfg(test)]
+#[test]
+fn a_swing_prelude_sends_the_rope_then_the_key_then_the_release() {
+    let said = |p: Prelude| {
+        p.frames(0)
+            .iter()
+            .map(|f| (f.tick, f.kind()))
+            .collect::<Vec<_>>()
+    };
+    // 不按方向键：只甩绳，拉着拉着在第 20 个 tick 按开火松手。
+    assert_eq!(
+        said(Prelude::Swing {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+            dir: 0,
+            grip: 0,
+            release: 20
+        }),
+        vec![
+            (0, Some(IntentKind::UseItem)),
+            (0, Some(IntentKind::Aim)),
+            (0, Some(IntentKind::Fire)),
+            (20, Some(IntentKind::Fire))
+        ]
+    );
+    // 按住右：第 32 个 tick 按下，荡 40 个 tick，第 72 个 tick 松手，同一 tick 松开方向键。
+    let right = Prelude::Swing {
+        weapon: 7,
+        angle: 896,
+        power: u16::MAX,
+        dir: 1,
+        grip: 32,
+        release: 72,
+    }
+    .frames(0);
+    assert_eq!(right.len(), 6);
+    assert_eq!(
+        (right[3].tick, right[3].x, right[3].kind()),
+        (32, 1, Some(IntentKind::Move))
+    );
+    assert_eq!(
+        (right[4].tick, right[4].kind()),
+        (72, Some(IntentKind::Fire))
+    );
+    assert_eq!(
+        (right[5].tick, right[5].x, right[5].kind()),
+        (72, 0, Some(IntentKind::Move))
+    );
+    assert!(
+        right.iter().all(|f| f.slot == 0),
+        "the frames belong to seat 0"
+    );
+}
+
 /// 按字段顺序比较。只有伤害得分相同，位置增益才决定先后。
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct CandidateRank {
@@ -1222,12 +1376,17 @@ fn play(r: &mut Rollout<'_>, c: Candidate, seat: u8, left: &mut u32) -> Score {
 /// 推演的前半段：把前奏的帧喂进去、等虫子落稳（不在飞、不在掉、没按着方向键）。
 ///
 /// 返回 `false` = **没有炮可开了**：回合已经不归 `seat`（超时、掉进水里、摔出世界、
-/// 一局结束），到这一步还在动，或者预算在它落稳之前用完。
+/// 一局结束），到这一步还在动，或者预算在它落稳之前用完。荡 + 松手
+/// （[`Prelude::Swing`]）还多一种：钩子没钩住，或者绳在"松手"那一帧之前就没了 ——
+/// 后面的帧没有意义，而真跑的时候虫子一落稳就会重新想一次、剩下的帧晚些才到，
+/// 那是另一步棋，不是这里推演的这一步。
 ///
 /// 帧按各自的相对 tick 喂，一圈一个 tick —— 走路那一步按下的那一帧在 0、松开在 k，
-/// 中间是空转的 tick；跳只有一帧；绳索那三帧（选绳索、瞄准、开火）都在 0。
+/// 中间是空转的 tick；跳只有一帧；绳索那三帧（选绳索、瞄准、开火）都在 0，荡 + 松手
+/// 的方向键和第二次开火在它们自己的 tick 上。
 fn arrive(r: &mut Rollout<'_>, prelude: Prelude, seat: u8, left: &mut u32) -> bool {
     let frames = prelude.frames(seat);
+    let swings = matches!(prelude, Prelude::Swing { .. });
     let (mut fed, mut at) = (0usize, 0u32);
     while fed < frames.len() {
         if *left == 0 {
@@ -1237,6 +1396,10 @@ fn arrive(r: &mut Rollout<'_>, prelude: Prelude, seat: u8, left: &mut u32) -> bo
         tick(left, r, &frames[fed..fed + n]);
         fed += n;
         at += 1;
+        // 松手那一帧本身就让绳结束，所以只在这一帧之前查。
+        if swings && fed < frames.len() && !on_rope(r.view()) {
+            return false;
+        }
     }
     while *left > 0 && r.view().turn.accepts_from(seat) && mid_prelude(r.view()) {
         tick(left, r, &[]);
@@ -1271,8 +1434,22 @@ fn worm_spot(state: &State) -> Option<(i32, i32)> {
         .map(|w| (i32::from(w.x), i32::from(w.y)))
 }
 
-/// 每个方向的绳各推演一次（只甩绳、等它落稳），留下**互不相同、而且不在出发点**
-/// 的落点，各带着甩它的那一步前奏。
+/// 当前轮到的那只虫子还挂在绳上吗。
+fn on_rope(state: &State) -> bool {
+    state
+        .worms
+        .get(state.turn.worm as usize)
+        .is_some_and(|w| w.flying == FLY_ROPE)
+}
+
+/// 绳索那一层一共探多少次路：每个方向一根不荡的绳，加上 [`SWINGS`] 里每一张荡 + 松手
+/// 的牌。[`search_size`] 按它算上限。
+fn rope_probes(cfg: &BotConfig) -> u32 {
+    rope_angles(cfg).count() as u32 * (1 + SWINGS.len() as u32)
+}
+
+/// 每个方向的绳各推演几次（只甩绳、荡、松手，等它落稳），留下**互不相同、而且不在
+/// 出发点**的落点，各带着甩它的那一步前奏。
 ///
 /// 一次推演就知道一根绳把虫子带到哪儿，而在落点上把粗网格打一遍要一百次 ——
 /// 所以先探路，再只给值得看的落点付那一遍。不留的：
@@ -1283,6 +1460,9 @@ fn worm_spot(state: &State) -> Option<(i32, i32)> {
 ///   重新搜的；
 /// - **回合没了，或者没等到落稳**：淹死、摔出世界、超时，或者预算用完 —— 这一步
 ///   没有炮可开，它的账不会好过站着打。
+///
+/// 先探不荡的那几根（每个方向一根），再探荡 + 松手的牌（[`SWINGS`]，每个方向几张）——
+/// 同分时先看过的赢，不荡的绳排在前面和以前一样。
 ///
 /// 每探一次算一个节点（[`Report::nodes`]），预算在每一次之前查。
 fn rope_landings(
@@ -1297,17 +1477,29 @@ fn rope_landings(
     };
     let mut spots: Vec<(i32, i32)> = worm_spot(arena.view()).into_iter().collect();
     let mut out = Vec::new();
-    for angle in rope_angles(cfg) {
+    let plain = rope_angles(cfg).map(|angle| Prelude::Rope {
+        weapon,
+        angle,
+        power: u16::MAX,
+    });
+    let swings = rope_angles(cfg).flat_map(|angle| {
+        SWINGS
+            .iter()
+            .map(move |&(dir, grip, release)| Prelude::Swing {
+                weapon,
+                angle,
+                power: u16::MAX,
+                dir,
+                grip,
+                release,
+            })
+    });
+    for prelude in plain.chain(swings) {
         if exhausted(cfg.budget, rep.nodes, t0) {
             rep.budget_exhausted = true;
             break;
         }
         rep.nodes += 1;
-        let prelude = Prelude::Rope {
-            weapon,
-            angle,
-            power: u16::MAX,
-        };
         let landed = arena.rollout(|r| {
             let mut left = cfg.max_rollout_ticks.max(1);
             arrive(r, prelude, seat, &mut left)

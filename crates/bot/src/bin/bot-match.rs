@@ -6,7 +6,7 @@
 //! match    map 0xa17e0001  bot seat 1  winner team  1  turns   7  nodes   5312  unknown   0  OK
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
-//! preludes  31 moves, 0 ropes, in 0 of 8 matches, 0 passes
+//! preludes  31 moves, 0 ropes (0 swings), in 0 of 8 matches, 0 passes
 //! walled    12 turn starts: standing 9, move 2, rope-only 1, nothing 0; roped 1 (1 of the rope-only)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
@@ -405,6 +405,8 @@ fn main() {
     let mut preludes = 0u32;
     let mut ropes = 0u32;
     let mut rope_matches = 0u32;
+    // 其中几次是荡 + 松手（`driver::Outcome::swings`）。
+    let mut swings = 0u32;
     // 其中有几次决策是动完之后主动结束回合（`driver::Outcome::passes`）。
     let mut passes = 0u32;
     // `--walled`：bot 每个回合开始的决策按 [`driver::Reach`] 分类的合计。
@@ -436,6 +438,7 @@ fn main() {
             tiles_peak = tiles_peak.max(o.tiles_peak);
             preludes += o.preludes;
             ropes += o.ropes;
+            swings += o.swings;
             rope_matches += u32::from(o.ropes > 0);
             passes += o.passes;
             for f in &o.log {
@@ -502,7 +505,9 @@ fn main() {
     );
     // 先动了几步、其中几次是绳索。没有判定词：它是"要量的数"（同 `bot-seat`
     // 收场那几行）。
-    println!("preludes  {preludes} moves, {ropes} ropes, in {rope_matches} of {matches} matches, {passes} passes");
+    println!(
+        "preludes  {preludes} moves, {ropes} ropes ({swings} swings), in {rope_matches} of {matches} matches, {passes} passes"
+    );
     // 没有判定词：它是"要量的数"。`roped` 是第一步就甩了绳的次数（不管分类），
     // 括号里是其中有多少次发生在"只有绳索打得到"的位置上。
     if walled {

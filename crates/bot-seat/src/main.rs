@@ -97,9 +97,14 @@ const POWER_LEVELS: u16 = 3;
 const TARGET_COLUMNS: u16 = 8;
 
 /// 被一根绳拉最长要多少 tick：满力度的钩子够 320 像素，虫子每 tick 被拉 4 像素
-/// （`sim::worm`）。开着 `--rope` 时，只有回合里剩下的时间装得下"这一段 + 开火
-/// 那一次决策的提前量"的那些决策才搜绳索。
-const ROPE_TRAVEL_TICKS: u32 = 320 / 4;
+/// （`sim::worm`）；荡 + 松手（`bot::Prelude::Swing`）的牌更久，最晚的一张到
+/// [`bot::swing_release_latest`] 才松手，取两者里大的那个。开着 `--rope` 时，只有回合里
+/// 剩下的时间装得下"这一段 + 开火那一次决策的提前量"的那些决策才搜绳索。
+const ROPE_TRAVEL_TICKS: u32 = if 320 / 4 > bot::swing_release_latest() {
+    320 / 4
+} else {
+    bot::swing_release_latest()
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -697,6 +702,23 @@ fn a_rope_is_searched_only_when_asked_for_and_only_early_in_the_turn() {
     );
     assert!(prelude_fits(earliest + 1, ROPE_TRAVEL_TICKS));
     assert!(!prelude_fits(earliest, ROPE_TRAVEL_TICKS));
+}
+
+#[cfg(test)]
+#[test]
+fn the_rope_travel_estimate_covers_the_latest_swing_release() {
+    // 荡 + 松手（`bot::Prelude::Swing`）最晚的一张牌比一根不荡的绳拉完还晚才松手；
+    // 只按拉动的时长去卡，这一张牌会在回合快结束时被选中，然后被回合超时截断 ——
+    // 这一回合的射击就白丢了。
+    assert!(
+        bot::swing_release_latest() > 320 / 4,
+        "the swings release before a plain pull would end"
+    );
+    assert!(
+        ROPE_TRAVEL_TICKS >= bot::swing_release_latest(),
+        "ROPE_TRAVEL_TICKS = {ROPE_TRAVEL_TICKS}, latest swing release = {}",
+        bot::swing_release_latest()
+    );
 }
 
 fn report(a: &Args, n: &Notice, fails: &mut Vec<String>) {
