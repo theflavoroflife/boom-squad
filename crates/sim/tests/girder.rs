@@ -3,9 +3,10 @@
 //! 场景是一块平地：`golden::setup` 之后把地形换成整块地板（`y >= FLOOR_Y`），虫子落下来
 //! 都站在同一条线上。平地上"钢梁落在哪"是算得出来的；起伏地图上它要跟着地表走。
 
+use sim::content::ContentError;
 use sim::event::{EventKind, EventSink};
 use sim::state::State;
-use sim::step::{sim_step, sim_step_speculative};
+use sim::step::{girder_target, sim_step, sim_step_speculative};
 use sim::terrain::{Rect, Terrain, TH, TW};
 use sim::turn::TurnPhase;
 use sim::undo::tile_of;
@@ -39,18 +40,24 @@ impl H {
             log: Vec::new(),
         };
         // 第 0 tick 开第一个回合；再走够让虫子都落到地板上站稳。
-        for _ in 0..200 {
-            h.step(&[]);
-            let busy =
-                h.st.worms
-                    .iter()
-                    .any(|w| w.alive != 0 && (w.falling != 0 || w.flying != 0));
-            if !busy && h.st.turn.phase() == Some(TurnPhase::Aiming) {
-                break;
+        h.settle();
+        h
+    }
+    /// 走到瞄准相位、没有虫子在掉或在飞为止。开局（Settling → 第一个回合）和每一回合
+    /// 用掉之后（Settling → 换手）都走这条路。
+    fn settle(&mut self) {
+        for _ in 0..300 {
+            self.step(&[]);
+            let busy = self
+                .st
+                .worms
+                .iter()
+                .any(|w| w.alive != 0 && (w.falling != 0 || w.flying != 0));
+            if !busy && self.st.turn.phase() == Some(TurnPhase::Aiming) {
+                return;
             }
         }
-        assert_eq!(h.st.turn.phase(), Some(TurnPhase::Aiming));
-        h
+        panic!("300 tick 之后还没回到瞄准相位：{:?}", self.st.turn.phase());
     }
     fn step(&mut self, inputs: &[InputFrame]) {
         self.ev.clear();
@@ -76,6 +83,50 @@ impl H {
             .map(|(_, e)| e.carved_rect())
             .collect()
     }
+}
+
+/// 当前虫子（席位 = 它的队伍）朝左（512）铺一根 `weapon`，然后走到下一个回合的瞄准相位。
+/// 返回铺没铺成；没铺成的话地形一个字节都不许动。
+fn place_and_move_on(h: &mut H, weapon: u16, power: u16) -> bool {
+    let (w, team) = h.me();
+    let beam = h.st.weapons.get(weapon);
+    let rect = beam
+        .girder_rect(h.st.worms[w].centre_fx(), 512, power)
+        .expect("目标点在世界里");
+    assert!(
+        !sim::worm::any_body_in(&h.st.worms, rect),
+        "场景前提：这根钢梁压到了虫子（{rect:?}）"
+    );
+    let before = h.st.terrain;
+    h.step(&shoot_left(team, weapon, power));
+    let placed = h.st.turn.fired == 1;
+    if !placed {
+        assert!(
+            bytemuck::bytes_of(&h.st.terrain) == bytemuck::bytes_of(&before),
+            "没铺成却动了地形"
+        );
+        assert_eq!(
+            h.st.turn.phase(),
+            Some(TurnPhase::Aiming),
+            "没铺成却消耗了回合"
+        );
+    }
+    h.settle();
+    placed
+}
+
+/// 当前虫子什么都不做，把回合交出去。
+fn pass(h: &mut H) {
+    let (_, team) = h.me();
+    h.step(&[InputFrame::end_turn(0, team)]);
+    h.settle();
+}
+
+/// 换一份内容（先验后装，装不进去就 panic）。
+fn recontent(st: &mut State, text: &str) {
+    let mut c = st.content();
+    sim::content::apply_content_text(&mut c, text).unwrap();
+    st.set_content(&c).unwrap();
 }
 
 /// 敌意预填的撤销日志：全 `0xFF`（和 `tests/speculation.rs` 同一个做法）。
@@ -290,12 +341,99 @@ fn a_girder_placed_in_speculation_rolls_back() {
         undo.is_tile_dirty(tile_of(rect.x0 as usize, rect.y0 as usize)),
         "钢梁压到的瓦片不在脏集合里"
     );
+    assert_eq!(h.st.girders_used[0], 1, "投机那一步没记上用掉的一根");
     assert!(undo.rollback(&mut h.st));
     assert!(
         bytemuck::bytes_of(&h.st.terrain) == bytemuck::bytes_of(&before),
         "回滚之后地形没还原"
     );
     assert_eq!(h.st.turn.fired, 0, "回滚之后回合状态没还原");
+    assert_eq!(h.st.girders_used[0], 0, "回滚之后用掉的根数没还原");
+}
+
+/// 每队一局只有几根钢梁（默认 3）。第 4 根铺不下去 —— 和出界、压到虫子同一条规则：
+/// 不算开火、回合不消耗、地形不动；预览（`girder_target`）也说铺不下。另一队的根数
+/// 是另一队自己的。回合顺序是槽 0、1、4、5、8、9、12、13（队伍交错）。
+#[test]
+fn a_team_runs_out_of_girders() {
+    let mut h = H::new();
+    assert_eq!(h.st.weapons.get(8).fuse, 3, "默认每队 3 根");
+    assert_eq!(h.st.girders_used, [0; 4]);
+
+    // 队 0 的第一、二只虫子（槽 0、4）各铺一根，中间队 1 把回合交出去。
+    for (i, slot) in [0usize, 4].into_iter().enumerate() {
+        assert_eq!(h.me().0, slot, "回合顺序不对");
+        assert!(
+            place_and_move_on(&mut h, 8, 32_768),
+            "队 0 的第 {} 根没铺成",
+            i + 1
+        );
+        assert_eq!(h.st.girders_used, [i as u16 + 1, 0, 0, 0]);
+        assert_eq!(h.me().0, slot + 1, "下一回合该轮到队 1");
+        pass(&mut h);
+    }
+    // 队 0 的第 3 根（槽 8），接着队 1（槽 9）也铺一根：它的池和队 0 的分开数。
+    assert_eq!(h.me().0, 8);
+    assert!(place_and_move_on(&mut h, 8, 32_768), "队 0 的第 3 根没铺成");
+    assert_eq!(h.st.girders_used, [3, 0, 0, 0]);
+    assert_eq!(h.me().0, 9);
+    assert!(place_and_move_on(&mut h, 8, 32_768));
+    assert_eq!(h.st.girders_used, [3, 1, 0, 0]);
+
+    // 队 0 的第 4 根：几何上是一块合法的落点，但根数用完了。
+    assert_eq!(h.me().0, 12);
+    let (w, team) = h.me();
+    let beam = h.st.weapons.get(8);
+    assert!(
+        beam.girder_rect(h.st.worms[w].centre_fx(), 512, 32_768)
+            .is_some(),
+        "场景前提：这该是一块合法的落点"
+    );
+    assert!(
+        girder_target(&h.st, w, beam, 512, 32_768).is_none(),
+        "根数用完了，预览不该说能铺"
+    );
+    let before = h.st.terrain;
+    h.step(&shoot_left(team, 8, 32_768));
+    assert_eq!(h.st.turn.fired, 0, "没铺下去却算开过火了");
+    assert_eq!(h.st.turn.phase(), Some(TurnPhase::Aiming), "回合不该被消耗");
+    assert_eq!(h.st.girders_used, [3, 1, 0, 0], "没铺成却记了一根");
+    assert!(
+        bytemuck::bytes_of(&h.st.terrain) == bytemuck::bytes_of(&before),
+        "地形动了"
+    );
+}
+
+/// 每队几根是内容：`weapon.8.fuse` / `weapon.9.fuse` 改成 2 就是 2 根，改成 0 是不限
+/// （用掉的根数照样记）。
+#[test]
+fn the_girder_count_is_content() {
+    let mut h = H::new();
+    recontent(&mut h.st, "weapon.8.fuse = 2\nweapon.9.fuse = 2");
+    assert!(place_and_move_on(&mut h, 8, 32_768));
+    pass(&mut h);
+    assert!(place_and_move_on(&mut h, 9, 32_768));
+    pass(&mut h);
+    assert!(!place_and_move_on(&mut h, 8, 32_768), "第 3 根铺成了");
+    assert_eq!(h.st.girders_used[0], 2);
+
+    let mut h = H::new();
+    recontent(&mut h.st, "weapon.8.fuse = 0\nweapon.9.fuse = 0");
+    for _ in 0..4 {
+        assert!(place_and_move_on(&mut h, 8, 32_768), "不限量的钢梁没铺成");
+        pass(&mut h);
+    }
+    assert_eq!(h.st.girders_used[0], 4, "0 = 不限，四只虫子各铺一根");
+}
+
+/// 两把钢梁写着不同的根数：装不进去。每队共用一个池，"几根"只能有一个数。
+#[test]
+fn girder_weapons_must_agree_on_the_count() {
+    let mut st = bytemuck::zeroed_box::<State>();
+    golden::setup(&mut st);
+    let mut c = st.content();
+    sim::content::apply_content_text(&mut c, "weapon.9.fuse = 2").unwrap();
+    assert_eq!(st.set_content(&c), Err(ContentError::BadWeapon(9)));
 }
 
 /// 钢梁的尺寸是内容：`weapon.8.blast_r` / `blast_core` 改了，铺出来的钢梁跟着变。

@@ -46,7 +46,7 @@ pub const SEGMENT_NAMES: [&str; SEGMENTS] = [
     "content",
     "worms",
     "projectiles",
-    "water+rope+reserved",
+    "water+rope+girders+reserved",
     "terrain",
 ];
 
@@ -60,10 +60,18 @@ const WEAPONS_END: usize =
 const WORMS_END: usize = WEAPONS_END + core::mem::size_of::<Worm>() * MAX_WORMS;
 const PROJ_END: usize =
     WORMS_END + core::mem::size_of::<crate::state::Projectile>() * MAX_PROJECTILES;
-// `water`（4 字节）+ 绳索的钩点和绳长（12 字节）+ `reserved`：一段。没有水、没有虫子
-// 挂在绳上的时候这里全是 0。
-const RESERVED_END: usize =
-    PROJ_END + 4 + core::mem::size_of::<crate::fx::Vec2>() + 4 + RESERVED_BYTES;
+// `water`（4 字节）+ 绳索的钩点和绳长（12 字节）+ 每队用掉的钢梁根数（8 字节）+
+// `reserved`：一段。没有水、没有虫子挂在绳上、没铺过钢梁的时候这里全是 0。
+//
+// 逐字段写出来，和 `tests/determinism.rs` 里那条布局等式同一个理由：从 `reserved`
+// 里拿字节给新字段的那天，这里要以"少算了一段"的样子变红 —— 2026-12-16 钢梁限量
+// 那一刀漏了 8 个字节，`terrain` 段提前 8 字节开始，是钉住的地形段哈希抓到的。
+const RESERVED_END: usize = PROJ_END
+    + 4
+    + core::mem::size_of::<crate::fx::Vec2>()
+    + 4
+    + 2 * crate::worm::MAX_TEAMS
+    + RESERVED_BYTES;
 
 /// 分段的字节边界。**这是唯一的一份** —— [`hash_segments`] 也读它。
 ///

@@ -24,10 +24,11 @@
 
 use sim::content::{apply_content_text, Content};
 use sim::fx::Vec2;
+use sim::step::girder_target;
 use sim::trig::Angle;
 use sim::view::{ProjView, WormView, MAX_PROJ_VIEW};
 use sim::weapon::MAX_WEAPONS;
-use sim::worm::{any_body_in, MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
+use sim::worm::{MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
 use sim::{
     golden, hash, render_view, sim_step, sim_step_speculative, Event, EventSink, InputFrame, Rect,
     RenderView, ReplayHeader, Scratch, SimSpec, State, Turn, UndoLog,
@@ -785,12 +786,13 @@ pub unsafe extern "C" fn sim_carved_rect(ev: *const Event, out: *mut Rect) -> i3
 /// 钢梁会铺在哪、铺不铺得下去 —— 壳画预览用。
 ///
 /// `weapon` / `aim` / `power` 由壳给，不从 `State.turn` 读：预览要跟着玩家**已经请求过**的
-/// 角度和力度走（那 100 ms，见 `sim-dev` 的 `controls.rs`）。本体是 `sim::Weapon::girder_rect`
-/// 和 `sim::worm::any_body_in` —— 和 `step.rs::fire_girder` 铺下去的是同一块，壳不自己算
-/// （§4.1）：自己算的话差一格的症状是"预览画在岸上、钢梁铺在水里"。
+/// 角度和力度走（那 100 ms，见 `sim-dev` 的 `controls.rs`）。本体是 `sim::step::girder_target`
+/// —— 和 `step.rs::fire_girder` 铺下去的是同一个判断，壳不自己算（§4.1）：自己算的话
+/// 差一格的症状是"预览画在岸上、钢梁铺在水里"，漏一条规则的症状是"预览是实线的、按开火
+/// 却没铺"。
 ///
-/// 返回 `1` = 铺得下去，`out` 是那块矩形；`0` = 是钢梁但这个落点铺不下去
-/// （出界：`out` 是空矩形；压着虫子：`out` 仍是那块矩形，壳画成虚线）；
+/// 返回 `1` = 铺得下去，`out` 是那块矩形；`0` = 是钢梁但此刻铺不下去（这一队的根数用完了、
+/// 出界、压着虫子）：`out` 是几何上的那块矩形（出界则是空矩形），壳画成虚线；
 /// [`ERR_NOT_GIRDER`] = 这个槽位不是钢梁。
 ///
 /// # Safety
@@ -812,15 +814,22 @@ pub unsafe extern "C" fn sim_girder_rect(
     if !w.girder() {
         return ERR_NOT_GIRDER;
     }
-    let Some(worm) = s.worms.get(s.turn.worm as usize) else {
+    let cur = s.turn.worm as usize;
+    if s.worms.get(cur).is_none() {
         return 0;
-    };
-    match w.girder_rect(worm.centre_fx(), aim, power) {
+    }
+    match girder_target(s, cur, w, aim, power) {
         Some(r) => {
             *out = r;
-            i32::from(!any_body_in(&s.worms, r))
+            1
         }
-        None => 0,
+        // 铺不下去：矩形照样给（出界的话 `girder_rect` 给 `None`，`out` 留空），壳画成虚线。
+        None => {
+            *out = w
+                .girder_rect(s.worms[cur].centre_fx(), aim, power)
+                .unwrap_or(Rect::EMPTY);
+            0
+        }
     }
 }
 

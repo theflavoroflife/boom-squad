@@ -6,12 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `0f327bd`（只有文档，
-   2026-12-16 推送），GitHub Actions 对它**全绿**（第 26 次运行，7 个作业，闸表作业 4 分 40 秒，
-   见 §3）；它记的 `18a17bb`（bot 学会荡、松手，`sim` 没动、golden 不变，见 §5）也是全绿
-   （第 25 次运行，闸表 42 条 4 分 43 秒）。本地 `main` 比远端多一刀**钢梁**（槽 8 横放、槽 9 竖放，
-   `sim` 和武器表变了，golden → `0x7f41785cfe055599`，见 §4、§5；**没有推送**，远端还没有在这个
-   golden 上跑过）。再往前 `7ff5461`（绳索第二版）全绿时 golden 是 `0xd0c2a225e4a2e119`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `bf928cc`（**钢梁**，槽 8 横放、
+   槽 9 竖放，2026-12-16 推送），GitHub Actions 对它**全绿**（第 27 次运行，7 个作业，闸表作业
+   4 分 42 秒，见 §3）；它记的 `0f327bd`（只有文档）和 `18a17bb`（bot 学会荡、松手）也分别是
+   全绿（第 26 次运行闸表 4 分 40 秒、第 25 次 4 分 43 秒）。本地 `main` 比远端多一刀**钢梁每队
+   限量**（`fuse` = 每队一局几根，默认 3；`State` 的 `reserved` 里拿了 8 个字节记用掉的根数，
+   golden → `0xa063c1d6cb693739`，见 §4、§5；**没有推送**，远端还没有在这个 golden 上跑过）。
+   再往前 `7ff5461`（绳索第二版）全绿时 golden 是 `0xd0c2a225e4a2e119`
    （第 23 次运行，12 格矩阵和 Windows 列的 C# 桥都在它上）；`c1277e1` 红过一条 —— 闸表写死了
    席位号，不是代码的问题，已在 `5d05717` 修掉（§3、§6 第 19 条）。工作区是干净的（每一次改动都
    已经提交）。
@@ -26,7 +27,7 @@
    也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `0f327bd`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
+   完整闸表。远端全绿到 `bf928cc`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
 
 ## 1. 项目一句话
@@ -47,7 +48,7 @@
 | 目录 | 是什么 | 语言 |
 |---|---|---|
 | `crates/sim` | **全部游戏规则**。`no_std`、Q16.16 定点、零浮点。`State` 是一块 `Pod` 内存（531,504 B）。内容（武器表 + 规则表）在 `content.rs` / `rules.rs` | Rust |
-| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 62 个 | Rust |
+| `crates/sim-ffi` | sim 的 C ABI（编成 wasm 给 Go 服务端用），导出 63 个 | Rust |
 | `crates/sim-dev` | 开发窗口（minifb）：热座（可用 `--rules`、`--islands`）、`--connect`、`--match`、`--replay`，画的是几何图形 | Rust |
 | `crates/sim-check` | 确定性矩阵的一格 | Rust |
 | `crates/roomnet` | 锁步客户端协议 + `room-check`（原生客户端）+ 排队 / 登录（std-only HTTP） | Rust |
@@ -82,7 +83,7 @@ Claude Code 会，见 §6 第 1 条），验证类命令要绕过它（`rtk prox
 # Rust
 cargo fmt --all -- --check
 cargo clippy --all-targets --workspace -- -D warnings ; echo $?
-cargo test                                   # 2026-12-16：243 过、2 忽略
+cargo test --workspace                       # 2026-12-16：246 过、2 忽略（钢梁限量那一刀之后）
 
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
@@ -184,12 +185,29 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   第 42 条那一局里 bot 选没选荡的牌日志里看不出来（`ropes` 不分牌）。
 - **2026-12-16，`0f327bd`（只有文档，记的是上一轮）在 GitHub Actions 上全绿**（7 个作业，
   第 26 次运行）：闸表作业 4 分 40 秒。这一轮没有改代码，闸表日志里的数没有去读。
-- 2026-12-16 钢梁（本地提交，**还没有推送**）：本机整表 **42 条**全过（4 分 37 秒；golden
+- 2026-12-16 钢梁（本地提交 `bf928cc`）：本机整表 **42 条**全过（4 分 37 秒；golden
   `0x7f41785cfe055599`，`3way` / `mixed` / `stamp-tick` / `spoof-seat` / `ticketed` / `match-pair` /
   `acct-play` 都在它上；第 39 条两席最大决策耗时 46 / 43 ms、思考后最多落后 17 / 17 tick；
   第 41 条 83 / 76 ms、35 / 35 tick；第 42 条 63 / 46 ms、0 tick，2,076 tick，`ropes c0=2 c1=0`，
   回放到 `0x793b0299985b24b4`）。bot 不用钢梁（`grid()` 跳过它），bot 那几局和上一轮不是同一局
   只是因为决策落在的 tick 不一样。
+- **2026-12-16，`bf928cc`（钢梁）在 GitHub Actions 上全绿**（7 个作业，第 27 次运行）：fmt + clippy
+  08:57:05→08:57:26Z；闸表作业 08:57:05→09:01:47Z（**4 分 42 秒**），**42 条**全过，闸表日志里
+  7 处 golden 都是 `0x7f41785cfe055599`、旧哈希 0 处；第 39 条两席最大决策耗时 46 / 45 ms、思考后
+  最多落后 17 / 17 tick，2,575 tick，`moved c0=2 c1=2`，终局哈希 `0x4cd32ab1d789ff7a`；第 41 条
+  73 / 66 ms、29 / 29 tick，1,711 tick，`answered c0=5/1 c1=1/1`，`0xe64b9accf4495868`；第 42 条
+  60 / 47 ms、0 tick（想完那一刻 23 / 17 tick），2,070 tick，`ropes c0=2 c1=0`，
+  `0xd43ffd392e85b65e`；Windows 原生列 08:57:05→08:58:45、wasm 08:57:05→08:57:34、Apple
+  08:57:06→08:58:14、Linux 08:57:05→08:57:57、矩阵 08:58:49→08:58:52（这几个作业的日志这次
+  没有逐行读，只看了作业是绿的）。
+- 2026-12-16 钢梁每队限量（本地提交，**还没有推送**）：本机整表 **42 条**全过（4 分 49 秒；golden
+  `0xa063c1d6cb693739`，`3way` / `mixed` / `stamp-tick` / `spoof-seat` / `ticketed` / `match-pair` /
+  `acct-play` 都在它上，闸表日志里 7 处新哈希、旧哈希 0 处；第 39 条两席最大决策耗时 45 / 40 ms、
+  思考后最多落后 17 / 17 tick，2,557 tick，`moved c0=2 c1=2`，回放到 `0xc01a124d4ac2886d`；
+  第 41 条 72 / 61 ms、29 / 29 tick，1,705 tick，`answered c0=5/1 c1=1/1`，`0x0a89efb33a63522e`；
+  第 42 条 54 / 39 ms、0 tick（想完那一刻 23 / 17 tick），2,064 tick，`ropes c0=2 c1=0`，
+  `0x2a1fefd355ed27d0`）。bot 不用钢梁，bot 那几局和上一轮不是同一局只是因为决策落在的
+  tick 不一样。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -214,18 +232,28 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
    一变，闸表里 `TURNS` / `REJOIN_AT` / `CMP_AT` 都要重新确认
 5. 跑 §3 的确定性三件套 + 闸表
 
-当前值（2026-12-16 核对过）：`M0_HASH = 0x7f41785cfe055599`，内容指纹 `0x0e7a4d3c287f0f06`，
+**从 `State.reserved` 里拿字节给新字段**（`State` 大小不变的那条路）有三处要一起动，少一处
+都是绿的测试配上错的数：`state.rs` 里的布局等式和 `RESERVED_BYTES`、
+`tests/determinism.rs::state_has_no_implicit_padding` 里的等式、**`hash.rs` 的 `RESERVED_END`**
+（分段边界是逐字段手算的，漏了新字段就有一段错位 —— 2026-12-16 钢梁限量那一刀漏了它，
+`terrain` 段提前 8 字节开始，布局等式和"分段盖满"两条测试都没红，是钉住的地形段哈希
+`goldens_pinned_segment_hashes_are_the_real_ones` 抓到的，§6 第 23 条）。
+
+当前值（2026-12-16 核对过）：`M0_HASH = 0xa063c1d6cb693739`，内容指纹 `0x31b729e47e5ec386`，
 `State` = 531,504 B，`SIM_VERSION = 3`（`Welcome` 带内容，360 B），FFI 导出 63 个（多了
 `sim_girder_rect`）。剧本 17 条，录像 468 字节（128 头 + 17 × 20）。
-最近一次变更是**钢梁进了武器表**（槽 8 横放、槽 9 竖放；剧本没动，这一局没用它，变的只是
-内容指纹；时间线没变、闸表三个数不用动）。再往前是绳索第二版（荡、松手）：规则表最后一个
-保留位变成了 `rope_pump`，`State` 的 `reserved` 里拿了 12 个字节给钩点和绳长；剧本里那根绳
-不荡、不松手，走的还是第一版那条路（把 `ROPE_PUMP` 临时改成 0，哈希就回到 `0x2ac4c55ea3739a9a`）。
+最近一次变更是**钢梁每队限量**（两把钢梁的 `fuse` 从 0 写成 3；`State` 的 `reserved` 里拿了
+8 个字节给 `girders_used: [u16; 4]`，`RESERVED_BYTES` 172 → 164；剧本没动，这一局没用钢梁，
+变的只是内容指纹和布局；时间线没变、闸表三个数不用动）。再往前是钢梁进了武器表（槽 8 横放、
+槽 9 竖放）、绳索第二版（荡、松手）：规则表最后一个保留位变成了 `rope_pump`，`State` 的
+`reserved` 里拿了 12 个字节给钩点和绳长；剧本里那根绳不荡、不松手，走的还是第一版那条路
+（把 `ROPE_PUMP` 临时改成 0，哈希就回到 `0x2ac4c55ea3739a9a`）。
 再往前是剧本的回合 4 多了一次甩绳（只变了这一局）。
 **规则表满了**：`Rules` 的最后一个保留位已经用掉，再加规则参数要把 `Rules` / `Content`
 和 Go 侧的 `ContentBytes = 320` 一起变大。**武器的 8 个标志位也用满了**（风、弹跳、集束、空袭、
 传送、绳索、钢梁、钢梁竖放）：再加一种武器类型，要把 `Weapon` 的 `_pad` 变成第二组标志位
-（`Weapon` 还是 16 字节；`MAX_WEAPONS = 16` 还剩 6 个空槽）。bot 那几刀不碰 `sim`。
+（`Weapon` 还是 16 字节；`MAX_WEAPONS = 16` 还剩 6 个空槽）。**`reserved` 还剩 164 字节。**
+bot 那几刀不碰 `sim`。
 
 **改了协议（`Welcome` / `Hello` 等载荷）之后**：`SIM_VERSION` 在三个地方 ——
 `crates/sim/src/lib.rs`、`worms/msg.go` 的 `SimVersion`、`hosts/wazero-ffi/main.go` 的
@@ -407,8 +435,30 @@ TDD：`tests/girder.rs` 6 条，先红（方法不存在）后绿 —— 横放 
 `go vet` + `WORMS_REQUIRE_WASM=1 go test`、确定性三件套（`sim-check` 三格 + golden 都是
 `0x7f41785cfe055599`，内容段 `0x0e7a4d3c287f0f06`；`wazero-check` 三格 MATCH；`wazero-ffi -v`
 63 个导出、golden 一致；`roomd -sizes` 63 个导出、镜像一致）、重编 wasm 和 release 的
-`room-check` / `bot-seat` 之后闸表 42 条全过（数字见 §3）。**没有推送**，远端还没有在这个
-golden 上跑过。跳过的验证见下面「欠下的验证」。
+`room-check` / `bot-seat` 之后闸表 42 条全过（数字见 §3）。已推送为 `bf928cc`，GitHub Actions
+第 27 次运行全绿（§3）。跳过的验证见下面「欠下的验证」。
+
+**钢梁每队限量**（2026-12-16；说明见 `README.md`「钢梁」里的「每队限量」）：每队一局默认 **3 根**，
+横放、竖放共用。数量写在两把钢梁的 `fuse` 里（原来对钢梁没有意义，是 0；`weapon.8.fuse = 5` /
+`weapon.9.fuse = 5`，0 = 不限），`Content::validate` 要求所有钢梁的 `fuse` 相同，否则
+`BadWeapon`（每队共用一个池，"几根"只能有一个数）。用掉的根数记在 `State.girders_used:
+[u16; MAX_TEAMS]`，从 `reserved` 里拿了 8 个字节（`RESERVED_BYTES` 172 → 164，`State` 还是
+531,504 B；撤销日志拷整个非地形头部，所以投机模拟里铺的钢梁回滚后根数也还原）。
+`State::has_girder_left(team, w)` 是唯一的判断；"能不能铺"收成一个函数 `step::girder_target`
+（根数、出界、压虫子三条），`fire_girder` 和 FFI `sim_girder_rect` / sim-dev 预览都只问它，
+于是预览画虚线框的那一下和开火被拒是同一个判断。选武器不受限（和经典一样），只在铺的
+那一刻数。分段哈希那一段改名 "water+rope+girders+reserved"。TDD：`tests/girder.rs` 加了 3 条
+（先红：`girders_used` / `girder_target` 不存在）—— 队 0 铺满 3 根后第 4 根不铺、不消耗回合、
+预览也说铺不下、队 1 的根数另算；几根是内容（2 就是 2 根，0 不限）；两把钢梁写的数不一样
+装不进去；回滚那条多断言了根数还原。踩了一个坑：`hash.rs` 的 `RESERVED_END` 没加新字段，
+`terrain` 段错位 8 字节，是钉住的地形段哈希抓到的（§4、§6 第 23 条）。golden →
+`0xa063c1d6cb693739`，内容指纹 → `0x31b729e47e5ec386`，剧本没动。在本机验证了：
+`cargo test --workspace` 全过、`clippy -D warnings` 零警告、`go vet` + `WORMS_REQUIRE_WASM=1
+go test`、确定性三件套（`sim-check` 三格 + golden 都是 `0xa063c1d6cb693739`，内容段
+`0x31b729e47e5ec386`，地形段 `0xd4794ac565eea0c2` 没变；`wazero-check` 三格 MATCH；`wazero-ffi -v`
+63 个导出、golden 一致；`roomd -sizes` 镜像一致）、重编 wasm 和 release 的 `room-check` /
+`bot-seat` 之后闸表（数字见 §3）。**没有推送**，远端还没有在这个 golden 上跑过。跳过的验证
+见下面「欠下的验证」。
 
 **bot 学会荡、松手**（2026-12-16；说明见 `README.md`「绳索（默认关）」里的「荡 + 松手」）：绳索前奏
 多了第二种 `Prelude::Swing { weapon, angle, power, dir, grip, release }`：tick 0 照旧甩绳，`grip` 那一帧
@@ -598,12 +648,13 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   `driver::reach` 只探不荡的绳（"只有荡才过得去"的位置没有数过）；默认网格和 `--rope --reply`
   没有重量；第 42 条（wasm + `bot-seat --rope`）那一局里 bot 选没选荡的牌没有看，所以
   **wasm 那两列跑没跑过 `Worm::swing` 仍然不知道**。
-- 钢梁（2026-12-16；清单在 `README.md`「钢梁 → 待验证」）：`tests/girder.rs` 的 6 条没有做变异
+- 钢梁（2026-12-16；清单在 `README.md`「钢梁 → 待验证」）：`tests/girder.rs` 的 9 条没有做变异
   验证；golden 剧本里没有钢梁，**wasm 那两列一次都没跑过 `fire_girder`**；**没有人在 `sim-dev`
   的窗口里实际放过一次**（预览框和按键 `8` / `9` 只写了、没看过）；数值（够得到 160 像素、长 31、
-  厚 5）是占位手感值；没有每队限量；钢梁和水的关系没有定义（水面以下也能铺，铺了也没用，站上去
-  照样淹死）；`sim_girder_rect` 这个 FFI 导出只验了"存在、`roomd -sizes` 数得进去"，没有宿主
-  调过它（`sim-dev` 直接调的 Rust 函数）。
+  厚 5）是占位手感值；每队 3 根也是占位，没打过一局看够不够；**宿主看不到剩余根数**
+  （`RenderView` 里没有 `girders_used`，sim-dev 里也没显示）；钢梁和水的关系没有定义（水面以下
+  也能铺，铺了也没用，站上去照样淹死）；`sim_girder_rect` 这个 FFI 导出只验了"存在、
+  `roomd -sizes` 数得进去"，没有宿主调过它（`sim-dev` 直接调的 Rust 函数）。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -685,6 +736,13 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     （那一段写的是 2026-12-15 的事实，不该改），已改回。文档里的哈希分两种：**当前值**（示例
     输出、闸表的 `GOLDEN=`、`sim-check` 的文档注释）要跟着换；**历史记录**（`golden.rs` 的历史表、
     各刀说明里"golden → …"的那一句）不动。换完 `git diff` 逐处看一遍。
+23. **从 `reserved` 里拿字节给 `State` 的新字段时，`hash.rs` 的分段边界是手算的。** 2026-12-16
+    钢梁限量那一刀加了 `girders_used`（8 字节）、把 `RESERVED_BYTES` 减了 8，`state.rs` 和
+    `determinism.rs` 里的布局等式都改对了，但 `hash.rs` 的 `RESERVED_END` 没加那 8 个字节：
+    `terrain` 段从 `reserved` 的最后 8 字节开始。`segments_cover_state_exactly`（只查单调、盖满）
+    和 `state_has_no_implicit_padding` 都是绿的，`replay.rs` 里钉住的 `M0_TERRAIN_HASH` 红了。
+    症状是"改了内容、地形段哈希却变了"。从 `reserved` 拿字节的那一刀，`grep RESERVED_BYTES`
+    出来的每一处都要看一遍（§4）。
 
 ## 7. 和用户合作的方式
 
@@ -751,14 +809,18 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    (e) 一个由用户定的小决定：bot 站着不动、没有炮值得开时要不要也结束回合（现在只管
    "动过之后"）。2026-12-15 量过对基线的胜负：逐项相同，只把每 64 局里 2–4 次 0 分的白打换成
    结束回合；改的话是一行条件加一条测试（见 §5）。
-4. **钢梁的后续**（钢梁本身 2026-12-16 做了，见 §5；(b)(c)(d) 碰 `sim` 或剧本，其余不碰）：
+4. **钢梁的后续**（钢梁 2026-12-16 做了、每队限量同一天做了，见 §5；(b)(d) 碰 `sim` 或剧本，其余不碰）：
    (a) 在 `sim-dev` 窗口里实际放一次（按 `8` / `9` 选，瞄准 + 力度定落点，有预览框）——
    目前只在测试里放过；(b) golden 剧本里加一次钢梁，让 wasm 那两列也跑一遍 `fire_girder`
    （改剧本按 §4 第 3–5 条走：`hostScript` 镜像、时间线测试、`TURNS` / `REJOIN_AT` / `CMP_AT`
-   都要重新确认）；(c) 每队限量几根（现在无限量，要定放在 `State` 还是 `Rules`）；(d) 钢梁和水的
-   关系（现在水面以下也能铺，铺了也没用）；(e) `tests/girder.rs` 的变异验证；(f) 数一数随机
-   地图上"铺一座桥之后打得更多"的位置有多常见，常见的话 bot 学会用钢梁（要做成前奏，
-   `grid()` 现在跳过它）；(g) 手感数值（够得到 160 像素、长 31、厚 5）是占位。
+   都要重新确认）；(c) ~~每队限量几根~~（已做：`fuse` = 每队几根，默认 3，`State.girders_used`
+   记用掉的）；(c2) **让宿主看得见剩余根数**（`RenderView` 多一个字段或加一个只读导出
+   `sim_girders_left`；sim-dev 里画在力度条旁边）—— 不碰 `State` 布局，碰 `RenderView` 的
+   话 Go 侧的 `WormView` 镜像不用动、但 `roomd -sizes` 的 `worm_view` 之类的数要重新确认；
+   (d) 钢梁和水的关系（现在水面以下也能铺，铺了也没用）；(e) `tests/girder.rs` 的变异验证
+   （9 条）；(f) 数一数随机地图上"铺一座桥之后打得更多"的位置有多常见，常见的话 bot 学会
+   用钢梁（要做成前奏，`grid()` 现在跳过它）；(g) 手感数值（够得到 160 像素、长 31、厚 5、
+   每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
 正式版。每一块都远大于上面任何一刀，要用户先定方向。

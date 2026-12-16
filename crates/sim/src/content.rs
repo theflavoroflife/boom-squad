@@ -105,11 +105,18 @@ impl Content {
         )?;
 
         let mut usable = 0;
+        // 每队几根钢梁只能有一个数（所有钢梁共用每队一个池）：第一把钢梁的 `fuse` 定下来，
+        // 后面的必须和它一样。
+        let mut girder_fuse: Option<u16> = None;
         for (i, w) in self.weapons.slots.iter().enumerate() {
             // 钢梁的 `max_power` 是"够得到多远"（像素），不是初速：上限是世界宽度，再远也
             // 没有地方可铺。半长或厚度是 0 的话它永远铺不出去 —— 一把选得了却用不了的武器，
             // 和 `rope_len = 0` 是同一种死内容。
             let (power_cap, shape_ok) = if w.girder() {
+                if girder_fuse.is_some_and(|f| f != w.fuse) {
+                    return Err(ContentError::BadWeapon(i));
+                }
+                girder_fuse = Some(w.fuse);
                 (Fx::from_int(WORLD_W), w.blast_r > 0 && w.blast_core > 0)
             } else {
                 (Fx::from_int(32), true)

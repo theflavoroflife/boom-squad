@@ -33,13 +33,14 @@ use crate::input::{InputFrame, IntentKind};
 use crate::isqrt::{dist_px, hypot_fx};
 use crate::scratch::Scratch;
 use crate::state::{State, MAX_SUBSTEPS, WORLD_H, WORLD_W};
+use crate::terrain::Rect;
 use crate::trig::{self, Angle};
 use crate::turn::{step_turn, TurnPhase};
 use crate::undo::{Undo, UndoLog};
 use crate::weapon::{Weapon, MAX_WEAPONS};
 use crate::worm::{
-    any_body_in, fits_at, supported_at, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID, DEATH_WATER,
-    FLY_JUMP, FLY_ROPE, MAX_WORMS, WORM_H, WORM_HALF_W,
+    any_body_in, fits_at, supported_at, team_of, Flight, DEATH_BLAST, DEATH_FALL, DEATH_VOID,
+    DEATH_WATER, FLY_JUMP, FLY_ROPE, MAX_WORMS, WORM_H, WORM_HALF_W,
 };
 
 /// 固定 tick 的长度是**隐含的**：sim 里没有 `deltaTime`（§3.6）。
@@ -241,20 +242,31 @@ fn fire(s: &mut State, out: &mut EventSink, undo: &mut Undo<'_>) {
     }
 }
 
-/// 钢梁（`W_GIRDER`）：不出弹、不炸、不伤。目标点和那块矩形由 [`Weapon::girder_rect`] 算
-/// （宿主画预览用的也是它），整块铺成实体地形。铺下去 = 回合用掉（和传送一样），
-/// 发一条 `TerrainCarved` —— 宿主已经在按它刷地形，`param` 是盖住整块钢梁的半径。
+/// 钢梁此刻铺不铺得下去：铺得下去就返回那块矩形。[`fire_girder`] 和宿主的预览
+/// （FFI 上是 `sim_girder_rect`）用的是这一个判断，于是画出来的那块和铺下去的那块
+/// 永远一致。
 ///
-/// 铺不下去的三种情况都**不算开火、不消耗回合**：目标点在世界外、钢梁的边出了世界
-/// （两者 `girder_rect` 都给 `None`）、钢梁压着一只活虫子（[`any_body_in`]）—— 铺在虫子
-/// 身上就是把它埋在地里。
+/// 铺不下去的四种情况：这一队的钢梁用完了（[`State::has_girder_left`]）、目标点在世界外、
+/// 钢梁的边出了世界（两者 [`Weapon::girder_rect`] 都给 `None`）、钢梁压着一只活虫子
+/// （[`any_body_in`]）—— 铺在虫子身上就是把它埋在地里。
+pub fn girder_target(s: &State, slot: usize, w: Weapon, aim: u16, power: u16) -> Option<Rect> {
+    if !s.has_girder_left(team_of(slot), w) {
+        return None;
+    }
+    let rect = w.girder_rect(s.worms[slot].centre_fx(), aim, power)?;
+    (!any_body_in(&s.worms, rect)).then_some(rect)
+}
+
+/// 钢梁（`W_GIRDER`）：不出弹、不炸、不伤。目标点和那块矩形由 [`Weapon::girder_rect`] 算，
+/// 能不能铺由 [`girder_target`] 定，整块铺成实体地形。铺下去 = 回合用掉（和传送一样）、
+/// 这一队用掉的根数加一，发一条 `TerrainCarved` —— 宿主已经在按它刷地形，`param` 是
+/// 盖住整块钢梁的半径。
+///
+/// 铺不下去（[`girder_target`] 给 `None`）**不算开火、不消耗回合**，和传送同一条规则。
 fn fire_girder(s: &mut State, slot: usize, w: Weapon, out: &mut EventSink, undo: &mut Undo<'_>) {
-    let Some(rect) = w.girder_rect(s.worms[slot].centre_fx(), s.turn.aim, s.turn.power) else {
+    let Some(rect) = girder_target(s, slot, w, s.turn.aim, s.turn.power) else {
         return;
     };
-    if any_body_in(&s.worms, rect) {
-        return;
-    }
     if s.terrain.fill_rect(rect, 255, undo).is_empty() {
         return;
     }
@@ -268,6 +280,7 @@ fn fire_girder(s: &mut State, slot: usize, w: Weapon, out: &mut EventSink, undo:
         .max(rect.y1 - 1 - cy);
     let pos = Vec2::new(Fx::from_int(cx as i32), Fx::from_int(cy as i32));
     out.push(Event::new(EventKind::TerrainCarved, slot, pos, r as i32));
+    s.girders_used[team_of(slot) as usize] += 1;
     s.turn.fired = 1;
 }
 

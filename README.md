@@ -150,7 +150,7 @@ wasm global 这类藏身处**只存在于真实宿主里**。
 ```
 replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
 replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0x7f41785cfe055599  OK
+replay   played back from disk, 0xa063c1d6cb693739  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -1620,42 +1620,62 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
 - 武器表的 16 字节是满的、规则表也是满的，所以这把武器把三个字段**换了意思**：
   `max_power` = 够得到多远（默认 160 像素；`validate` 对钢梁的上限是世界宽度，别的武器仍是
   32）、`blast_r` = 半长（默认 15，钢梁长 31）、`blast_core` = 厚度（默认 5）。半长或厚度是 0
-  的钢梁在装内容时被拒 —— 一把选得了却永远铺不出去的武器是死内容。`damage` / `carve` / `fuse`
-  对它没有意义
+  的钢梁在装内容时被拒 —— 一把选得了却永远铺不出去的武器是死内容。`fuse` = 每队一局几根
+  （见下面「每队限量」）；`damage` / `carve` 对它没有意义
 - **铺下去的钢梁是普通地形**（密度 255）：站得上去、挡得住炮、炸得掉，没有材质位。新的是
   `Terrain::fill_rect` —— 局中第二个地形写入者（第一个是 `carve_circle`），一样在逐格循环之前
   记撤销日志；`undo` 因此从 `step` 一路传到 `fire` → `fire_girder`
-- **铺不下去 = 打不出去、回合不消耗**（和传送同一条规则）：目标点或钢梁的边出了世界
-  （`Weapon::girder_rect` 给 `None`）、钢梁压着一只活虫子（`worm::any_body_in` —— 铺在虫子身上
-  就是把它埋在地里）。**不要求贴着现有地形**：悬在半空的钢梁就是一块盾、一块跳板（经典也不要求）
+- **铺不下去 = 打不出去、回合不消耗**（和传送同一条规则）：这一队的根数用完（见下面）、目标点或
+  钢梁的边出了世界（`Weapon::girder_rect` 给 `None`）、钢梁压着一只活虫子（`worm::any_body_in`
+  —— 铺在虫子身上就是把它埋在地里）。三条都在同一个函数里：`step::girder_target`，`fire_girder`
+  和预览（`sim_girder_rect`）都只问它，于是画出来的那块和铺下去的那块是同一个判断。
+  **不要求贴着现有地形**：悬在半空的钢梁就是一块盾、一块跳板（经典也不要求）
 - 铺下去 = 回合用掉（`fired = 1`，没有炮弹，和传送一样直接进 Settling）。发一条 `TerrainCarved`：
   宿主已经在按它刷地形，不用改任何宿主；`pos` = 钢梁的中心格、`param` = 盖住整块钢梁的半径
   （事件只认圆这一种形状，`carved_rect` 于是恰好盖住它，某一侧可能多一格）
 - **sim-dev 里按 `8` / `9`**。选着钢梁时窗口把将要铺下的那块画成一个灰色的框；铺不下去的落点
-  是虚线框。落点和"铺不铺得下去"都问 sim（`Weapon::girder_rect` + `any_body_in`，FFI 上是新加的
-  `sim_girder_rect`，导出 62 → 63 个）：画出来的那块和铺下去的那块是同一个函数算的
+  是虚线框。落点和"铺不铺得下去"都问 sim（`step::girder_target`，FFI 上是新加的
+  `sim_girder_rect`，导出 62 → 63 个）：画出来的那块和铺下去的那块是同一个判断。根数用完之后
+  还选得到钢梁（选择不受限，和经典一样），只是框一直是虚线、按开火没有反应
+- **每队限量**（2026-12-16 第二刀）：每队一局默认 **3 根**，横放、竖放共用这一个数 —— 数量写在
+  两把钢梁的 `fuse` 里（`weapon.8.fuse = 5` / `weapon.9.fuse = 5`；0 = 不限），装内容时两把写的
+  数不一样就拒（`BadWeapon`）：每队共用一个池，"几根"只能有一个数。用掉的根数记在
+  `State.girders_used: [u16; MAX_TEAMS]`，从 `reserved` 里拿了 8 个字节（`RESERVED_BYTES`
+  172 → 164，`State` 还是 531,504 字节）；它在撤销日志拷的那一段头部里，所以投机模拟里铺下的
+  钢梁回滚之后根数也还原。不分横竖、不分哪只虫子：队 0 的四只虫子一共 3 根。选武器不受限，
+  只有铺的那一刻数根数（`State::has_girder_left`）。分段哈希那一段改名
+  "water+rope+girders+reserved"。**宿主看不到剩余根数**（`RenderView` 里没有它，见待验证）
 - **bot 先不用它**：`grid()` 跳过钢梁 —— 只算伤害的搜索不会为"搭一座桥"得分，和绳索当初一样。
   要让它学会，得先有一条给"位置变好了"记分的前奏，那是另一刀
-- golden → `0x7f41785cfe055599`，内容指纹 → `0x0e7a4d3c287f0f06`（钢梁进了武器表；这一局没用它，
-  变的只是内容）。闸表 `GOLDEN=`、`sim-check` / `OVERVIEW.md` / 本文件里的示例输出一起改。
-  `tests/turn.rs` 和 `tests/rope.rs` 里"空槽位"的例子从 8 挪到 10
-- `tests/girder.rs` 6 条：横放的钢梁落在目标点、整块实体、外面一格不动、事件盖住它、回合用掉、
+- golden → `0xa063c1d6cb693739`，内容指纹 → `0x31b729e47e5ec386`（钢梁进了武器表，限量那一刀
+  又把两把钢梁的 `fuse` 从 0 写成 3；这一局没用它，变的只是内容和布局）。闸表 `GOLDEN=`、
+  `sim-check` / `OVERVIEW.md` / 本文件里的示例输出一起改。`tests/turn.rs` 和 `tests/rope.rs` 里
+  "空槽位"的例子从 8 挪到 10。限量那一刀还踩了一个坑：`hash.rs` 里分段边界是逐字段手算的，
+  新字段没加进去，`terrain` 段提前 8 字节开始 —— 布局等式和"分段盖满"两条测试都是绿的，
+  是钉住的地形段哈希抓到的（`HANDOFF.md` §6 第 23 条）
+- `tests/girder.rs` 9 条：横放的钢梁落在目标点、整块实体、外面一格不动、事件盖住它、回合用掉、
   顶上站得住；竖放的尺寸对调；压着虫子不铺；出界不铺；投机里铺下的钢梁回滚之后一个字节不剩、
-  它压到的瓦片在脏集合里；尺寸是内容（`weapon.8.blast_r = 30` 铺出 61 像素长的钢梁）
-- 本机验证了：`cargo test --workspace` 243 过 0 败 2 忽略、`clippy -D warnings`、fmt、`go vet` +
-  `WORMS_REQUIRE_WASM=1 go test`、确定性三件套、重编 wasm 和 release 的 `room-check` / `bot-seat`
-  之后闸表 42 条全过（4 分 37 秒；第 39 条两席最大决策耗时 46 / 43 ms、思考后最多落后 17 / 17 tick；
-  第 41 条 83 / 76 ms、35 / 35 tick；第 42 条 63 / 46 ms、0 tick、2,076 tick）。推送之后远端的
-  结果记在 `HANDOFF.md` §3
+  根数也还原、它压到的瓦片在脏集合里；尺寸是内容（`weapon.8.blast_r = 30` 铺出 61 像素长的
+  钢梁）；队 0 铺满 3 根之后第 4 根不铺、不消耗回合、预览也说铺不下，队 1 的根数另算；
+  几根是内容（`fuse = 2` 就是 2 根，0 不限）；两把钢梁写的数不一样装不进去
+- 本机验证了（限量那一刀）：`cargo test --workspace` 246 过 0 败 2 忽略、`clippy -D warnings`、fmt、
+  `go vet` + `WORMS_REQUIRE_WASM=1 go test`、确定性三件套（原生 + wasm + FFI 都在
+  `0xa063c1d6cb693739`，地形段哈希没变）、重编 wasm 和 release 的 `room-check` / `bot-seat` 之后
+  闸表 42 条全过（4 分 49 秒；第 39 条两席最大决策耗时 45 / 40 ms、思考后最多落后 17 / 17 tick；
+  第 41 条 72 / 61 ms、29 / 29 tick；第 42 条 54 / 39 ms、0 tick、2,064 tick）。钢梁那一刀
+  （`bf928cc`）推送之后远端全绿，记在 `HANDOFF.md` §3；限量这一刀还没有推送
 
 待验证（钢梁）：
 
-- 6 条测试都没有做变异验证（例如删掉 `any_body_in` 那一句、把 `fill_rect` 里的 `save_rect` 去掉）
+- 9 条测试都没有做变异验证（例如删掉 `any_body_in` 那一句、把 `fill_rect` 里的 `save_rect` 去掉、
+  把 `has_girder_left` 里 `<` 改成 `<=`）
 - **golden 场景里没有铺过钢梁，wasm 那两列一次都没跑过 `fire_girder`**。`tests/speculation.rs`
   的垃圾输入那条会随机选到槽 8 / 9 并开火，所以回滚那条路径在原生测试里跑过，但那不是有意的场景
 - 没有在 sim-dev 的窗口里实际铺过一次；预览框只按代码审过。手感数值（够得到 160 像素、长 31、
   厚 5）是占位
-- 一队能用几根钢梁没有数（经典里每队有限量）：现在一个回合一根，想用多少回合都行
+- **宿主看不到这一队还剩几根钢梁**：`RenderView` 里没有 `girders_used`，sim-dev 里也没有显示，
+  Unity 壳要显示"还剩 2 根"得先给它加一个口子（`sim_render_view` 多一个字段，或者一个只读的
+  `sim_girders_left`）。每队 3 根这个数也是占位，没有在窗口里打过一局试过够不够
 - 钢梁和水的关系没有定义：水面以下也能铺（铺了也没用，站上去照样淹死），没有拒绝也没有测试
 
 ## 不许做的事

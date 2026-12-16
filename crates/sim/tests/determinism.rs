@@ -567,7 +567,10 @@ fn state_has_no_implicit_padding() {
             + 4
             // rope_anchor + rope_len
             + std::mem::size_of::<sim::fx::Vec2>()
+            // rope_len
             + 4
+            // girders_used
+            + 2 * sim::worm::MAX_TEAMS
             + sim::state::RESERVED_BYTES
             + std::mem::size_of::<sim::Terrain>()
     );

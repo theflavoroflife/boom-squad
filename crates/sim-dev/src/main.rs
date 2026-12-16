@@ -74,7 +74,7 @@
 //! | `Event::carved_rect` | `sim_carved_rect` |
 //! | `Worm::muzzle` | `sim_muzzle` |
 //! | `Turn::accepts_from` | `sim_accepts_input` |
-//! | `Weapon::girder_rect` + `any_body_in`（钢梁预览） | `sim_girder_rect` |
+//! | `step::girder_target`（钢梁预览） | `sim_girder_rect` |
 //!
 //! 最后两行是 M2 加的。它们本来都可以在宿主侧"顺手算一下"（炮口 =
 //! 中心 + 10 像素、能不能操作 = 相位是不是 1）—— 而那就是 §4.1 说的

@@ -14,7 +14,7 @@ use crate::rng::Rng;
 use crate::rules::Rules;
 use crate::terrain::Terrain;
 use crate::turn::{Turn, TurnPhase, SETTLE_TICKS};
-use crate::weapon::WeaponTable;
+use crate::weapon::{Weapon, WeaponTable};
 use crate::worm::{index_in_team, team_of, Worm, MAX_TEAMS, MAX_WORMS, WORMS_PER_TEAM};
 use bytemuck::{Pod, Zeroable};
 
@@ -54,8 +54,9 @@ pub const MAX_SUBSTEPS: u32 = 64;
 /// 和 `Worm::status`、`Turn::_reserved` 一样（那两处各用掉过一个字节），它从第一天就**在哈希里**，
 /// 于是真正用上它的那天，12 格矩阵和分段哈希一行都不用改。
 ///
-/// 水面拿走了 4 个字节，绳索第二版（钩点 + 绳长）又拿走了 12 个。
-pub const RESERVED_BYTES: usize = 172;
+/// 水面拿走了 4 个字节，绳索第二版（钩点 + 绳长）又拿走了 12 个，钢梁每队用掉的
+/// 根数（[`State::girders_used`]）再拿走 8 个。
+pub const RESERVED_BYTES: usize = 164;
 
 /// 摆虫子时在目标列两侧最多找多远（像素）。
 ///
@@ -145,6 +146,13 @@ pub struct State {
     /// 虫子被直直拉向钩点，第一版的路）；按住方向键的第一 tick 把它定在那一刻的距离上，
     /// 松开方向键清零。
     pub rope_len: Fx,
+    /// 每队这一局已经铺了几根钢梁。所有钢梁武器共用一个池：一局里每队能铺几根写在
+    /// 钢梁的 `fuse` 里（[`crate::weapon::W_GIRDER`]，0 = 不限；两把钢梁必须一样），
+    /// 这边记用掉的。铺下一根时加一（`step.rs::fire_girder`），用完了再开火和出界、
+    /// 压到虫子一样：不铺、回合不消耗。
+    ///
+    /// 和 `rope_anchor` 一样是从 [`RESERVED_BYTES`] 里拿的，紧挨在 `reserved` 前面。
+    pub girders_used: [u16; MAX_TEAMS],
     /// 见 [`RESERVED_BYTES`]。恒为 0。
     pub reserved: [u8; RESERVED_BYTES],
     /// 地形密度场 —— 唯一真相（§4.1）。512 KB，占 `State` 的 98.7%。
@@ -174,6 +182,8 @@ const _: () = assert!(
             // rope_anchor + rope_len
             + core::mem::size_of::<Vec2>()
             + 4
+            // girders_used
+            + 2 * MAX_TEAMS
             + RESERVED_BYTES
             + core::mem::size_of::<Terrain>()
 );
@@ -228,6 +238,7 @@ impl State {
         self.water = 0;
         self.rope_anchor = Vec2::ZERO;
         self.rope_len = Fx::ZERO;
+        self.girders_used = [0; MAX_TEAMS];
         self.rules = Rules::zeroed();
         self.reserved = [0; RESERVED_BYTES];
         // 清成空气，不是铺一张地图：地形生成在确定性边界之外（§4.8），
@@ -274,6 +285,12 @@ impl State {
         } else {
             0
         }
+    }
+
+    /// 这支队伍（`team_of` 的结果）还铺不铺得下钢梁 `w`：每队一局 `w.fuse` 根
+    /// （[`crate::weapon::W_GIRDER`]；0 = 不限），已经用掉的记在 [`State::girders_used`]。
+    pub fn has_girder_left(&self, team: u8, w: Weapon) -> bool {
+        w.fuse == 0 || self.girders_used[team as usize] < w.fuse
     }
 
     pub fn place_worms(&mut self, spec: &SimSpec) -> u32 {

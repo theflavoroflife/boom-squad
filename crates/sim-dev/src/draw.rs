@@ -16,7 +16,7 @@
 //! 都有一个 FFI 对应物（`Terrain::blit` = `sim_terrain_blit`、
 //! `body_box`、`Worm::muzzle` = `sim_muzzle`、`Event::carved_rect` =
 //! `sim_carved_rect`、`Turn::accepts_from` = `sim_accepts_input`、钢梁预览的
-//! `Weapon::girder_rect` + `any_body_in` = `sim_girder_rect`），因为
+//! `step::girder_target` = `sim_girder_rect`），因为
 //! Unity 壳只有那些口子。开发宿主走一条别人走不了的捷径，上面那个蕴含
 //! 就不成立了。
 //!
@@ -30,7 +30,7 @@
 use sim::state::{WORLD_H, WORLD_W};
 use sim::terrain::{Terrain, SOLID};
 use sim::turn::TurnPhase;
-use sim::worm::{any_body_in, body_box, FLY_ROPE, MAX_TEAMS, WORM_H};
+use sim::worm::{body_box, FLY_ROPE, MAX_TEAMS, WORM_H};
 use sim::{Event, EventKind, Rect, RenderView, SimSpec, State};
 
 use crate::controls::Requested;
@@ -395,13 +395,16 @@ pub fn draw_frame(
             canvas.line(mx, my, ax, ay, C_AIM, true);
             canvas.disc(mx, my, 3, if flash > 0 { C_FLASH } else { C_MUZZLE });
             // 钢梁预览：选着钢梁时把**将要铺下的那块**画成一个框。落点和"铺不铺得下去"
-            // 都问 sim（`Weapon::girder_rect` / `any_body_in`，FFI 上是 `sim_girder_rect`）
-            // —— 和 `fire_girder` 用的是同一个函数，于是画出来的那块就是铺下去的那块。
-            // 铺不下去（出界、压着虫子）是虚线框：按开火也不会铺，回合不消耗。
+            // 都问 sim（`step::girder_target`，FFI 上是 `sim_girder_rect`）—— 和 `fire_girder`
+            // 是同一个判断，于是画出来的那块就是铺下去的那块。铺不下去（这一队的根数用完、
+            // 出界、压着虫子）是虚线框：按开火也不会铺，回合不消耗。
             let weapon = state.weapons.get(state.turn.weapon as u16);
             if weapon.girder() {
-                if let Some(r) = weapon.girder_rect(w.centre_fx(), aim.angle, aim.power) {
-                    canvas.outline(r, C_GIRDER, any_body_in(&state.worms, r));
+                let placeable = sim::step::girder_target(state, cur, weapon, aim.angle, aim.power);
+                if let Some(r) =
+                    placeable.or_else(|| weapon.girder_rect(w.centre_fx(), aim.angle, aim.power))
+                {
+                    canvas.outline(r, C_GIRDER, placeable.is_none());
                 }
             }
         }
