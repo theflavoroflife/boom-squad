@@ -6,13 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `7ff5461`（绳索第二版：
-   荡、松手，`sim` 改了、golden 变了，见 §5；2026-12-15 推送），GitHub Actions 对它**全绿**
-   （第 23 次运行，7 个作业，闸表 42 条 4 分 53 秒，12 格矩阵和 Windows 列的 C# 桥都在
-   `0xd0c2a225e4a2e119`，见 §3）。本地 `main` 比它多一个提交（bot 学会荡、松手，`sim` 没动、
-   golden 不变，见 §5；**还没有推送**，推送之后要看 CI）。再往前
-   `fa23dd4` 也是全绿（第 20 次运行）；`c1277e1` 红过一条 —— 闸表写死了席位号，不是代码的
-   问题，已在 `5d05717` 修掉（§3、§6 第 19 条）。工作区是干净的（每一次改动都已经提交）。
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `18a17bb`（bot 学会荡、松手，
+   `sim` 没动、golden 不变，见 §5；2026-12-16 推送），GitHub Actions 对它**全绿**
+   （第 25 次运行，7 个作业，闸表 42 条 4 分 43 秒，见 §3）。本地 `main` 只比它多这份文档
+   （没有推送）。再往前 `7ff5461`（绳索第二版，`sim` 改了、golden 变了）也是全绿（第 23 次运行，
+   12 格矩阵和 Windows 列的 C# 桥都在 `0xd0c2a225e4a2e119`）；`fa23dd4` 也是全绿（第 20 次运行）；
+   `c1277e1` 红过一条 —— 闸表写死了席位号，不是代码的问题，已在 `5d05717` 修掉（§3、§6 第 19 条）。
+   工作区是干净的（每一次改动都已经提交）。
 2. 同机换模型直接打开此目录。跨机交接使用 `target/boom-squad-handoff-2026-12-14.zip`。
    其中的 Git bundle 保存本地 `main` 的提交，补丁保存工作区改动，包括两个新增文件
    `crates/sim-dev/src/replay_view.rs` 和 `worms/record_test.go`。恢复命令见压缩包内
@@ -172,6 +172,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   第 41 条 88 / 79 ms、41 / 35 tick；第 42 条 54 / 51 ms、23 / 23 tick，2,082 tick，终局哈希
   `0xa3f79c2f8e1243d2`）；12 格矩阵三个原生列 + wasm 都是 `0xd0c2a225e4a2e119`；Windows 列的
   C# 桥重新编译后跑完 900 tick，`C# sim bridge OK: … hash 0xd0c2a225e4a2e119`。
+- **2026-12-16，`18a17bb`（bot 学会荡、松手 + 交接文档）在 GitHub Actions 上全绿**（7 个作业，
+  第 25 次运行）：fmt + clippy + append-only 内容；Linux / Windows / Apple Silicon 三个原生列；
+  wasm 两列；闸表 **42 条**在 Linux runner 上全过（作业 4 分 43 秒；第 42 条两席最大决策耗时
+  75 / 48 ms、思考后最多落后 0 tick（想完那一刻落后 29 / 23 tick），2,106 tick，席位 0 甩了 2 次绳、
+  席位 1 0 次，终局哈希 `0x4a1507c4334693ea`；第 39 条 45 / 46 ms、17 / 17 tick；第 41 条
+  82 / 69 ms、35 / 29 tick）；闸表日志里 7 处 golden 都是 `0xd0c2a225e4a2e119`（`sim` 没动）。
+  矩阵作业和 Windows 列的日志只有几十行摘要，哈希那几行这次没有去读，只看了作业是绿的。
+  第 42 条那一局里 bot 选没选荡的牌日志里看不出来（`ropes` 不分牌）。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
