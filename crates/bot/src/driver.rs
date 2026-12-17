@@ -289,8 +289,8 @@ pub fn preludes_per_turn(start: &State, out: &Outcome) -> Vec<u32> {
 
 /// 从这只虫子**现在站的地方**出发，要靠什么才打得到人（[`reach`]）。
 ///
-/// 按代价从小到大问：站着不动、先跳或走一步、先甩一根绳。先问到的那一类就是答案，
-/// 所以"动一步就够"的位置不会因为绳索也到得了而算成绳索那一类。
+/// 按代价从小到大问：站着不动、先跳或走一步、先甩一根绳、甩一根绳拉着拉着松手。
+/// 先问到的那一类就是答案，所以"动一步就够"的位置不会因为绳索也到得了而算成绳索那一类。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Reach {
     /// 站着不动就有一炮伤得到人。
@@ -299,18 +299,24 @@ pub enum Reach {
     ByMoving,
     /// 跳、走都打不到；甩一根绳到别处之后能。武器表里没有绳索时不会有这一类。
     OnlyByRope,
+    /// 跳、走、不荡的绳都打不到；甩一根绳、拉着拉着**松手**（[`crate::SWINGS`]）落到别处
+    /// 之后能。不荡的绳把虫子送到钩点旁边就停了，松手才把它抛到另一处 —— 水沟那边的岸
+    /// （`tests/bot.rs::letting_go_of_the_rope_…`）。
+    OnlyBySwing,
     /// 怎么都打不到。
     Nothing,
 }
 
 /// 替席位 `seat` 问一句 [`Reach`]：它现在站的地方，是被墙封死了，还是只是要走一步。
 ///
-/// 同一个局面搜三遍，每一遍都只问**伤害**：位置价值（[`BotConfig::position_weight`]）
+/// 同一个局面搜四遍，每一遍都只问**伤害**：位置价值（[`BotConfig::position_weight`]）
 /// 和对手的应着（[`BotConfig::reply`]）关掉 —— "够不够得着"是地形的事，
 /// "够着了划不划算"不是。预算和网格照 `cfg`。
 ///
-/// 绳索那一遍**不看 `cfg.rope`**：问的是"要是有绳索呢"，而不是"这个 bot 带了绳索
-/// 没有"。带没带，看一局的日志（[`turn_starts`]）。
+/// 绳索那两遍**不看 `cfg.rope`、`cfg.swings`**：问的是"要是有绳索呢"，而不是"这个 bot
+/// 带了绳索没有、会不会荡"。带没带，看一局的日志（[`turn_starts`]）。两遍分开问：
+/// 先只甩不荡的绳，再把荡 + 松手的牌也甩一遍 —— 后一遍比前一遍多问到的位置，就是
+/// [`Reach::OnlyBySwing`]。
 ///
 /// "打得到" = 那一遍里最好的一炮伤害得分 > 0（[`crate::Report::best`]）。一炮都
 /// 没伤到人的位置，按这里的说法就是封死的 —— 哪怕 bot 照旧会朝那儿白打一炮
@@ -324,51 +330,25 @@ pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
         zeroed_box::<EventSink>(),
         zeroed_box::<UndoLog>(),
     );
+    let mut ask =
+        |flags| hits(&mut st, &mut sc, &mut ev, &mut undo, seat, cfg, flags).is_some_and(|d| d > 0);
 
-    if hits(
-        &mut st,
-        &mut sc,
-        &mut ev,
-        &mut undo,
-        seat,
-        cfg,
-        (false, false),
-    )
-    .is_some_and(|d| d > 0)
-    {
+    if ask((false, false, false)) {
         Reach::Standing
-    } else if hits(
-        &mut st,
-        &mut sc,
-        &mut ev,
-        &mut undo,
-        seat,
-        cfg,
-        (true, false),
-    )
-    .is_some_and(|d| d > 0)
-    {
+    } else if ask((true, false, false)) {
         Reach::ByMoving
-    } else if hits(
-        &mut st,
-        &mut sc,
-        &mut ev,
-        &mut undo,
-        seat,
-        cfg,
-        (true, true),
-    )
-    .is_some_and(|d| d > 0)
-    {
+    } else if ask((true, true, false)) {
         Reach::OnlyByRope
+    } else if ask((true, true, true)) {
+        Reach::OnlyBySwing
     } else {
         Reach::Nothing
     }
 }
 
-/// 站着打（`preludes` 关），或者先动一步（开；`rope` 决定动的那一步里有没有绳索）
-/// 时，最好的一炮伤多少（没有一炮伤到人是 `None`）。[`reach`] 和 [`bridged`] 共用；
-/// 三样关着的旋钮见 [`reach`]。
+/// 站着打（`preludes` 关），或者先动一步（开；`rope` 决定动的那一步里有没有绳索，
+/// `swings` 决定绳索里有没有荡 + 松手的牌）时，最好的一炮伤多少（没有一炮伤到人是
+/// `None`）。[`reach`] 和 [`bridged`] 共用；三样关着的旋钮见 [`reach`]。
 fn hits(
     st: &mut State,
     sc: &mut Scratch,
@@ -376,11 +356,12 @@ fn hits(
     undo: &mut UndoLog,
     seat: u8,
     cfg: &BotConfig,
-    (preludes, rope): (bool, bool),
+    (preludes, rope, swings): (bool, bool, bool),
 ) -> Option<i32> {
     let cfg = BotConfig {
         preludes,
         rope,
+        swings,
         reply: false,
         position_weight: 0,
         ..*cfg
@@ -440,7 +421,7 @@ pub fn bridged(state: &State, seat: u8, cfg: &BotConfig) -> Bridge {
     );
     // 不铺时最好的那一炮：站着打一遍，动一步再打一遍（在一份拷贝上，`decide` 要可变借用）。
     bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(state));
-    let now = [(false, false), (true, false)]
+    let now = [(false, false, false), (true, false, false)]
         .into_iter()
         .filter_map(|flags| hits(&mut st, &mut sc, &mut ev, &mut undo, seat, cfg, flags))
         .max()
@@ -486,7 +467,7 @@ pub fn bridged(state: &State, seat: u8, cfg: &BotConfig) -> Bridge {
                     &mut undo,
                     seat,
                     cfg,
-                    (true, false),
+                    (true, false, false),
                 )
                 .unwrap_or(0);
                 after = Some(after.map_or(best, |a: i32| a.max(best)));
@@ -532,10 +513,13 @@ pub struct Walled {
     pub standing: u32,
     pub by_moving: u32,
     pub only_by_rope: u32,
+    /// 其中不荡的绳也到不了、只有拉着拉着松手才打得到的（[`Reach::OnlyBySwing`]）。
+    pub only_by_swing: u32,
     pub nothing: u32,
     /// 其中第一步就是绳索的次数（不管分类）。
     pub roped: u32,
-    /// 其中"只有绳索打得到"的位置上第一步真是绳索的次数。
+    /// 其中"没绳索就打不到"的位置上（[`Reach::OnlyByRope`] 和 [`Reach::OnlyBySwing`]）
+    /// 第一步真是绳索的次数。
     pub roped_only_by_rope: u32,
 }
 
@@ -553,11 +537,12 @@ impl Walled {
         match s.reach {
             Reach::Standing => self.standing += 1,
             Reach::ByMoving => self.by_moving += 1,
-            Reach::OnlyByRope => {
-                self.only_by_rope += 1;
-                self.roped_only_by_rope += u32::from(s.roped);
-            }
+            Reach::OnlyByRope => self.only_by_rope += 1,
+            Reach::OnlyBySwing => self.only_by_swing += 1,
             Reach::Nothing => self.nothing += 1,
+        }
+        if matches!(s.reach, Reach::OnlyByRope | Reach::OnlyBySwing) {
+            self.roped_only_by_rope += u32::from(s.roped);
         }
         self.roped += u32::from(s.roped);
     }

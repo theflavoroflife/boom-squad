@@ -8,7 +8,7 @@
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
 //! preludes  31 moves, 0 ropes (0 swings), in 0 of 8 matches, 0 passes
 //! swings    7 by card  3 2 1 1  (pull-and-release, pull-and-release, pull-and-release, pull-and-release)
-//! walled    12 turn starts: standing 9, move 2, rope-only 1, nothing 0; roped 1 (1 of the rope-only)
+//! walled    12 turn starts: standing 9, move 2, rope-only 1, swing-only 0, nothing 0; roped 1 (1 of the rope-only)
 //! bridged   12 turn starts: girder laid 9, harder shot 2 (opens 1, double 2)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
@@ -96,14 +96,16 @@
 //! ## 数一数被墙封死的位置
 //!
 //! `--walled` 把每一局打完的日志再放一遍，bot **每个回合开始**时站的地方按
-//! [`driver::Reach`] 分四类：站着就打得到（`standing`）、跳或走一步才打得到（`move`）、
-//! 只有甩一根绳才打得到（`rope-only`）、怎么都打不到（`nothing`）。分类只看伤害，
-//! 而且**不看这个 bot 带没带绳索** —— 问的是地图，不是配置。
-//! `roped` 是第一步就甩了绳的决策次数，括号里是其中发生在"只有绳索"的位置上的次数。
+//! [`driver::Reach`] 分五类：站着就打得到（`standing`）、跳或走一步才打得到（`move`）、
+//! 只有甩一根绳才打得到（`rope-only`）、不荡的绳也到不了、只有拉着拉着松手才打得到
+//! （`swing-only`）、怎么都打不到（`nothing`）。分类只看伤害，而且**不看这个 bot 带没带
+//! 绳索、会不会荡** —— 问的是地图，不是配置。
+//! `roped` 是第一步就甩了绳的决策次数，括号里是其中发生在"没绳索就打不到"的位置上
+//! （`rope-only` 和 `swing-only`）的次数。
 //!
-//! 绳索在联机里值不值得默认开着，看的就是 `rope-only` 这一项：它在全部决策里占的
-//! 份额，就是绳索能救回来的那些回合。每一局的那一行缩进（和 `-v` 的细节行一样），
-//! 收场那一行是合计。
+//! 绳索在联机里值不值得默认开着，看的就是 `rope-only` 加 `swing-only` 这两项：它们在
+//! 全部决策里占的份额，就是绳索能救回来的那些回合；`swing-only` 单独那一份是只有会荡
+//! 才救得回来的。每一局的那一行缩进（和 `-v` 的细节行一样），收场那一行是合计。
 //!
 //! ## 数一数桥位
 //!
@@ -329,6 +331,9 @@ fn main() {
         water_drop_distance,
         reply,
         rope,
+        // 荡 + 松手的牌跟着绳索走（`--rope` 才有用），和默认值一样开着：这张量具量的是
+        // 会荡的 bot。
+        swings: true,
     };
     // 四个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
     let foe_kind = match (vs, foe_position_weight, foe_reply, foe_rope) {
@@ -677,15 +682,16 @@ fn opening(sp: &SimSpec, seed: u64, water_y: Option<i32>, lang: Lang) -> Box<sim
 }
 
 /// `--walled` 的那一行：bot 回合开始的决策，按"靠什么才打得到人"分类的合计
-/// （[`driver::Walled`]）。左边的词和四类的名字不随语言变 —— 它们是 `CI` 要 grep 的。
+/// （[`driver::Walled`]）。左边的词和五类的名字不随语言变 —— 它们是 `CI` 要 grep 的。
 fn walled_line(w: &driver::Walled) -> String {
     format!(
-        "{} turn starts: standing {}, move {}, rope-only {}, nothing {}; \
+        "{} turn starts: standing {}, move {}, rope-only {}, swing-only {}, nothing {}; \
          roped {} ({} of the rope-only)",
         w.decisions,
         w.standing,
         w.by_moving,
         w.only_by_rope,
+        w.only_by_swing,
         w.nothing,
         w.roped,
         w.roped_only_by_rope

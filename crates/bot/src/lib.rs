@@ -449,6 +449,13 @@ pub struct BotConfig {
     /// 代价见 [`search_size`]。默认关：开着的胜负要量过才改默认值
     /// （`bot-match --rope --foe-rope off`）。
     pub rope: bool,
+    /// 绳索那一层甩完不荡的绳之后，要不要再把它那几张"荡 + 松手"的牌（[`SWINGS`]）各甩
+    /// 一次。要 [`BotConfig::rope`] 也开着。`false` = 每个方向只甩一根不荡的绳，虫子被
+    /// 拉到钩点旁边就停在那儿 —— 和加荡之前一样。默认开。
+    ///
+    /// 单独拿出来是给闸量"只有荡才过得去的位置有多常见"（`driver::reach`：先只探不荡的
+    /// 绳，再探荡 + 松手的牌，两遍之间差出来的就是那一类）。
+    pub swings: bool,
 }
 
 impl Default for BotConfig {
@@ -485,6 +492,7 @@ impl Default for BotConfig {
             // 默认关：开着的胜负要量过才改默认值（`bot-match --reply --foe-reply off`）。
             reply: false,
             rope: false,
+            swings: true,
         }
     }
 }
@@ -1537,10 +1545,11 @@ fn on_rope(state: &State) -> bool {
         .is_some_and(|w| w.flying == FLY_ROPE)
 }
 
-/// 绳索那一层一共探多少次路：每个方向一根不荡的绳，加上 [`SWINGS`] 里每一张荡 + 松手
-/// 的牌。[`search_size`] 按它算上限。
+/// 绳索那一层一共探多少次路：每个方向一根不荡的绳，加上（[`BotConfig::swings`] 开着时）
+/// [`SWINGS`] 里每一张荡 + 松手的牌。[`search_size`] 按它算上限。
 fn rope_probes(cfg: &BotConfig) -> u32 {
-    rope_angles(cfg).count() as u32 * (1 + SWINGS.len() as u32)
+    let cards = if cfg.swings { SWINGS.len() as u32 } else { 0 };
+    rope_angles(cfg).count() as u32 * (1 + cards)
 }
 
 /// 每个方向的绳各推演几次（只甩绳、荡、松手，等它落稳），留下**互不相同、而且不在
@@ -1556,8 +1565,8 @@ fn rope_probes(cfg: &BotConfig) -> u32 {
 /// - **回合没了，或者没等到落稳**：淹死、摔出世界、超时，或者预算用完 —— 这一步
 ///   没有炮可开，它的账不会好过站着打。
 ///
-/// 先探不荡的那几根（每个方向一根），再探荡 + 松手的牌（[`SWINGS`]，每个方向几张）——
-/// 同分时先看过的赢，不荡的绳排在前面和以前一样。
+/// 先探不荡的那几根（每个方向一根），再探荡 + 松手的牌（[`SWINGS`]，每个方向几张；
+/// [`BotConfig::swings`] 关着时不探）—— 同分时先看过的赢，不荡的绳排在前面和以前一样。
 ///
 /// 每探一次算一个节点（[`Report::nodes`]），预算在每一次之前查。
 fn rope_landings(
@@ -1577,19 +1586,21 @@ fn rope_landings(
         angle,
         power: u16::MAX,
     });
-    let swings = rope_angles(cfg).flat_map(|angle| {
-        SWINGS
-            .iter()
-            .map(move |&(dir, grip, release)| Prelude::Swing {
-                weapon,
-                angle,
-                power: u16::MAX,
-                dir,
-                grip,
-                release,
-            })
+    let swings = cfg.swings.then(|| {
+        rope_angles(cfg).flat_map(|angle| {
+            SWINGS
+                .iter()
+                .map(move |&(dir, grip, release)| Prelude::Swing {
+                    weapon,
+                    angle,
+                    power: u16::MAX,
+                    dir,
+                    grip,
+                    release,
+                })
+        })
     });
-    for prelude in plain.chain(swings) {
+    for prelude in plain.into_iter().chain(swings.into_iter().flatten()) {
         if exhausted(cfg.budget, rep.nodes, t0) {
             rep.budget_exhausted = true;
             break;

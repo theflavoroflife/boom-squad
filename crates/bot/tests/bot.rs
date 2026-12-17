@@ -1368,7 +1368,7 @@ fn bot_match_fine_searches_the_default_grid() {
 
 /// `bot-match --walled` 收场多一行：每个 bot 回合开始的决策按"靠什么才打得到人"分类的
 /// 合计（[`driver::turn_starts`]）。两局各打两个 tick —— 开局那一个，加上轮到第一只虫子
-/// 的那一个 —— 只有先手那局里是 bot 在想，所以它数到的决策正好是**一次**，四类加起来
+/// 的那一个 —— 只有先手那局里是 bot 在想，所以它数到的决策正好是**一次**，五类加起来
 /// 是它：数漏了或者数重了，这个和都对不上。
 #[test]
 fn bot_match_walled_counts_each_turn_start_once() {
@@ -1386,20 +1386,22 @@ fn bot_match_walled_counts_each_turn_start_once() {
         .filter(|s| !s.is_empty())
         .map(|s| s.parse().expect("a number in the walled line"))
         .collect();
-    let [decisions, standing, moving, rope_only, nothing, roped, roped_rope_only] = nums[..] else {
-        panic!("expected 7 numbers in the walled line, got {nums:?}: {line}");
+    let [decisions, standing, moving, rope_only, swing_only, nothing, roped, roped_rope_only] =
+        nums[..]
+    else {
+        panic!("expected 8 numbers in the walled line, got {nums:?}: {line}");
     };
     assert_eq!(
         decisions, 1,
         "exactly one of the two matches has the bot thinking in its first two ticks: {line}"
     );
     assert_eq!(
-        standing + moving + rope_only + nothing,
+        standing + moving + rope_only + swing_only + nothing,
         decisions,
-        "the four classes do not add up to the decisions: {line}"
+        "the five classes do not add up to the decisions: {line}"
     );
     assert!(
-        roped_rope_only <= rope_only && roped_rope_only <= roped,
+        roped_rope_only <= rope_only + swing_only && roped_rope_only <= roped,
         "more rope-only positions were roped than there are rope-only positions: {line}"
     );
 }
@@ -1429,17 +1431,17 @@ fn bot_match_bridged_asks_about_every_turn_start_once() {
     };
     let walled = line("walled");
     let bridged = line("bridged");
-    let [decisions, standing, moving, rope_only, nothing, roped, roped_rope_only] =
+    let [decisions, standing, moving, rope_only, swing_only, nothing, roped, roped_rope_only] =
         nums(walled)[..]
     else {
-        panic!("expected 7 numbers in the walled line, got {walled:?}");
+        panic!("expected 8 numbers in the walled line, got {walled:?}");
     };
     assert_eq!(
-        standing + moving + rope_only + nothing,
+        standing + moving + rope_only + swing_only + nothing,
         decisions,
-        "the four classes do not add up to the decisions: {walled}"
+        "the five classes do not add up to the decisions: {walled}"
     );
-    assert!(roped_rope_only <= rope_only && roped_rope_only <= roped);
+    assert!(roped_rope_only <= rope_only + swing_only && roped_rope_only <= roped);
     let [asked, footing, more, opens, double] = nums(bridged)[..] else {
         panic!("expected 5 numbers in the bridged line, got {bridged:?}");
     };
@@ -2358,6 +2360,83 @@ fn walled_positions_are_counted_by_what_it_takes_to_reach_anyone() {
             bridge: None
         },
         "behind the wall a jump is enough -- no rope in the first step"
+    );
+}
+
+/// **只有荡才过得去的位置**：水沟场景（[`gap_scene`]）里不荡的绳把虫子一路拉进水里，
+/// 拉着拉着**松手**才落得到对岸（`letting_go_of_the_rope_…`）。[`driver::reach`] 把它
+/// 和"甩一根绳就到"的深坑（[`pit_scene`]）分开数：先只探不荡的绳（`rope-only`），
+/// 再探荡 + 松手的牌（`swing-only`）—— 深坑第一遍就问到了，水沟要到第二遍；不荡的
+/// 那几根两遍里是同一批，所以第二遍才问到的位置只有荡才过得去。
+///
+/// 合计（[`driver::Walled`]）里两类各记一个数；"第一步真是绳索"那一项（`roped`）在两类
+/// 里都记 —— 两类都是"没绳索就到不了"的位置。
+#[test]
+fn a_position_only_a_swing_and_release_reaches_is_counted_apart_from_rope_only() {
+    let mut cfg = seeking();
+    cfg.rope = true;
+    assert_eq!(
+        driver::reach(&pit_scene(), 0, &cfg),
+        driver::Reach::OnlyByRope,
+        "a plain rope gets out of the pit -- it is not swing-only"
+    );
+    assert_eq!(
+        driver::reach(&gap_scene(), 0, &cfg),
+        driver::Reach::OnlyBySwing,
+        "the gap is crossed only by letting go of the rope"
+    );
+    // 带着绳的 bot 在水沟里第一步就是甩绳：分类和它带没带绳索无关，`roped` 才有关。
+    let seats = [Seat::Bot(cfg), Seat::Baseline];
+    let o = driver::play_from(gap_scene(), &seats, gap_scene().tick + 1);
+    assert_eq!(
+        driver::turn_starts(&gap_scene(), &o, &seats)[0],
+        driver::TurnStart {
+            reach: driver::Reach::OnlyBySwing,
+            roped: true,
+            bridge: None
+        },
+        "the gap is swing-only, and a bot with a rope throws one first"
+    );
+    let start = |reach, roped| driver::TurnStart {
+        reach,
+        roped,
+        bridge: None,
+    };
+    let w = driver::Walled::of(&[
+        start(driver::Reach::OnlyBySwing, true),
+        start(driver::Reach::OnlyByRope, false),
+        start(driver::Reach::Standing, false),
+    ]);
+    assert_eq!(
+        (
+            w.decisions,
+            w.only_by_rope,
+            w.only_by_swing,
+            w.roped,
+            w.roped_only_by_rope
+        ),
+        (3, 1, 1, 1, 1)
+    );
+}
+
+/// [`BotConfig::swings`] 关着时绳索那一层只甩不荡的绳，一张荡 + 松手的牌都不探：水沟场景里
+/// bot 一次荡都不选，对岸的敌人照旧一点血都不掉 —— 和加荡之前一样。这是 `reach` 分两遍
+/// 问绳索靠的那个开关。
+#[test]
+fn without_the_swing_cards_the_bot_cannot_cross_the_gap() {
+    let mut cfg = seeking();
+    cfg.rope = true;
+    cfg.swings = false;
+    let start = gap_scene();
+    let o = driver::play_from(gap_scene(), &[Seat::Bot(cfg), Seat::Baseline], WALL_TICKS);
+    assert_eq!(
+        o.swings, 0,
+        "no swing-and-release prelude may be chosen with the swing cards off"
+    );
+    assert_eq!(
+        damage_in_turn(&start, &o, 1, 1),
+        0,
+        "without letting go of the rope the first turn cannot reach the far bank"
     );
 }
 
