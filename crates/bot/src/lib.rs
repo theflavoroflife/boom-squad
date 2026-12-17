@@ -584,20 +584,35 @@ const ROPE_SPOT_RADIUS: i32 = 8;
 
 /// 每一个方向的绳再配几张"荡 + 松手"的牌：`(按住的方向键, 按下的 tick, 松手的 tick)`。
 ///
-/// 四张，都是**不按键、拉着拉着松手**：第 12 / 20 / 28 / 36 个 tick 松手（沿绳走了
-/// 48 / 80 / 112 / 144 像素），带着 4 像素/tick 的速度飞出去 —— 松得越晚飞得越远，
-/// 也摔得越重。
+/// 八张，两半：
 ///
-/// 原来还有四张**按住方向键荡、荡够了再松手**的（第 32 / 40 个 tick 按下左或右，荡 40 /
-/// 48 个 tick）。2026-12-17 删了，两条证据：手搭的"隔着一条水沟"场景里（`tests/bot.rs`，
-/// 钩点在水沟上方）它们朝着"钩点正下方"荡进水沟，只有第 36 个 tick 松手那一张落到对岸上
-/// (589, 299)；随机地图上分牌数过（`bot-match` 收场那行 `swings`，512 局）33 次荡全是
-/// 不按键的四张，它们一次都没有被选中。钟摆要钩点在落地上方才有用 —— 那种地形有的那天
-/// 再把牌加回来，[`Prelude::Swing`] 的 `dir` / `grip` 和它发帧的那一段都还在。
+/// - **不按键、拉着拉着松手**的四张：第 12 / 20 / 28 / 36 个 tick 松手（沿绳走了
+///   48 / 80 / 112 / 144 像素），带着 4 像素/tick 的速度沿直线飞出去 —— 松得越晚飞得越远，
+///   也摔得越重。
+/// - **按住方向键荡、荡够了再松手**的四张：第 32 / 40 个 tick 按下左或右，荡 40 / 48 个
+///   tick 再松手。按下那一刻绳长定住、速度归零，虫子从静止荡下去、被按键推着荡过钩点
+///   正下方，松手时带着沿弧的速度飞出去 —— 落点在钩点的另一侧，直绳和不按键的牌都到不了
+///   （手搭的"钟摆"场景，`tests/bot.rs`）。
+///
+/// 后四张 2026-12-17 删过一次、同一天加了回来。删的理由是随机地图上分牌数过（`bot-match`
+/// 收场那行 `swings`）33 次荡全是不按键的四张，手搭的"隔着一条水沟"场景里它们又朝着
+/// "钩点正下方"荡进水沟。加回来的理由是手搭了一个它们有用的地形：钩点在落地上方很高处、
+/// 敌人藏在顶篷底下只有右边开着口，按住右、荡 40 个 tick 再松手那一张开局就被选中，
+/// 虫子落到直绳到不了的台子上、从那儿打得到敌人（[`driver::Reach::OnlyBySwing`]）。
+/// 随机地图上它们多久被选一次，还是看 `swings` 那行。
 ///
 /// 每一张是一次探路推演（[`rope_landings`]），落点互不相同的话再各打一遍粗网格 ——
 /// 和不荡的那一根记同一笔账（[`search_size`] 按上限记）。
-pub const SWINGS: [(i8, u16, u16); 4] = [(0, 0, 12), (0, 0, 20), (0, 0, 28), (0, 0, 36)];
+pub const SWINGS: [(i8, u16, u16); 8] = [
+    (0, 0, 12),
+    (0, 0, 20),
+    (0, 0, 28),
+    (0, 0, 36),
+    (-1, 32, 72),
+    (1, 32, 72),
+    (-1, 40, 88),
+    (1, 40, 88),
+];
 
 /// [`SWINGS`] 有几张牌 —— `driver::Outcome::swing_cards` 的长度，`bot-match` 收场那行
 /// `swings` 按这个顺序一人一个数。
@@ -1332,7 +1347,7 @@ fn swing_card_names_which_of_the_fixed_cards_was_chosen() {
         }),
         ..Report::default()
     };
-    // 按住右、第 32 个 tick 按下、第 72 个 tick 松手：按住方向键的牌 2026-12-17 删了，表里没有它。
+    // 按住右、第 32 个 tick 按下、第 72 个 tick 松手：第六张。
     assert_eq!(
         swing_card(&chosen(Prelude::Swing {
             weapon: 7,
@@ -1340,6 +1355,18 @@ fn swing_card_names_which_of_the_fixed_cards_was_chosen() {
             power: u16::MAX,
             dir: 1,
             grip: 32,
+            release: 72,
+        })),
+        Some(5)
+    );
+    // 按住的牌要看 `grip`：同一刻松手、按下得早晚不一样，是另一张牌（表里没有 (1, 40, 72)）。
+    assert_eq!(
+        swing_card(&chosen(Prelude::Swing {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+            dir: 1,
+            grip: 40,
             release: 72,
         })),
         None
@@ -1382,14 +1409,29 @@ fn swing_card_names_which_of_the_fixed_cards_was_chosen() {
 
 #[cfg(test)]
 #[test]
-fn every_swing_card_releases_without_holding_a_key() {
-    // 2026-12-17 在随机地图上分牌数过（`bot-match` 收场那行 `swings`）：33 次荡全是"拉着拉着
-    // 松手"的那四张，按住方向键的四张一次都没有被选中，手搭的水沟里它们又都荡进水里 ——
-    // 留着的每一张都是一次探路推演，却没有任何地形要它们。钟摆要钩点在落地上方才有用，
-    // 那种地形有的那天再把牌加回来（`Prelude::Swing` 的 `dir` / `grip` 还在）。
+fn every_hold_card_has_its_mirror_and_comes_after_the_release_cards() {
+    // 前四张不按键、拉着拉着松手；后四张按住左或右，每一张按住右的都有一张按住左的和它
+    // 只差方向（按下、松手的 tick 一样）。少了一张镜像，"朝哪边荡"就成了搜不全的事：
+    // 手搭的钟摆要按住右，镜像的场景（钩点在落地的左上方）要按住左。
+    let (release, hold) = SWINGS.split_at(4);
     assert!(
-        SWINGS.iter().all(|&(dir, _, _)| dir == 0),
-        "a hold-a-key swing card is back: {SWINGS:?}"
+        release.iter().all(|&(dir, _, _)| dir == 0),
+        "a hold-a-key card sits among the release cards: {SWINGS:?}"
+    );
+    assert!(
+        hold.iter().all(|&(dir, _, _)| dir != 0),
+        "a release card sits among the hold-a-key cards: {SWINGS:?}"
+    );
+    for &(dir, grip, at) in hold {
+        assert!(
+            hold.contains(&(-dir, grip, at)),
+            "the card ({dir}, {grip}, {at}) has no mirror: {SWINGS:?}"
+        );
+    }
+    assert_eq!(
+        swing_release_latest(),
+        88,
+        "the latest a swing card lets go"
     );
 }
 

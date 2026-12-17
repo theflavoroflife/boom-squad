@@ -7,7 +7,7 @@
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
 //! preludes  31 moves, 0 ropes (0 swings), in 0 of 8 matches, 0 passes
-//! swings    7 by card  3 2 1 1  (pull-and-release, pull-and-release, pull-and-release, pull-and-release)
+//! swings    7 by card  3 2 1 1 0 0 0 0  (pull-and-release, pull-and-release, pull-and-release, pull-and-release, hold-left, hold-right, hold-left, hold-right)
 //! walled    12 turn starts: standing 9, move 2, rope-only 1, swing-only 0, nothing 0; roped 1 (1 of the rope-only)
 //! bridged   12 turn starts: girder laid 9, harder shot 2 (opens 1, double 2)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
@@ -438,8 +438,8 @@ fn main() {
     // 其中几次是荡 + 松手（`driver::Outcome::swings`）。
     let mut swings = 0u32;
     // 荡的那几次每一张牌各几次（`driver::Outcome::swing_cards`，`bot::SWING_CARDS` 张）：
-    // 按住方向键的那四张在随机地图上有没有被选中过 —— 一次都没有的话，要么删掉、要么
-    // 给它们找一个场景（`HANDOFF.md` §8）。
+    // 按住方向键的那四张在手搭的钟摆里有用（`tests/bot.rs`），随机地图上它们多久被选中一次
+    // 看这里 —— 一次都没有的话，随机地图上就没有那种地形，牌只是探路的开销（`HANDOFF.md` §8）。
     let mut swing_cards = [0u32; bot::SWING_CARDS];
     // 其中有几次决策是动完之后主动结束回合（`driver::Outcome::passes`）。
     let mut passes = 0u32;

@@ -81,7 +81,8 @@ pub struct Outcome {
     /// 其中几次是荡 + 松手（[`crate::is_swing`]，按席位合计）—— [`Self::ropes`] 的一部分。
     pub swings: u32,
     /// 荡的那几次按牌各记一个数（[`crate::swing_card`] 的下标，即 [`crate::SWINGS`] 里的顺序）：
-    /// 不按键、拉着拉着在第 12 / 20 / 28 / 36 个 tick 松手的四张。各牌之和等于 [`Self::swings`]。
+    /// 前四张不按键、拉着拉着在第 12 / 20 / 28 / 36 个 tick 松手；后四张按住左或右荡一阵再松手
+    /// （[`crate::SWINGS`]）。各牌之和等于 [`Self::swings`]。
     /// 哪张牌从来没被选中过，看这里。
     pub swing_cards: [u32; crate::SWING_CARDS],
     /// 其中有几次决策是**主动结束回合**（[`crate::Report::passed`]，按席位合计）：

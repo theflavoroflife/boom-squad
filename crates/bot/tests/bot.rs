@@ -1961,6 +1961,113 @@ fn gap_scene() -> Box<State> {
     st
 }
 
+/// 手搭的"钟摆"场景，已经走到第一个回合开始（轮到槽 0，队 0）。
+///
+/// ```text
+///                                     ┌────────┐
+///                                     └────────┘                        ← 石板：x ∈ [520, 600]，底面 y = 220
+///          A →                  ╭─────╯
+///                               ╰──────→  █                          ← 按住右键荡过去，落在柱子顶上（脚底 (705, 331)）
+/// ═════════════════════════╗    ┌──┬──┬──────────────────┐          ← 墙：x ∈ [660, 679]，顶 y = 310；雨檐：x ∈ [700, 724]，底边 311 / 316 / 325 三级；B 头上的顶篷：x ∈ [725, 900]，y ∈ [290, 310]
+///                          │    │  │  │        B         │          ← 柱子：x ∈ [700, 724]，顶 y = 332；B 站在 x = 880，脚底 y = 356，台子顶 y = 357
+///                          │    │  │  │                  │
+///                          ╧════╧══╧══╧══════════════════╝          ← 顶篷：x ∈ [440, 700]，y ∈ [380, 400]
+/// ```
+///
+/// A 站在左岸，朝着右上 45°（角度步 896）甩一根绳钩在头顶石板底下。石板和顶篷之间空着，
+/// 虫子被拉到半路时按住右键，绳长就定在那一刻 —— 它从静止荡下去、再被按键推着荡过钩点
+/// 正下方，松手时带着沿弧的速度往右飞，越过顶篷右头的墙，落在柱子顶上；从柱子往右平打，
+/// 满力的炮从雨檐底下钻过去、沉到 B 身上。不荡的绳（一路拉到头撞在石板底下，直直掉下来）
+/// 和拉着拉着松手的四张都落在**顶篷顶上**，墙挡着，走也走不到柱子那儿。
+///
+/// B 头上盖着顶篷，门口（雨檐底边 325 到柱子顶 332 那一条缝）朝着左上方的来炮开着。bot 的
+/// 炮都从左岸往右上抛，飞到柱子附近时下降得比虫子的飞行轨迹平得多 —— 虫子从雨檐底下钻过去
+/// 落在柱子上，炮却在更高、更靠左的地方穿过这条缝的高度，撞在雨檐上。雨檐的底边三级，
+/// 每一级都贴着虫子飞过那一列时头顶的轨迹。关着绳索，408 张细网格的牌一张都打不着 B。
+fn pendulum_scene() -> Box<State> {
+    let mut st = zeroed_box::<State>();
+    let mut sp = SimSpec::m0_default(0x5EED_0001);
+    sp.wind_max = Fx::ZERO;
+    sp.turn_ticks = 300;
+    st.init(&sp);
+    let h = TH as i32 - 1;
+    fill_rect(&mut st.terrain, 0, 480, 400, h); // 左岸
+    fill_rect(&mut st.terrain, 520, 600, 200, 220); // 钩点所在的石板
+    fill_rect(&mut st.terrain, 725, 900, 357, h); // B 脚下的台子（顶 357：从柱子上平打的满力炮到 B 这儿正好沉到 B 身上）
+    st.water = 1;
+    aimed_weapons_with_rope(&mut st);
+    assert!(st.worms[0].place(&st.terrain, &st.rules, 380, 100));
+    st.worms[0].facing = 1;
+    assert!(st.worms[1].place(&st.terrain, &st.rules, 880, 100));
+    st.worms[1].facing = -1;
+    // 顶篷、墙、雨檐、柱子最后盖：`place` 把虫子放在那一列最高的实心上，先盖的话 B 就站在顶篷顶上了。
+    fill_rect(&mut st.terrain, 440, 700, 380, 400); // 顶篷：直的绳都落在它顶上
+    fill_rect(&mut st.terrain, 660, 679, 310, 379); // 墙：顶篷右头的矮墙，虫子从墙上走不过去
+    fill_rect(&mut st.terrain, 700, 724, 332, h); // 柱子：荡过去落在它顶上，站在这儿平着打得着 B
+    fill_rect(&mut st.terrain, 700, 703, 290, 311); // 雨檐：三级，底边贴着虫子飞行时头顶的轨迹（虫子飞得比炮陡）
+    fill_rect(&mut st.terrain, 704, 708, 290, 316);
+    fill_rect(&mut st.terrain, 709, 724, 290, 325);
+    fill_rect(&mut st.terrain, 725, 900, 290, 310); // B 头上的顶篷
+    to_first_turn(&mut st);
+    st
+}
+
+/// "钟摆"场景打一局：席位 0 是 bot（绳索开或关），席位 1 是基线。
+fn pendulum_game(rope: bool) -> (Box<State>, driver::Outcome) {
+    let mut cfg = seeking();
+    cfg.rope = rope;
+    let o = driver::play_from(
+        pendulum_scene(),
+        &[Seat::Bot(cfg), Seat::Baseline],
+        WALL_TICKS,
+    );
+    (pendulum_scene(), o)
+}
+
+/// 一张绳索的牌喂进去，虫子落在哪（脚底；死了一路没落稳是 `None`）：槽 7 的绳索朝 `angle`
+/// 甩、满力度；`dir == 0` 是拉着拉着在第 `release` 个 tick 松手（`None` = 不松手，一路拉到头），
+/// `dir != 0` 是第 `grip` 个 tick 按住方向键、第 `release` 个 tick 松手。只喂这一张牌，之后
+/// 等虫子落稳 —— 和 [`bot::Prelude::frames`] 产的是同一串帧。
+fn rope_card_landing(
+    start: &State,
+    angle: u16,
+    dir: i8,
+    grip: u16,
+    release: Option<u16>,
+) -> Option<(i32, i32)> {
+    let mut st = zeroed_box::<State>();
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(start));
+    let (mut sc, mut ev) = (zeroed_box::<Scratch>(), zeroed_box::<EventSink>());
+    let mut frames = vec![
+        InputFrame::select(0, 0, 7),
+        InputFrame::aim(0, 0, angle, u16::MAX),
+        InputFrame::fire(0, 0),
+    ];
+    if dir != 0 {
+        frames.push(InputFrame::walk(u32::from(grip), 0, dir));
+    }
+    if let Some(r) = release {
+        frames.push(InputFrame::fire(u32::from(r), 0));
+        if dir != 0 {
+            frames.push(InputFrame::walk(u32::from(r), 0, 0));
+        }
+    }
+    let (mut fed, mut at) = (0usize, 0u32);
+    while fed < frames.len() {
+        let n = frames[fed..].iter().take_while(|f| f.tick == at).count();
+        let now: Vec<InputFrame> = frames[fed..fed + n].to_vec();
+        sim::sim_step(&mut st, &mut sc, &now, &mut ev);
+        fed += n;
+        at += 1;
+    }
+    let mut left = 400u32;
+    while left > 0 && st.worms[0].alive != 0 && st.turn.accepts_from(0) && mid_prelude(&st) {
+        sim::sim_step(&mut st, &mut sc, &[], &mut ev);
+        left -= 1;
+    }
+    (st.worms[0].alive != 0).then(|| (i32::from(st.worms[0].x), i32::from(st.worms[0].y)))
+}
+
 /// "水沟"场景打一局：席位 0 是 bot（绳索开或关），席位 1 是基线。
 fn gap_game(rope: bool) -> (Box<State>, driver::Outcome) {
     let mut cfg = seeking();
@@ -2043,9 +2150,9 @@ fn letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over() {
 }
 
 /// 荡的那张牌是哪一张，按牌记一笔（`driver::Outcome::swing_cards`）：水沟场景里过得了沟的
-/// 只有"不按键、拉着拉着在第 36 个 tick 松手"那一张（`SWINGS` 里的最后一张），所以这一局的账
-/// 记在它名下，别的牌都是 0；各牌之和就是 `swings`。随机地图上哪几张牌真的被选中过，
-/// 靠的就是这本账（`bot-match` 收场那行 `swings`）。
+/// 只有"不按键、拉着拉着在第 36 个 tick 松手"那一张（`SWINGS` 里的第四张），所以这一局的账
+/// 记在它名下，别的牌（按住方向键的四张荡进水沟）都是 0；各牌之和就是 `swings`。随机地图上
+/// 哪几张牌真的被选中过，靠的就是这本账（`bot-match` 收场那行 `swings`）。
 #[test]
 fn the_chosen_swing_is_counted_under_its_own_card() {
     let (_, swung) = gap_game(true);
@@ -2056,7 +2163,7 @@ fn the_chosen_swing_is_counted_under_its_own_card() {
     );
     assert_eq!(
         swung.swing_cards,
-        [0, 0, 0, 1],
+        [0, 0, 0, 1, 0, 0, 0, 0],
         "only the pull-and-release-at-36 card crosses the gap, so it must be the one chosen"
     );
 }
@@ -2437,6 +2544,89 @@ fn without_the_swing_cards_the_bot_cannot_cross_the_gap() {
         damage_in_turn(&start, &o, 1, 1),
         0,
         "without letting go of the rope the first turn cannot reach the far bank"
+    );
+}
+
+/// **钟摆：按住方向键荡到直绳到不了的岸上**。钩点在落地上方很高处，虫子被拉到半路时按住
+/// 方向键 —— 绳长定在那一刻，虫子从静止荡下去、再被按键推着荡过钩点正下方，松手时带着
+/// 沿弧的速度往右飞，越过顶篷右头的墙，落在墙那边的柱子顶上（[`pendulum_scene`]）。不荡的
+/// 绳和拉着拉着松手都到不了那儿。
+///
+/// 判据分三半，缺一半这条闸就什么都没验：
+///
+/// 1. **前提**（牌各走一遍，[`rope_card_landing`]）：不荡的绳、四张拉着拉着松手的牌都落在顶篷
+///    顶上（y = 379，墙就在右边）；"按住右 → 荡 40 个 tick 再松手"落在柱子顶上 (705, 331)。
+///    关着绳索打一局，B 一点血都不掉。
+/// 2. 开着绳索打一局：选中的荡恰好一次、就是这一张牌（`swing_cards` 里只有它记了 1），
+///    这一回合 B 掉了血，回合结束时虫子站在柱子顶上，回放一致。
+/// 3. [`driver::reach`] 把这个位置归"只有荡才过得去"（[`driver::Reach::OnlyBySwing`]）。
+///
+/// 把这张牌的松手 tick 改成 72，第 3 半先红（`reach` 变成 `Nothing`）—— 验过。
+#[test]
+fn holding_the_key_pumps_the_swing_onto_a_bank_no_straight_rope_reaches() {
+    let start = pendulum_scene();
+    let lands_on_roof = |release: Option<u16>| {
+        rope_card_landing(&start, 896, 0, 0, release).is_some_and(|(_, y)| y == 379)
+    };
+    for release in [None, Some(12), Some(20), Some(28), Some(36)] {
+        assert!(
+            lands_on_roof(release),
+            "precondition broken: a straight rope released at {release:?} must land on the canopy"
+        );
+    }
+    assert_eq!(
+        rope_card_landing(&start, 896, 1, 40, Some(88)),
+        Some((705, 331)),
+        "holding right for 40 ticks swings the worm onto the post beyond the wall"
+    );
+    let (start, still) = pendulum_game(false);
+    assert_eq!(
+        damage_in_turn(&start, &still, 1, 1),
+        0,
+        "precondition broken: B can be hit from the left bank without a rope"
+    );
+
+    let mut cfg = seeking();
+    cfg.rope = true;
+    assert_eq!(
+        driver::reach(&pendulum_scene(), 0, &cfg),
+        driver::Reach::OnlyBySwing,
+        "the pendulum bank is swing-only"
+    );
+
+    let (start, swung) = pendulum_game(true);
+    let card = bot::SWINGS
+        .iter()
+        .position(|&(d, g, r)| d == 1 && g == 40 && r == 88)
+        .expect("the hold-right card (grip 40, release 88) is in the table");
+    assert_eq!(
+        swung.ropes, 1,
+        "the bot did not choose exactly one rope prelude"
+    );
+    assert_eq!(
+        swung.swing_cards.iter().sum::<u32>(),
+        1,
+        "the bot did not choose exactly one swing-and-let-go prelude: {:?}",
+        swung.swing_cards
+    );
+    assert_eq!(
+        swung.swing_cards[card], 1,
+        "the chosen swing was not the hold-right card: {:?}",
+        swung.swing_cards
+    );
+    assert!(
+        damage_in_turn(&start, &swung, 1, 1) > 0,
+        "the bot swung onto the post, but B took no damage in that turn"
+    );
+    let at = worm_at_turn_end(&start, &swung, 1);
+    assert!(
+        at.is_some_and(|(x, y)| (700..=724).contains(&x) && y == 331),
+        "the worm did not end turn 1 standing on the post (x ∈ [700, 724], feet at y = 331): {at:?}"
+    );
+    assert_eq!(
+        replayed_hash(&start, &swung),
+        swung.hash,
+        "the log of a game with a swing prelude does not replay to the same state"
     );
 }
 
