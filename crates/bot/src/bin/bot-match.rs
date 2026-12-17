@@ -8,6 +8,7 @@
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
 //! preludes  31 moves, 0 ropes (0 swings), in 0 of 8 matches, 0 passes
 //! walled    12 turn starts: standing 9, move 2, rope-only 1, nothing 0; roped 1 (1 of the rope-only)
+//! bridged   12 turn starts: girder laid 9, harder shot 2 (opens 1, double 2)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
 //! RESULT   PASS
 //! ```
@@ -103,6 +104,21 @@
 //! 份额，就是绳索能救回来的那些回合。每一局的那一行缩进（和 `-v` 的细节行一样），
 //! 收场那一行是合计。
 //!
+//! ## 数一数桥位
+//!
+//! `--bridged`（蕴含 `--walled`）对**每一个** bot 回合开始的位置再问一遍：在这儿铺一根
+//! 横的钢梁当落脚处（[`driver::bridged`]：身体周围几个方向 × 几个距离，铺在一份拷贝上），
+//! 下一回合动一步能打到的最好一炮（`after`）比不铺时最好的那一炮（`now`，站着或者动一步，
+//! 不看绳索）狠不狠得多。钢梁只往世界里加实体，对自己打出去的炮只有"当落脚处"这一种用处。
+//!
+//! 收场那一行（`bridged`）是合计：`girder laid` 是铺得下去至少一根的位置数，`harder shot`
+//! 是 `after > now` 的位置数，括号里是其中原本怎么都打不到的（`opens`，`now == 0`）和
+//! 狠出一倍以上的（`double`，`after ≥ 2 × now`）。每一局的那一行缩进。没有判定词 ——
+//! 它是"要量的数"：bot 该不该学着铺桥（铺一根就是一个回合），看的就是这几项在全部决策里
+//! 占的份额。这个数只说"下一炮更狠"，没算对手在铺桥那一回合里打回来的那一炮。
+//!
+//! 它慢：每个位置多搜二十几遍（每根钢梁一遍），一跑比 `--walled` 长一个数量级。
+//!
 //! ## 换成默认配置那张网格
 //!
 //! `--fine` 把上面写死的那张粗网格换成 `BotConfig::default()` 的（33 个角度 × 8 档力度、
@@ -191,6 +207,9 @@ fn main() {
     // `--walled`：每局打完再把日志放一遍，数 bot 每个回合开始时站的地方靠什么才打得到人
     // （见模块头注释「数一数被墙封死的位置」）。
     let mut walled = false;
+    // `--bridged`：每个回合开始的位置再问一遍"铺一根钢梁，下一炮狠不狠得多"（见模块头注释
+    // 「数一数桥位」）。它蕴含 `--walled`：两个数摆在一起才看得懂。
+    let mut bridged = false;
     // `--fine`：用默认配置的网格，而不是这张量具写死的粗网格（见模块头注释）。
     let mut fine = false;
     // 水面挪到第 `N` 行（`--water-y N`）。蕴含 `--islands`：经典图没有水，
@@ -254,6 +273,10 @@ fn main() {
             }
             "--rope" => rope = true,
             "--walled" => walled = true,
+            "--bridged" => {
+                bridged = true;
+                walled = true;
+            }
             "--foe-rope" => {
                 foe_rope = Some(match it.next().as_deref() {
                     Some("on") => true,
@@ -370,9 +393,10 @@ fn main() {
     let rope_mark = if rope { "  rope" } else { "" };
     let fine_mark = if fine { "  fine" } else { "" };
     let walled_mark = if walled { "  walled" } else { "" };
+    let bridged_mark = if bridged { "  bridged" } else { "" };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{fine_mark}{walled_mark}  lang={}",
+         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{fine_mark}{walled_mark}{bridged_mark}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
@@ -411,6 +435,8 @@ fn main() {
     let mut passes = 0u32;
     // `--walled`：bot 每个回合开始的决策按 [`driver::Reach`] 分类的合计。
     let mut walled_all = driver::Walled::default();
+    // `--bridged`：同样的决策按 [`driver::Bridge`] 分类的合计。
+    let mut bridged_all = driver::Bridged::default();
     // bot 每次开火选的是哪把（它每一发前都发一帧 `select`）。平衡性报告用：
     // 一把从来没被选过的武器，要么是没被搜到，要么是它不值得用。
     let mut picks = [0u32; sim::weapon::MAX_WEAPONS];
@@ -479,12 +505,22 @@ fn main() {
             if walled {
                 // 开局再摆一遍（`play_checked` 查日志用的就是同一个开局），把这一局的
                 // 日志放一遍。每局那一行缩进，收场那一行才是合计。
-                let starts = driver::turn_starts(&opening(&sp, seed, water_y, lang), &o, &seats);
+                let open = opening(&sp, seed, water_y, lang);
+                let starts = if bridged {
+                    driver::turn_starts_bridged(&open, &o, &seats)
+                } else {
+                    driver::turn_starts(&open, &o, &seats)
+                };
                 let w = driver::Walled::of(&starts);
+                let b = driver::Bridged::of(&starts);
                 for s in starts {
                     walled_all.add(s);
+                    bridged_all.add(s);
                 }
                 println!("         {}", walled_line(&w));
+                if bridged {
+                    println!("         {}", bridged_line(&b));
+                }
             }
         }
     }
@@ -512,6 +548,11 @@ fn main() {
     // 括号里是其中有多少次发生在"只有绳索打得到"的位置上。
     if walled {
         println!("walled    {}", walled_line(&walled_all));
+    }
+    // 没有判定词：它是"要量的数"。桥位 = 铺一根钢梁之后最好的那一炮更狠的位置；
+    // 括号里是其中原本怎么都打不到的、和狠出一倍以上的（见模块头注释「数一数桥位」）。
+    if bridged {
+        println!("bridged   {}", bridged_line(&bridged_all));
     }
 
     // 判据跟着对手换（见模块头注释那张表）。对基线的那一组是量出来的
@@ -619,6 +660,16 @@ fn walled_line(w: &driver::Walled) -> String {
         w.nothing,
         w.roped,
         w.roped_only_by_rope
+    )
+}
+
+/// `--bridged` 的那一行：bot 回合开始的决策按"铺一根钢梁，下一炮狠不狠得多"分类的合计
+/// （[`driver::Bridged`]）。`opens` 是其中原本怎么都打不到的位置，`double` 是其中狠出
+/// 一倍以上的。左边的词不随语言变 —— 它们是 `CI` 要 grep 的。
+fn bridged_line(b: &driver::Bridged) -> String {
+    format!(
+        "{} turn starts: girder laid {}, harder shot {} (opens {}, double {})",
+        b.decisions, b.footing, b.more, b.opens, b.double
     )
 }
 

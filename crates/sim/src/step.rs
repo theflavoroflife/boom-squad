@@ -264,17 +264,35 @@ pub fn girder_target(s: &State, slot: usize, w: Weapon, aim: u16, power: u16) ->
 }
 
 /// 钢梁（`W_GIRDER`）：不出弹、不炸、不伤。目标点和那块矩形由 [`Weapon::girder_rect`] 算，
-/// 能不能铺由 [`girder_target`] 定，整块铺成实体地形。铺下去 = 回合用掉（和传送一样）、
-/// 这一队用掉的根数加一，发一条 `TerrainCarved` —— 宿主已经在按它刷地形，`param` 是
-/// 盖住整块钢梁的半径。
+/// 能不能铺由 [`girder_target`] 定，整块铺成实体地形。铺下去 = 回合用掉（和传送一样）。
 ///
 /// 铺不下去（[`girder_target`] 给 `None`）**不算开火、不消耗回合**，和传送同一条规则。
 fn fire_girder(s: &mut State, slot: usize, w: Weapon, out: &mut EventSink, undo: &mut Undo<'_>) {
-    let Some(rect) = girder_target(s, slot, w, s.turn.aim, s.turn.power) else {
-        return;
+    if lay_girder(s, slot, w, s.turn.aim, s.turn.power, out, undo) {
+        s.turn.fired = 1;
+    }
+}
+
+/// 铺一根钢梁：整块铺成实体地形、这一队用掉的根数加一、发一条 `TerrainCarved` ——
+/// 宿主已经在按它刷地形，`param` 是盖住整块钢梁的半径。铺下去了返回 `true`。
+///
+/// **不碰回合。** 结束回合是开火那一层的事（[`fire_girder`]）；bot 问"铺一座桥之后打得到
+/// 人吗"（`bot::driver::bridged`）要在一份拷贝上只铺、不结束回合。铺不下去返回 `false`，
+/// 什么都不改。
+pub fn lay_girder(
+    s: &mut State,
+    slot: usize,
+    w: Weapon,
+    aim: u16,
+    power: u16,
+    out: &mut EventSink,
+    undo: &mut Undo<'_>,
+) -> bool {
+    let Some(rect) = girder_target(s, slot, w, aim, power) else {
+        return false;
     };
     if s.terrain.fill_rect(rect, 255, undo).is_empty() {
-        return;
+        return false;
     }
     // 事件带的是圆心和半径（`Event::carved_rect` 只认这一种形状）：取钢梁的中心格，
     // 半径 = 中心到最远那条边的距离，`Rect::from_circle` 于是恰好盖住它（某一侧可能多一格，
@@ -287,7 +305,7 @@ fn fire_girder(s: &mut State, slot: usize, w: Weapon, out: &mut EventSink, undo:
     let pos = Vec2::new(Fx::from_int(cx as i32), Fx::from_int(cy as i32));
     out.push(Event::new(EventKind::TerrainCarved, slot, pos, r as i32));
     s.girders_used[team_of(slot) as usize] += 1;
-    s.turn.fired = 1;
+    true
 }
 
 /// 钩子每走多远问一次地形（像素）。半像素：一整像素一步的话，斜着穿过一个

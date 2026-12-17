@@ -29,7 +29,7 @@ use sim::input::InputFrame;
 use sim::state::SimSpec;
 use sim::undo::UndoLog;
 use sim::worm::MAX_TEAMS;
-use sim::{replay, sim_step, EventSink, Scratch, State};
+use sim::{replay, sim_step, EventSink, Rect, Scratch, State, Undo};
 
 use crate::{
     baseline_intents, decide, is_prelude_start, is_rope, is_swing, Arena, BotConfig, BotMemory,
@@ -316,29 +316,6 @@ pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
         zeroed_box::<UndoLog>(),
     );
 
-    /// 站着打（`preludes` 关），或者先动一步（开；`rope` 决定动的那一步里有没有绳索）
-    /// 时，最好的一炮伤得到人吗。
-    fn hits(
-        st: &mut State,
-        sc: &mut Scratch,
-        ev: &mut EventSink,
-        undo: &mut UndoLog,
-        seat: u8,
-        cfg: &BotConfig,
-        (preludes, rope): (bool, bool),
-    ) -> bool {
-        let cfg = BotConfig {
-            preludes,
-            rope,
-            reply: false,
-            position_weight: 0,
-            ..*cfg
-        };
-        let mut arena = Arena::new(st, sc, ev, undo, seat);
-        let rep = decide(&mut arena, &cfg, &mut BotMemory::default(), &mut Vec::new());
-        rep.best.is_some_and(|d| d > 0)
-    }
-
     if hits(
         &mut st,
         &mut sc,
@@ -347,7 +324,9 @@ pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
         seat,
         cfg,
         (false, false),
-    ) {
+    )
+    .is_some_and(|d| d > 0)
+    {
         Reach::Standing
     } else if hits(
         &mut st,
@@ -357,7 +336,9 @@ pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
         seat,
         cfg,
         (true, false),
-    ) {
+    )
+    .is_some_and(|d| d > 0)
+    {
         Reach::ByMoving
     } else if hits(
         &mut st,
@@ -367,12 +348,161 @@ pub fn reach(state: &State, seat: u8, cfg: &BotConfig) -> Reach {
         seat,
         cfg,
         (true, true),
-    ) {
+    )
+    .is_some_and(|d| d > 0)
+    {
         Reach::OnlyByRope
     } else {
         Reach::Nothing
     }
 }
+
+/// 站着打（`preludes` 关），或者先动一步（开；`rope` 决定动的那一步里有没有绳索）
+/// 时，最好的一炮伤多少（没有一炮伤到人是 `None`）。[`reach`] 和 [`bridged`] 共用；
+/// 三样关着的旋钮见 [`reach`]。
+fn hits(
+    st: &mut State,
+    sc: &mut Scratch,
+    ev: &mut EventSink,
+    undo: &mut UndoLog,
+    seat: u8,
+    cfg: &BotConfig,
+    (preludes, rope): (bool, bool),
+) -> Option<i32> {
+    let cfg = BotConfig {
+        preludes,
+        rope,
+        reply: false,
+        position_weight: 0,
+        ..*cfg
+    };
+    let mut arena = Arena::new(st, sc, ev, undo, seat);
+    let rep = decide(&mut arena, &cfg, &mut BotMemory::default(), &mut Vec::new());
+    rep.best
+}
+
+/// 一根钢梁对这只虫子**打得到多少**有没有用（[`bridged`]）。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Bridge {
+    /// 没有一根铺得下去的钢梁：武器表里没有横放的、这一队用完了，或者每个方向都
+    /// 出界 / 碰水 / 压着虫子。
+    Nothing,
+    /// 铺得下去。`now` 是不铺时最好的那一炮（站着，或者先跳 / 走一步；不看绳索）伤多少，
+    /// `after` 是铺一根之后先动一步最好的那一炮伤多少 —— 每一根里取最大的那个。
+    ///
+    /// 铺钢梁就是这一回合的全部（它和开火一样结束回合，`sim::step::fire_girder`），
+    /// 所以"铺一根"和"从新落脚处开火"是两个回合的事：`after` 要比 `now` 多出一炮的价值，
+    /// 这座桥才划得来 —— 划不划得来是 bot 的事（另一刀），这里只量"多不多"。
+    Footing { now: i32, after: i32 },
+}
+
+impl Bridge {
+    /// 铺一根之后最好的那一炮比不铺多伤多少（没铺成是 0）。
+    pub fn gain(self) -> i32 {
+        match self {
+            Self::Nothing => 0,
+            Self::Footing { now, after } => after - now,
+        }
+    }
+}
+
+/// 替席位 `seat` 问一句 [`Bridge`]：在这儿铺一根钢梁，下一回合动一步能打到的最好一炮
+/// 伤多少，比不铺多多少。
+///
+/// 钢梁只往世界里加实体 —— 挡得住炮，打不开路 —— 所以它对**自己**打出去的炮只有一种
+/// 用处：当落脚处。试的是**横放的钢梁**（`W_GIRDER` 而不带 `W_GIRDER_TALL`），铺在虫子
+/// 身体周围几个方向 × 几个距离（[`GIRDER_ANGLES`] × [`GIRDER_DISTS`]）。虫子上钢梁只有
+/// 两条路：往前跳落在**前方**那块上，或者后空翻落在**身后**那块上 —— 它跳不穿头顶的钢梁
+/// （头会撞在钢梁的底面），所以正上方那几根量出来只会挡住自己，留着是让数自己说这件事。
+/// 竖放的钢梁是一根柱子，顶面只有 5 像素宽，又高过后空翻够得着的高度，不是落脚处。
+/// 每一根都用 sim 自己的 [`sim::step::lay_girder`] 铺在一份拷贝上（铺不下去的那几条路
+/// —— 出界、碰水、压着虫子 —— 由它判），然后照 [`reach`] 的问法问一遍"先动一步最好的
+/// 那一炮伤多少"（绳索关着：问的是桥，不是绳索）。铺得下去的矩形各不相同才各试一次。
+///
+/// 和 [`reach`] 一样，**不看 `cfg.rope`**，也不看位置价值和应着。一笔：这个数只说
+/// "有一根钢梁让下一炮更狠"，没算对手在这一回合里的那一炮 —— 虫子铺桥的时候对手
+/// 照样在打它。
+pub fn bridged(state: &State, seat: u8, cfg: &BotConfig) -> Bridge {
+    let mut st = zeroed_box::<State>();
+    let (mut sc, mut ev, mut undo) = (
+        zeroed_box::<Scratch>(),
+        zeroed_box::<EventSink>(),
+        zeroed_box::<UndoLog>(),
+    );
+    // 不铺时最好的那一炮：站着打一遍，动一步再打一遍（在一份拷贝上，`decide` 要可变借用）。
+    bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(state));
+    let now = [(false, false), (true, false)]
+        .into_iter()
+        .filter_map(|flags| hits(&mut st, &mut sc, &mut ev, &mut undo, seat, cfg, flags))
+        .max()
+        .unwrap_or(0);
+
+    // 铺过（或者试过铺）的矩形：同一个位置只问一遍。
+    let mut laid: Vec<Rect> = Vec::new();
+    let mut after: Option<i32> = None;
+    for w in 0..sim::weapon::MAX_WEAPONS as u16 {
+        let weapon = state.weapons.get(w);
+        if !weapon.girder() || weapon.girder_tall() {
+            continue;
+        }
+        let reach_px = i64::from(weapon.max_power.to_bits()); // 满力度能铺多远（像素 × 2^16）
+        for aim in GIRDER_ANGLES {
+            for dist in GIRDER_DISTS {
+                let power = ((i64::from(dist) * 65_536 * 65_536 + reach_px / 2) / reach_px) as u16;
+                // 每一根都从原局面铺起：上一根留在拷贝里的话，这一根量的是"两根桥"。
+                bytemuck::bytes_of_mut(&mut *st).copy_from_slice(bytemuck::bytes_of(state));
+                let Some(rect) = sim::step::girder_target(&st, seat as usize, weapon, aim, power)
+                else {
+                    continue;
+                };
+                if laid.contains(&rect) {
+                    continue;
+                }
+                laid.push(rect);
+                if !sim::step::lay_girder(
+                    &mut st,
+                    seat as usize,
+                    weapon,
+                    aim,
+                    power,
+                    &mut ev,
+                    &mut Undo::Off,
+                ) {
+                    continue;
+                }
+                let best = hits(
+                    &mut st,
+                    &mut sc,
+                    &mut ev,
+                    &mut undo,
+                    seat,
+                    cfg,
+                    (true, false),
+                )
+                .unwrap_or(0);
+                after = Some(after.map_or(best, |a: i32| a.max(best)));
+            }
+        }
+    }
+    match after {
+        Some(after) => Bridge::Footing { now, after },
+        None => Bridge::Nothing,
+    }
+}
+
+/// 钢梁往哪儿铺：从身体中心出发的方向（角度步，0 = 正右、768 = 正上）。
+///
+/// 头顶五个方向（正上、左右各 22.5° 和 45°）、左右平着各一、左右略向下各一（钢梁比身体
+/// 中心低几行，顶面和脚底差不多平 —— 前面要是有一道沟，它就是桥）。
+const GIRDER_ANGLES: [u16; 9] = [768, 704, 832, 640, 896, 0, 512, 32, 992];
+
+/// 钢梁的中心离身体中心多远（像素；`power` = 距离 / 满力度的距离，见 `Weapon::girder_rect`）。
+///
+/// 最远 48、最近 16。虫子上钢梁只有两条路：往前跳（顶点约 21 像素、落点约 25 像素远）
+/// 落在前方那块上，或者后空翻（顶点约 41 像素、往后约 23 像素）落在**身后**那块上 ——
+/// 虫子跳不穿头顶的钢梁（头会撞在它的底面），所以正上方那几根只会挡住自己，
+/// 留着是为了让量出来的数自己说这件事。
+const GIRDER_DISTS: [u32; 5] = [16, 24, 32, 40, 48];
 
 /// bot 在一个回合**开始**时面对的那个局面，和它的第一步。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -380,6 +510,9 @@ pub struct TurnStart {
     pub reach: Reach,
     /// 它这一批帧里有"选绳索"那一帧（绳索前奏的开头，见 [`crate::is_prelude_start`]）。
     pub roped: bool,
+    /// 在这儿铺一根钢梁，下一回合的炮能狠多少（[`bridged`]）。[`turn_starts`] 不问
+    /// （`None`：每个位置要多搜二十几遍），[`turn_starts_bridged`] 才问。
+    pub bridge: Option<Bridge>,
 }
 
 /// 几次 [`TurnStart`] 按 [`Reach`] 分类的合计（[`Walled::of`]）。
@@ -421,9 +554,50 @@ impl Walled {
     }
 }
 
+/// 几次 [`TurnStart`] 按 [`Bridge`] 分类的合计（[`Bridged::of`]）：**数一数桥位**。
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct Bridged {
+    /// 一共数了几次回合开始的决策（问没问过桥的都算）。
+    pub decisions: u32,
+    /// 其中铺得下去至少一根钢梁的。
+    pub footing: u32,
+    /// 其中铺一根之后最好的那一炮更狠的（`after > now`）。
+    pub more: u32,
+    /// `more` 里原本怎么都打不到人的（`now == 0`）：桥把一个封死的位置打开了。
+    pub opens: u32,
+    /// `more` 里狠出一倍以上的（`after ≥ 2 × now`）：多出来的那一炮抵得上铺桥用掉的那个回合。
+    pub double: u32,
+    /// 见过的最大增益（`after − now`）。
+    pub best_gain: i32,
+}
+
+impl Bridged {
+    pub fn of(starts: &[TurnStart]) -> Bridged {
+        let mut b = Bridged::default();
+        for s in starts {
+            b.add(*s);
+        }
+        b
+    }
+
+    pub fn add(&mut self, s: TurnStart) {
+        self.decisions += 1;
+        let Some(bridge) = s.bridge else { return };
+        let (now, after) = match bridge {
+            Bridge::Nothing => return,
+            Bridge::Footing { now, after } => (now, after),
+        };
+        self.footing += 1;
+        self.best_gain = self.best_gain.max(after - now);
+        self.more += u32::from(after > now);
+        self.opens += u32::from(now == 0 && after > 0);
+        self.double += u32::from(after >= 2 * now && after > now);
+    }
+}
+
 /// 把一局的日志从头放一遍，记下每个 bot 席位**每个回合开始的那次决策**
 /// （[`TurnStart`]）：那一刻它站的地方靠什么才打得到人（[`reach`]），
-/// 以及它发的第一批帧是不是绳索。
+/// 以及它发的第一批帧是不是绳索。不问桥（[`TurnStart::bridge`] 是 `None`）。
 ///
 /// 一个回合里 bot 可以决策两次（先动一步，落稳之后再开火，见 [`crate::Prelude`]）；
 /// 这里只数第一次 —— "地图把它放在了哪儿、第一步该不该是绳索"问的就是它，
@@ -433,6 +607,15 @@ impl Walled {
 ///
 /// 基线席位（[`Seat::Baseline`]）不算：它不挑位置，也从来不动。
 pub fn turn_starts(start: &State, out: &Outcome, seats: &[Seat]) -> Vec<TurnStart> {
+    turn_starts_with(start, out, seats, false)
+}
+
+/// [`turn_starts`]，而且每个位置都问一遍 [`bridged`]（慢：每个位置多搜二十几遍）。
+pub fn turn_starts_bridged(start: &State, out: &Outcome, seats: &[Seat]) -> Vec<TurnStart> {
+    turn_starts_with(start, out, seats, true)
+}
+
+fn turn_starts_with(start: &State, out: &Outcome, seats: &[Seat], bridges: bool) -> Vec<TurnStart> {
     let mut state = zeroed_box::<State>();
     bytemuck::bytes_of_mut(&mut *state).copy_from_slice(bytemuck::bytes_of(start));
     let mut scratch = zeroed_box::<Scratch>();
@@ -463,6 +646,7 @@ pub fn turn_starts(start: &State, out: &Outcome, seats: &[Seat]) -> Vec<TurnStar
             starts.push(TurnStart {
                 reach: reach(&state, seat as u8, cfg),
                 roped,
+                bridge: bridges.then(|| bridged(&state, seat as u8, cfg)),
             });
         }
         replay::drive(&mut state, &mut scratch, &mut events, &out.log, t + 1);

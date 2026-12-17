@@ -272,7 +272,7 @@ impl Msg {
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--walled] [--fine] \
+                 [--position-weight N] [--reply] [--rope] [--walled] [--bridged] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
@@ -294,6 +294,9 @@ impl Msg {
                  --walled replays each match and, for every turn a bot starts,\n\
                  classifies what it takes to reach anyone from where it stands\n\
                  (standing / after a step / only by rope / nothing).\n\
+                 --bridged also asks, for each of those turn starts, whether one\n\
+                 girder laid as a step would make the next shot harder (implies\n\
+                 --walled; about twenty extra searches per turn start).\n\
                  --fine searches the\n\
                  default grid instead of this tool's coarse one (about ten times\n\
                  slower; its numbers are not comparable with runs without it).\n\
@@ -311,7 +314,7 @@ impl Msg {
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--walled] [--fine] \
+                 [--position-weight N] [--reply] [--rope] [--walled] [--bridged] [--fine] \
                  [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
@@ -327,6 +330,8 @@ impl Msg {
                  --foe-rope on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --walled 把每一局的日志再放一遍，数 bot 每个回合开始时站的地方靠什么才\n\
                  打得到人（站着 / 动一步 / 只有绳索 / 都打不到）。\n\
+                 --bridged 再对每个这样的回合开始问一遍：铺一根钢梁当落脚处，下一炮会不会\n\
+                 更狠（蕴含 --walled；每个位置多搜二十来遍）。\n\
                  --fine 改用默认配置的网格，而不是这个工具自己的粗网格（慢十倍左右；\n\
                  它打出来的数不能和不带它的那些比）。\n\
                  \n\

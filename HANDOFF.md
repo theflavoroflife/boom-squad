@@ -6,11 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `e15ab2a`（**钢梁碰到水
-   铺不下**，2026-12-17 推送），GitHub Actions 第 30 次运行对它**全绿**（第 1 次尝试就绿，闸表作业
-   4 分 49 秒，见 §3）；本地 `main` 比它多一刀（**golden 剧本里加一次钢梁**，没有推送，见 §5）。
-   golden 在本地那一刀里变成了 `0xfafc2545691994d2`（`M0_TICKS` 900 → 1000，见 §4）；远端
-   `e15ab2a` 上还是 `0xa063c1d6cb693739`。再往前 `6e0f8e5`（壳看得见剩余钢梁根数）是第 29 次运行
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `55ca2ad`（**golden 剧本里
+   加一次钢梁**，2026-12-17 推送），GitHub Actions 第 31 次运行对它**全绿**（第 1 次尝试就绿，闸表作业
+   5 分 07 秒，见 §3）；本地 `main` 比它多一刀（**数一数桥位**，没有推送，见 §5）。
+   golden 从 `55ca2ad` 起是 `0xfafc2545691994d2`（`M0_TICKS` 900 → 1000，见 §4）；再往前 `e15ab2a`
+   （钢梁碰到水铺不下）是第 30 次运行全绿（闸表 4 分 49 秒），它上面还是 `0xa063c1d6cb693739`；
+   `6e0f8e5`（壳看得见剩余钢梁根数）是第 29 次运行
    全绿（闸表 4 分 47 秒）、`1d63453`（钢梁每队限量）是第 28 次运行第 2 次尝试全绿（第 1 次尝试
    Apple 作业被 runner 取消，§6 第 24 条）、`bf928cc`（钢梁）是第 27 次运行全绿（闸表 4 分 42 秒）；
    `7ff5461`（绳索第二版）全绿时 golden 是 `0xd0c2a225e4a2e119`（第 23 次运行）；`c1277e1` 红过
@@ -26,7 +27,7 @@
    也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `e15ab2a`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
+   完整闸表。远端全绿到 `55ca2ad`（中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
 
 ## 1. 项目一句话
@@ -250,7 +251,7 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   `0x889acb7c81064d5a`；第 42 条 103 / 68 ms、0 tick（想完那一刻 47 / 29 tick），2,172 tick，
   `ropes c0=2 c1=0`，`0xb68b9533913385b4`；wasm 02:52:29→02:52:56、Linux →02:53:33、Apple
   →02:53:47、Windows 原生列 →02:54:26、矩阵 02:54:29→02:54:34。矩阵作业的日志只有摘要，没有哈希行。
-- 2026-12-17 golden 剧本里加一次钢梁（本地提交，**没有推送**）：本机整表 **42 条**全过（约
+- 2026-12-17 golden 剧本里加一次钢梁（已推送为 `55ca2ad`，远端见下一条）：本机整表 **42 条**全过（约
   5 分 05 秒，按文件时间戳估的；golden `0xfafc2545691994d2`，`3way` / `mixed` / `stamp-tick` /
   `spoof-seat` / `ticketed` / `match-pair` / `acct-play` 都在它上，闸表日志里 7 处新哈希、旧哈希
   0 处；`turnhash 7 boundaries`、`replay 528 bytes`；第 39 条两席最大决策耗时 42 / 41 ms、思考后
@@ -258,6 +259,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   70 / 65 ms、29 / 29 tick，1,711 tick，`answered c0=5/1 c1=1/1`，`0x3676e8454682fd08`；
   第 42 条 59 / 48 ms、0 tick（想完那一刻 23 / 17 tick），2,064 tick，`ropes c0=2 c1=0`，
   `0x2a1fefd355ed27d0`）。闸表多了 `M_TICKS=1000`（matchd 那几局的 tick 上限），`TURNS` 5 → 7。
+- **2026-12-17，`55ca2ad`（golden 剧本里加一次钢梁）在 GitHub Actions 上全绿**（7 个作业，第 31 次运行，
+  第 1 次尝试就绿）：fmt + clippy 04:11:52→04:12:14Z；闸表作业 04:11:51→04:16:58Z（**5 分 07 秒**），
+  **42 条**全过，闸表日志里 7 处 golden 都是 `0xfafc2545691994d2`、旧哈希 0 处；第 39 条两席最大
+  决策耗时 65 / 69 ms、思考后最多落后 29 / 29 tick，2,677 tick，`moved c0=2 c1=2`，终局哈希
+  `0xedd2baaba9db5c70`（和上一轮相同 —— 剧本变的是 golden 那一局，不是 bot 那几局）；第 41 条
+  120 / 109 ms、53 / 47 tick，1,795 tick，`answered c0=5/1 c1=1/1`，`0x3da86366aa063e5b`；第 42 条
+  99 / 75 ms、0 tick（想完那一刻 41 / 35 tick），2,190 tick，`ropes c0=2 c1=0`，
+  `0x2d1bf627c4aaa456`；wasm 04:11:51→04:12:25Z、Linux →04:12:59、Apple →04:13:14、Windows 原生列
+  →04:13:43、矩阵 04:13:49→04:13:52。矩阵作业的日志只有摘要，没有哈希行。
 - 本机没有 PostgreSQL，所以 PG 那部分测试只在 CI 里跑过（§6 第 8 条）。
 
 **提交之前先读闸表的结果。** 有一次把"跑闸表"和"提交"串在一条命令里，闸表红了
@@ -578,8 +588,39 @@ TDD：`tests/girder.rs` 加了 `a_girder_that_touches_the_water_is_refused`（�
 `wazero-ffi -v`：`events fired=6 terminated=4 rope=1 airborne=0 girders=1`、`replay 528 bytes`，
 都在 `0xfafc2545691994d2`；10 000 tick 原生 = wasm = `0xe06ba770edad6493`）、`roomd -sizes`
 （`golden ticks=1000`）、`unity-bridge-smoke.ps1`（1000 tick、4 次地形更新、哈希对上）、闸表
-42 条全过（数字见 §3）。**没有推送。**跳过的验证：钢梁铺不下去的那几条路（压虫子 / 出界 /
+42 条全过（数字见 §3）。已推送为 `55ca2ad`，GitHub Actions 第 31 次运行第 1 次尝试就全绿
+（§3）。跳过的验证：钢梁铺不下去的那几条路（压虫子 / 出界 /
 碰水 / 用完）在矩阵里仍然没跑；没有在真窗口里看过。
+
+**数一数桥位**（2026-12-17；说明见 `README.md`「铺一根钢梁之后打得更多的位置有多常见」和
+「钢梁」里「bot 先不用它」那条）：`bot-match --bridged`（蕴含 `--walled`）对每个回合开始多问一句。
+`driver::bridged(state, seat, cfg) -> Bridge`：`now` = 站着打或先跳 / 走一步再打的最好伤害（绳索关、
+应着关、位置价值关 —— 新抽出来的 `hits`）；然后在 `State` 的拷贝上把横放钢梁的每个候选落点
+（`GIRDER_ANGLES` 9 个方向 × `GIRDER_DISTS` 16 / 24 / 32 / 40 / 48 像素，力度按 `max_power` 折算）
+各铺一次 —— 先问 `step::girder_target`，同一个矩形只试一遍，用 `step::lay_girder` 铺（不算回合、
+`Undo::Off`）—— 铺完再搜一遍"先动一步再打"，最好的是 `after`。`Bridge::Footing { now, after }` /
+`Bridge::Nothing`（一个落点都铺不下：根数用完、槽 8 不是钢梁）。`Bridged` 合计五个数：
+`decisions`、`footing`（铺得下的）、`more`（`after > now`）、`opens`（`now == 0 && after > 0`）、
+`double`（`after ≥ 2 × now`）。`TurnStart` 多了 `bridge: Option<Bridge>`（只有 `--bridged` 时才填；
+`turn_starts` 照旧填 `None`，新加 `turn_starts_bridged`），报告每局多一行 `N turn starts: girder laid
+…, harder shot … (opens …, double …)`、收场多一行 `bridged`。为此把 `step::fire_girder` 拆成
+`lay_girder`（铺，不碰回合）+ `fired = 1`，`sim` 的行为和 golden 都没变。TDD：先写红
+（`a_girder_opens_a_position_that_walking_cannot`：手搭的深坑 `now == 0`、`after > 0`；水中小岛 `(0, 0)`；
+`WayUp::Ledge` 的 `now > 0`；根数用完 / 槽 8、9 都不是钢梁 → `Nothing`；`Bridged::of` 四个位置
+`(4, 2, 2, 1, 2, 50)`；`bot_match_bridged_asks_about_every_turn_start_once`：`--seeds 1 --max-ticks 2
+--bridged` 的报告里 `walled` / `bridged` 两行各一次、`asked == decisions`、五个数不矛盾）。踩了一个
+坑：深坑那一场起初 `after == 0` —— 虫子（脚 y=458）跳起来头顶撞在头顶那根钢梁的底面（前跳最高
+约 20 像素、后翻约 41 像素），落脚处得在前方（前跳够得着）或身后（后翻够得着），所以
+`GIRDER_DISTS` 加了 40（身后偏左上、后翻够得着）。**结果（release，32 个种子，四跑）**：经典
+bot 对 bot 567 次决策、铺完更狠 44（原本打不到 0、翻倍 11）；岛屿 364 / 12 / 0 / 10；对基线经典
+343 / 36 / 1 / 18；对基线岛屿 277 / 8 / 0 / 3。合计 **1,551 次里 100 次（6.4%）**，每个位置都铺得下
+一根，"原本打不到"只有 1 次；分散在约三分之一的局里，每局 1–3 个位置。结论：随机地图上钢梁作为
+落脚处是"偶尔打得更多"，不是"解困"，而且要用掉一整个回合 —— **bot 学会用钢梁这一刀先不做**
+（§8 第 4 条 (f) 已改成"量过了"），`grid()` 照旧跳过钢梁。本机验证了：`cargo test --workspace`
+251 过 0 败 2 忽略、`cargo test -p sim`（golden `0xfafc2545691994d2` 不变）、`clippy -D warnings`、fmt、
+四跑 `RESULT PASS`（回放和终局哈希一致）。跳过的验证：没有 `--fine` 那一跑；只试横放、只试虫子
+周围那一圈；不算对手在钢梁那一回合的回击；钢梁当盾牌 / 封顶没有量；对手是人时没有数；新加的
+两条测试没有做变异验证；没有重跑闸表（`sim` 的拆分行为不变，bot 的默认路径没变）。没有推送。
 
 **bot 学会荡、松手**（2026-12-16；说明见 `README.md`「绳索（默认关）」里的「荡 + 松手」）：绳索前奏
 多了第二种 `Prelude::Swing { weapon, angle, power, dir, grip, release }`：tick 0 照旧甩绳，`grip` 那一帧
@@ -777,6 +818,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   数值（够得到 160 像素、长 31、厚 5）是占位手感值；每队 3 根也是占位，没打过一局看够不够；
   `sim_girder_rect` 这个 FFI 导出只验了"存在、`roomd -sizes` 数得进去"，没有宿主调过它
   （`sim-dev` 直接调的 Rust 函数）。
+- 数桥位（2026-12-17；清单在 `README.md`「钢梁 → 待验证」）：新加的两条测试没有做变异验证；
+  只试横放、只试虫子周围那一圈、只在粗网格上（没有 `--fine`）；不算对手在钢梁那一回合的回击；
+  钢梁当盾牌 / 封顶没有量；对手是人时没有数；它不改任何着法，整张闸表本机没有为它重跑。
 
 ## 6. 踩过的坑（别再踩一遍）
 
@@ -946,9 +990,12 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    记用掉的）；(c2) ~~让宿主看得见剩余根数~~（已做：`RenderView` 尾巴多了 `girder_limit` /
    `girders_left`，三个宿主镜像一起改，sim-dev 画小方块 + 标题栏；见 §5）；
    (d) ~~钢梁和水的关系~~（已做：碰到水就铺不下，和出界同一条规则，见 §5）；
-   (e) `tests/girder.rs` 的变异验证（11 条）；(f) 数一数随机地图上"铺一座桥之后打得更多"的
-   位置有多常见，常见的话 bot 学会
-   用钢梁（要做成前奏，`grid()` 现在跳过它）；(g) 手感数值（够得到 160 像素、长 31、厚 5、
+   (e) `tests/girder.rs` 的变异验证（11 条）；(f) ~~数一数随机地图上"铺一座桥之后打得更多"的
+   位置有多常见~~ ✅（2026-12-17：`bot-match --bridged`，1,551 次决策里 100 次（6.4%）"铺完更狠"、
+   "原本打不到"只有 1 次，见 §5）。**bot 学会用钢梁**按这个数先不做：钢梁要用掉一整个回合，
+   要做的话是两回合的账（这一回合铺、下一回合打，对手中间还有一炮），不是一条前奏；入口是
+   `driver::bridged`。用户要是想做，先定一个问题：量法里不算对手的回击，值不值一个回合要不要
+   量一遍再说；(g) 手感数值（够得到 160 像素、长 31、厚 5、
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成

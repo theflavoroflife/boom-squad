@@ -1404,6 +1404,55 @@ fn bot_match_walled_counts_each_turn_start_once() {
     );
 }
 
+/// `bot-match --bridged` 收场多一行：每个 bot 回合开始的决策都问一遍"铺一根钢梁，下一炮
+/// 狠不狠得多"（[`driver::Bridged`]），所以它数的决策数必须和 `walled` 那一行相同 ——
+/// 两行对不上，就是有一边数漏了或者数重了。`--bridged` 蕴含 `--walled`：两个数摆在一起
+/// 才看得懂（桥打开的那几个原本在"都打不到"里）。
+#[test]
+fn bot_match_bridged_asks_about_every_turn_start_once() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"))
+        .args(["--seeds", "1", "--max-ticks", "2", "--bridged"])
+        .output()
+        .expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let line = |head: &str| {
+        report
+            .lines()
+            .find(|l| l.starts_with(head))
+            .unwrap_or_else(|| panic!("no {head} line in the report:\n{report}"))
+    };
+    let nums = |l: &str| -> Vec<u32> {
+        l.split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().expect("a number in the report"))
+            .collect()
+    };
+    let walled = line("walled");
+    let bridged = line("bridged");
+    let [decisions, standing, moving, rope_only, nothing, roped, roped_rope_only] =
+        nums(walled)[..]
+    else {
+        panic!("expected 7 numbers in the walled line, got {walled:?}");
+    };
+    assert_eq!(
+        standing + moving + rope_only + nothing,
+        decisions,
+        "the four classes do not add up to the decisions: {walled}"
+    );
+    assert!(roped_rope_only <= rope_only && roped_rope_only <= roped);
+    let [asked, footing, more, opens, double] = nums(bridged)[..] else {
+        panic!("expected 5 numbers in the bridged line, got {bridged:?}");
+    };
+    assert_eq!(
+        asked, decisions,
+        "the bridge question is asked about every turn start: {bridged} vs {walled}"
+    );
+    assert!(
+        opens <= more && more <= footing && footing <= asked && double <= more,
+        "a bridge cannot open more positions than it makes harder, nor be laid in more than were asked: {bridged}"
+    );
+}
+
 // ── ⑨ 对手的应着 ─────────────────────────────────────────────────
 
 /// 算应着的配置：[`seeking`] 的网格，加上"动之前先看对手最好能回多少"
@@ -2210,7 +2259,8 @@ fn walled_positions_are_counted_by_what_it_takes_to_reach_anyone() {
         first(pit_scene, true),
         driver::TurnStart {
             reach: driver::Reach::OnlyByRope,
-            roped: true
+            roped: true,
+            bridge: None
         },
         "the pit is rope-only, and a bot with a rope throws one"
     );
@@ -2218,7 +2268,8 @@ fn walled_positions_are_counted_by_what_it_takes_to_reach_anyone() {
         first(pit_scene, false),
         driver::TurnStart {
             reach: driver::Reach::OnlyByRope,
-            roped: false
+            roped: false,
+            bridge: None
         },
         "the same pit, counted the same way for a bot without a rope"
     );
@@ -2226,9 +2277,87 @@ fn walled_positions_are_counted_by_what_it_takes_to_reach_anyone() {
         first(|| wall_scene(WayUp::Ledge), true),
         driver::TurnStart {
             reach: driver::Reach::ByMoving,
-            roped: false
+            roped: false,
+            bridge: None
         },
         "behind the wall a jump is enough -- no rope in the first step"
+    );
+}
+
+/// **数一数桥位**：[`driver::bridged`] 问的是"在这儿铺一根钢梁，下一回合动一步最好的
+/// 那一炮伤多少，比不铺多多少"。
+///
+/// 深坑里那个位置（[`pit_scene`]）站着、跳、走都打不到（`now == 0`）：头顶铺一根横的钢梁，
+/// 后空翻正好落得上，从那儿往右上打的炮从顶棚底下、坑沿上面过去 —— 桥把它打开了。
+/// 小岛上那只（[`islet_scene`]）的敌人在碉堡里，钢梁铺得下去、炮还是伤不到人。
+/// 钢梁用完了、武器表里没有钢梁，是 `Nothing`：没有桥可搭。合计（[`driver::Bridged`]）
+/// 里 `opens` / `double` 两项按 `now` / `after` 分。
+#[test]
+fn a_girder_opens_a_position_that_walking_cannot() {
+    let cfg = small(u32::MAX);
+    fn damage(b: driver::Bridge) -> (i32, i32) {
+        match b {
+            driver::Bridge::Nothing => panic!("no girder could be laid"),
+            driver::Bridge::Footing { now, after } => (now, after),
+        }
+    }
+    assert_eq!(
+        driver::reach(&pit_scene(), 0, &cfg),
+        driver::Reach::OnlyByRope
+    );
+    let (now, after) = damage(driver::bridged(&pit_scene(), 0, &cfg));
+    assert_eq!(now, 0, "nothing hits from the pit floor");
+    assert!(
+        after > 0,
+        "a horizontal girder over the pit is a step the backflip can land on (best shot afterwards: {after})"
+    );
+    assert_eq!(
+        damage(driver::bridged(&islet_scene(), 0, &cfg)),
+        (0, 0),
+        "the enemy sits in a bunker: no footing changes that"
+    );
+    // 站着打不到、动一步打得到的位置：不铺时最好的那一炮就是动一步那一炮，桥的账和它比。
+    assert!(damage(driver::bridged(&wall_scene(WayUp::Ledge), 0, &cfg)).0 > 0);
+
+    let mut spent = pit_scene();
+    spent.girders_used[0] = spent.weapons.get(8).fuse; // 每队的根数写在钢梁的 fuse 里
+    assert_eq!(
+        driver::bridged(&spent, 0, &cfg),
+        driver::Bridge::Nothing,
+        "no girder left: nothing to lay"
+    );
+    let mut none = pit_scene();
+    none.weapons.slots[8] = Weapon::DUD;
+    none.weapons.slots[9] = Weapon::DUD;
+    assert_eq!(
+        driver::bridged(&none, 0, &cfg),
+        driver::Bridge::Nothing,
+        "no girder in the table: nothing to lay"
+    );
+
+    // 合计：四次决策，一次没问桥，一次没铺成；剩下两次都更狠，一次是打开（原本 0），
+    // 两次都狠出了一倍以上。
+    let start = |bridge| driver::TurnStart {
+        reach: driver::Reach::Nothing,
+        roped: false,
+        bridge,
+    };
+    let b = driver::Bridged::of(&[
+        start(Some(driver::Bridge::Footing { now: 0, after: 50 })),
+        start(Some(driver::Bridge::Footing { now: 30, after: 70 })),
+        start(Some(driver::Bridge::Nothing)),
+        start(None),
+    ]);
+    assert_eq!(
+        (
+            b.decisions,
+            b.footing,
+            b.more,
+            b.opens,
+            b.double,
+            b.best_gain
+        ),
+        (4, 2, 2, 1, 2, 50)
     );
 }
 
