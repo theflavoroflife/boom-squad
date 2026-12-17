@@ -2395,6 +2395,35 @@ fn the_rope_layer_is_bounded_and_fits_its_own_search_size() {
     );
 }
 
+/// [`bot::search_size`] 也得给荡 + 松手的牌付账：`BotConfig::swings` 关着时少掉的是
+/// "每个方向 [`bot::SWINGS`] 张牌、每张一次探路推演 + 落点上的一遍粗网格"，不荡的那几根绳
+/// 照旧算在里面。上一条闸抓不住"少算了荡的牌"（2026-12-17 的变异：`rope_probes` 当成
+/// 0 张牌，它全绿 —— 上限是松的，深坑那一局实际用的节点比少算之后的上限还少）；
+/// 这一条直接比开关前后的两个数。
+#[test]
+fn search_size_pays_for_the_swing_cards() {
+    let st = pit_scene();
+    let mut on = seeking();
+    on.rope = true;
+    let mut off = on;
+    off.swings = false;
+    let mut bare = off;
+    bare.rope = false;
+    let (with, without, plain) = (
+        bot::search_size(&st, &on),
+        bot::search_size(&st, &off),
+        bot::search_size(&st, &bare),
+    );
+    assert!(
+        without > plain,
+        "the plain ropes add nothing to the search size: {without} vs {plain}"
+    );
+    assert!(
+        with > without,
+        "the swing cards add nothing to the search size: {with} vs {without}"
+    );
+}
+
 /// **数一数被墙封死的位置**：[`driver::reach`] 回答"从这只虫子现在站的地方出发，靠什么
 /// 才打得到人"；[`driver::turn_starts`] 把一局里 bot **回合开始**的每次决策这样分一遍类，
 /// 再照日志里真的喂进 sim 的帧记下第一步是不是绳索。

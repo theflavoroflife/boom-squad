@@ -728,12 +728,17 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 |---|---|---|
 | `a_rope_pulls_the_worm_out_of_a_pit_it_cannot_jump_out_of` | 坑深 60 行、坑口上面有顶棚，跳和走都出不去、坑底打不到敌人（**前提**：关着绳索时 0 根绳、敌人一点血不掉）。开着绳索：第一个回合里钩住**恰好一次**、这一回合只动了这一步、敌人就在这一回合里掉血 | 实现之前红在"那一回合一步都没动"。2026-12-15 变异：绳索层不搜 → 红在 `the bot never chose a rope prelude`；推演里不等虫子落稳就开火 → 同一行 |
 | `a_worm_on_an_islet_ropes_onto_the_bank_when_nothing_is_worth_shooting` | 水中央的小岛，往前跳、往前走都落进水里，敌人封在碉堡里、没有一炮值得打（**前提**：关着绳索时 0 根绳、回合结束时还离水 13 行）。开着位置价值和绳索：一根绳拉到岸边的台阶上，回合结束时虫子活着、离水比 13 行远 | 实现之前红。2026-12-15 变异：绳索层不搜 → 红在 `the rope did not count as the turn's one move`；选前奏时只比伤害、不比位置 → 同一行 |
-| `the_rope_layer_is_bounded_and_fits_its_own_search_size` | 预算正好等于 `search_size` 时整层搜得完、挑出来的是一步绳索；武器表里没有绳索时 `search_size` 和关着一样 | 实现之前红在"开着绳索搜索规模没变"。2026-12-15 变异：绳索层不搜 / 不等落稳就开火 → 红在 `the bot did not choose a rope in the pit scene`；`search_size` 不算绳索层 → 红在 `the rope layer adds nothing to the search`。**没抓住的**：落点不去重、探路不计节点，27 条全绿 —— 前者只多花推演、选择不变（同一个落点上的粗网格不会严格好过站着打），后者少记最多 9 个节点，预算那两句盖不住 |
+| `the_rope_layer_is_bounded_and_fits_its_own_search_size` | 预算正好等于 `search_size` 时整层搜得完、挑出来的是一步绳索；武器表里没有绳索时 `search_size` 和关着一样 | 实现之前红在"开着绳索搜索规模没变"。2026-12-15 变异：绳索层不搜 / 不等落稳就开火 → 红在 `the bot did not choose a rope in the pit scene`；`search_size` 不算绳索层 → 红在 `the rope layer adds nothing to the search`。**没抓住的**：落点不去重、探路不计节点，全绿（2026-12-17 重跑还是全绿）—— 前者只多花推演、选择不变（同一个落点上的粗网格不会严格好过站着打），后者少记最多 81 个节点（9 个方向 × 9 根），预算那两句盖不住；**`search_size` 少算荡的牌**（`rope_probes` 当成 0 张牌，M17）这一条也全绿 —— 上限是松的，深坑那一局实际用的节点比少算之后的上限还少，于是加了下面那条 `search_size_pays_for_the_swing_cards` |
 | `a_bot_that_roped_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing` | 小岛场景，开着位置价值和绳索：第一个回合里 `Fire` 意图**恰好一帧**（绳索自己那一帧）、`EndTurn` 恰好一帧、谁都没掉血，而且回合在时限（300 tick）之前交出去 —— 最后一句防的是"什么都没发"的假通过 | 实现之前红在 `2 Fire intents in turn 1`。2026-12-15 变异：弃权时一帧都不发 → 红在 `the turn did not end by the bot's own EndTurn intent`（那一局跑了 9.5 秒：回合真的等到了超时）；只在伤害 < 0 时才弃权 → 红在 `2 Fire intents in turn 1`。**没抓住的**：站着不动也弃权，27 条全绿，连"打得过基线"那条也绿 —— 那是刻意的保守选择，没有闸盯着 |
-| `holding_the_key_pumps_the_swing_onto_a_bank_no_straight_rope_reaches`（2026-12-17） | 钟摆地形（见下面"钟摆"）：钩点在头顶的石板底下，右边一堵墙、墙那边一根柱子、柱子右边是 B 的屋子。**前提**：不荡的绳、四张拉着拉着松手的牌都落在墙左边的顶篷顶上；关着绳索打一局敌人一点血不掉。开着绳索：选中的荡恰好一次、就是"按住右 → 荡 40 个 tick → 第 88 个 tick 松手"这一张，这一回合敌人掉了血，回合结束时虫子站在柱子顶上，回放一致；`reach` 是 `OnlyBySwing` | 先写测试、后改地形和表：地形没调好之前红在落点那句（`left: Some((681, 303))` 之类）和"关着绳索 B 不掉血"那句（`left: 1`）。2026-12-17 变异：这张牌的松手 tick 88 → 72 → 红在 `the pendulum bank is swing-only`（`Nothing` 对 `OnlyBySwing`）。**没抓住的**：没有别的变异（雨檐拿掉一级，关着绳索那半条会不会红，没有试） |
-| `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over`（2026-12-16） | 一条水沟隔开两岸：这边在壕里（跳、走都出不去，任何角度的炮要么打在壁上、要么被对岸挡住），对岸比这边高 100 行，敌人头顶有顶棚。**前提**：关着绳索时 0 根绳、敌人一点血不掉。开着绳索：选中的是**恰好一次**荡 + 松手（`Outcome::swings == 1`、`ropes == 1`），钩住恰好一次，这一回合 `Fire` 恰好三帧（甩、松手、开火），回合结束时虫子站在对岸上，敌人掉了血，回放一致 | 先写测试、后写实现（`Prelude::Swing` 还不存在时编不过）；接上 `Outcome::swings` 计数之前先红在 `left: 0, right: 1`。**没有做变异验证**（荡的牌不搜、松手那一帧不发、`arrive` 里绳断了不作废，都还没有试） |
+| `holding_the_key_pumps_the_swing_onto_a_bank_no_straight_rope_reaches`（2026-12-17） | 钟摆地形（见下面"钟摆"）：钩点在头顶的石板底下，右边一堵墙、墙那边一根柱子、柱子右边是 B 的屋子。**前提**：不荡的绳、四张拉着拉着松手的牌都落在墙左边的顶篷顶上；关着绳索打一局敌人一点血不掉。开着绳索：选中的荡恰好一次、就是"按住右 → 荡 40 个 tick → 第 88 个 tick 松手"这一张，这一回合敌人掉了血，回合结束时虫子站在柱子顶上，回放一致；`reach` 是 `OnlyBySwing` | 先写测试、后改地形和表：地形没调好之前红在落点那句（`left: Some((681, 303))` 之类）和"关着绳索 B 不掉血"那句（`left: 1`）。2026-12-17 变异：这张牌的松手 tick 88 → 72 → 红在 `the pendulum bank is swing-only`（`Nothing` 对 `OnlyBySwing`）；同一天补的六条（M11 / M13 / M14 / M18 / M19 / M20）：按住方向键的四张不探、按住方向键那一帧不发、松手之后方向键不松开、`reach` 的第三问等于第二问、`hits` 不把 `swings` 传下去 → 五条都红在同一句（`Nothing` 对 `OnlyBySwing`，后面的断言没跑到）；选中的荡记在第 0 张名下 → 红在 `the chosen swing was not the hold-right card`。落点那句（`rope_card_landing`）自己拼帧、不经 `Prelude::frames`，说的是地形不是帧 —— 帧由单元测试 `a_swing_prelude_sends_the_rope_then_the_key_then_the_release` 盯着（M12–M14 三条它都红）。**没抓住的**：雨檐拿掉一级、关着绳索那半条会不会红，没有试 |
+| `search_size_pays_for_the_swing_cards`（2026-12-17） | 同一张深坑图上：`search_size` 开着荡的牌 > 关着荡的牌 > 不搜绳索 | 先写测试、看着它在变异下红：`rope_probes` 当成 0 张牌（M17）→ 红在 `the swing cards add nothing to the search size: 2253 vs 2253`；不变异时绿。上一条闸对这个变异是全绿的 |
+| `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over`（2026-12-16） | 一条水沟隔开两岸：这边在壕里（跳、走都出不去，任何角度的炮要么打在壁上、要么被对岸挡住），对岸比这边高 100 行，敌人头顶有顶棚。**前提**：关着绳索时 0 根绳、敌人一点血不掉。开着绳索：选中的是**恰好一次**荡 + 松手（`Outcome::swings == 1`、`ropes == 1`），钩住恰好一次，这一回合 `Fire` 恰好三帧（甩、松手、开火），回合结束时虫子站在对岸上，敌人掉了血，回放一致 | 先写测试、后写实现（`Prelude::Swing` 还不存在时编不过）；接上 `Outcome::swings` 计数之前先红在 `left: 0, right: 1`。2026-12-17 变异（M10 / M12）：荡的牌一张都不搜、松手那一帧不发 → 都红在 `the bot did not choose exactly one swing-and-let-go prelude`（0 对 1）。**没抓住的**：`arrive` 里"绳在松手之前就没了就作废"去掉（M15），全绿 —— 那一检查只省推演、不改着法（钩子没钩住的落点就在出发点旁边，本来会被丢掉；和同方向不荡那一根落在同一处的也会被丢掉） |
 
-变异是 `scripts/bot-mutations.sh` 跑的：每条改 `lib.rs` 一处、跑整套 `tests/bot.rs`、抄下红在哪一行，再把文件还原。
+变异是 `scripts/bot-mutations.sh` 跑的：每条改 `lib.rs` 或 `driver.rs` 一处、跑 `lib.rs` 的单元测试和
+整套 `tests/bot.rs`（`--no-fail-fast`，单元测试红了也接着跑）、抄下红在哪一行，再把文件还原；一条都没红
+会明写 `all green`，改完编不过会明写 `DID NOT COMPILE`。2026-12-17 把 M1–M9 重跑了一遍（M4 的替换
+模式跟着 `rope_landings` 改过），新加 M10–M20；sim 那边钢梁的闸是 `scripts/sim-mutations.sh`（见下面
+「钢梁」）。
 
 深坑那个场景里它实际这么走：角度 832（右上 45°）钩住顶棚的底面（绳长 112），虫子被拉上
 去、撞在顶棚底下停住，再掉在台地上（掉 32 像素，自己摔掉 12 点血 —— 这笔自伤的账搜索是
@@ -772,7 +777,10 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 四张朝着"钩点正下方"荡 —— 钩点在水沟上方，荡下去就是水。钟摆要钩点在落地上方才有用（那种
 地形见下面的"钟摆"）。选中的牌按牌记账（`driver::Outcome::swing_cards`、`bot-match` 收场那行 `swings`，2026-12-17），
 这条闸另有半条盯着：那一局记在第 36 个 tick 那张名下、别的牌都是 0
-（`the_chosen_swing_is_counted_under_its_own_card`）。
+（`the_chosen_swing_is_counted_under_its_own_card`）。变异（2026-12-17，M18）：选中的荡记在第 0 张名下 →
+这半条红在 `only the pull-and-release-at-36 card crosses the gap, so it must be the one chosen`（`[1, 0, …]`
+对 `[0, 0, 0, 1, …]`）；`swing_card` 不看 `grip`（M16）只有单元测试 `swing_card_names_which_of_the_fixed_cards_was_chosen`
+抓住（表里没有的 (1, 40, 72) 该给 `None`）—— 表里八张按"方向 + 松手 tick"已经互不相同，对真跑出来的牌没有区别。
 
 随机地图上再量一遍（release，每格 32 个种子、换边共 64 局，粗网格；对手是同一个 bot，只是
 不搜绳索）。"荡"是 `Outcome::swings`（绳索决策里选了荡 + 松手的次数）：
@@ -857,7 +865,9 @@ cargo run --release -p bot --bin bot-match -- --vs baseline --rope --seeds 32 --
 之前说 `reach` "只探不荡的绳"是记错了：它的绳索那一遍一直是开着绳索的 `decide`，荡的牌早就在
 里面；这一刀只是把它拆成两问，分开记账。对手是人时没有数；默认网格（`--fine`）上没有量这一项。
 手搭的水沟（`a_position_only_a_swing_and_release_reaches_is_counted_apart_from_rope_only`）和
-深坑（`OnlyByRope`）各验一类。
+深坑（`OnlyByRope`）各验一类。变异（2026-12-17，M10 / M19 / M20）：荡的牌一张都不搜、`reach` 的第三问
+等于第二问、`hits` 不把 `swings` 传下去 → 三条都红在 `the gap is crossed only by letting go of the rope`
+（`Nothing` 对 `OnlyBySwing`）。
 
 **钟摆：按住方向键的牌加回来**（2026-12-17；闸 `holding_the_key_pumps_the_swing_onto_a_bank_no_straight_rope_reaches`）。
 "只有荡才过得去"在随机地图上是 0，可手搭得出那种地形吗？钩点在落地上方（钟摆）时，虫子被拉到
@@ -1073,9 +1083,10 @@ cargo run --release -p bot --bin bot-match -- --fine --rope --foe-rope off --rep
   `passes` ≥ 1 的联机对局**）。~~bot 还不会荡和松手~~ ✅ 2026-12-16 会了（见上面
   「荡 + 松手」），它跳过的验证在下面。
 - **荡 + 松手（2026-12-16）跳过的：**
-  - 新闸 `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over` **没有做变异
+  - ~~新闸 `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over` **没有做变异
     验证**：荡的牌不搜、松手那一帧不发、`arrive` 里"绳在松手之前就没了就作废"去掉，各会不会红，
-    都没有试。
+    都没有试。~~ ✅ 2026-12-17（前两条红在 `swings == 1` 那一句；`arrive` 那条全绿，没有闸抓得住，
+    见上表）。
   - ~~**按住方向键的那 4 张牌没有任何场景验过**：手搭的水沟里它们都荡进水里，随机地图上被选中
     的荡没有分开数是哪几张牌~~ ✅ 2026-12-17 分牌数过（512 局 33 次荡，四张一次都没被选中），
     **四张删了**（见上面「分牌数一数」）；`Prelude::Swing` 按住方向键的那几帧只剩单元测试盯着，
@@ -1085,8 +1096,10 @@ cargo run --release -p bot --bin bot-match -- --fine --rope --foe-rope off --rep
     不覆盖"只有荡才过得去"的位置，那种位置有多常见没有数。~~ ✅ 2026-12-17 数过（见上面
     「只有荡才过得去的位置有多常见」）：这条记错了 —— `reach` 的绳索那一遍一直连荡的牌一起探，
     所以 2026-12-15 的 0 已经把它算在内；这一刀把它拆成两问（`BotConfig::swings`），四跑 1,551 次
-    决策里 `rope-only` 和 `swing-only` 都是 0。跳过的：新加的两条测试没有做变异验证（只做过一次
-    临时的：把荡强行开着，`without_the_swing_cards_the_bot_cannot_cross_the_gap` 红在 1 ≠ 0）；
+    决策里 `rope-only` 和 `swing-only` 都是 0。~~跳过的：新加的两条测试没有做变异验证（只做过一次临时的：把荡强行开着，
+    `without_the_swing_cards_the_bot_cannot_cross_the_gap` 红在 1 ≠ 0）~~ ✅ 2026-12-17 做了（三条变异都红在
+    `Nothing` 对 `OnlyBySwing`；`search_size` 少算荡的牌原本全绿，加了 `search_size_pays_for_the_swing_cards`
+    之后红）；
     `--fine` 上没有量；闸表本机没有为它重跑（它不改着法）；`bot-seat` 没有 `--no-swings` 开关
     （`BotConfig::swings` 只在 `reach` 里关过）。
   - 默认网格（`--fine`）上没有量这一项（上限 6,889 只在 `bot-match` 的第一行核对过，没有打
@@ -1840,6 +1853,29 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
   几根是内容（`fuse = 2` 就是 2 根，0 不限）；两把钢梁写的数不一样装不进去；视图里带着
   上限和每队剩余（铺一根少一根、横竖共用一个池、不限量时剩余是 `u16::MAX`）。sim-dev 里另有
   一条 `girder_pips_show_how_many_are_left`（剩 2 根画两个方块、用完了是虚线框、不限量是长条）
+- **这 11 条的变异验过**（2026-12-17，`scripts/sim-mutations.sh`：每条改 `crates/sim/src` 里一处、跑
+  `tests/girder.rs`、抄下红在哪一行、还原；15 条全红，没有"全绿"的）：
+
+  | 变异 | 红在哪一条、哪一行 |
+  |---|---|
+  | G1 压着虫子也铺（`girder_target` 不看 `any_body_in`） | `a_girder_over_a_worm_is_refused` → 287「地形动了」 |
+  | G2 出了世界也铺（`girder_rect` 不查出界） | `a_girder_outside_the_world_is_refused` → 303（前提那句：`girder_rect` 自己就是那条规则） |
+  | G3 用掉的根数不记（`girders_used` 不加一） | 4 条：`a_team_runs_out_of_girders` → 372（`[0, 0, 0, 0]` 对 `[1, 0, 0, 0]`）、`the_girder_count_is_content` → 418、`the_view_carries_the_girder_count` → 452、`a_girder_placed_in_speculation_rolls_back` → 345 |
+  | G4 碰到水也铺（`girder_target` 不看水面） | `a_girder_that_touches_the_water_is_refused` → 507「碰到水的钢梁铺得下去」 |
+  | G5 铺下去不算开火（`fire_girder` 不置 `fired`） | `a_girder_lays_a_solid_beam_at_the_target_point` → 227「铺钢梁该算开过火」、`a_tall_girder_stands_upright` → 265、回滚那条 → 339；另外 4 条红在 `place_and_move_on` 的 105（地形动了、`fired` 却是 0） |
+  | G6 根数用完了预览也说能铺（不看 `has_girder_left`） | `a_team_runs_out_of_girders` → 393「根数用完了，预览不该说能铺」、`the_girder_count_is_content` → 418 |
+  | G7 视图里的剩余不减用掉的 | `the_view_carries_the_girder_count` → 452（`[3, 3, 3, 3]` 对 `[2, 3, 3, 3]`） |
+  | G8 视图里不限量显示成 0 | `the_view_carries_the_girder_count` → 462（`[0; 4]` 对 `[65535; 4]`） |
+  | G9 内容校验不查两把钢梁的根数一致 | `girder_weapons_must_agree_on_the_count` → 437（`Ok` 对 `Err(BadWeapon(9))`） |
+  | G10 每队几根写死成不限（`has_girder_left` 永远为真） | `the_girder_count_is_content` → 418「第 3 根铺成了」、`a_team_runs_out_of_girders` → 393 |
+  | G11 尺寸不是内容（半长、厚度写死成 15 / 5） | `the_girder_size_is_content` → 478（`(31, 5)` 对 `(61, 7)`） |
+  | G12 竖放当横放（`girder_rect` 里 tall 那一支对调回来） | `a_tall_girder_stands_upright` → 254（31 对 5） |
+  | G13 根数多给一根（`has_girder_left` 里 `<` 改成 `<=`） | `a_team_runs_out_of_girders` → 393、`the_girder_count_is_content` → 418 |
+  | G14 视图里的剩余拿别队的用掉数去减（下标 +1） | `the_view_carries_the_girder_count` → 452（`[3, 3, 3, 2]` 对 `[2, 3, 3, 3]`） |
+  | G15 铺钢梁不记撤销日志（`fill_rect` 里的 `save_rect` 去掉） | `a_girder_placed_in_speculation_rolls_back` → 341「钢梁压到的瓦片不在脏集合里」 |
+
+  回滚那条里"根数也还原"那一句没有单点可改（`UndoLog` 把 `State` 非地形的那一段整块拷回来；G3 / G5
+  只让它红在前半"没铺上 / 没记账"）。sim-dev 里画小方块那一条仍没有做
 - 本机验证了（限量那一刀）：`cargo test --workspace` 246 过 0 败 2 忽略、`clippy -D warnings`、fmt、
   `go vet` + `WORMS_REQUIRE_WASM=1 go test`、确定性三件套（原生 + wasm + FFI 都在
   `0xa063c1d6cb693739`，地形段哈希没变）、重编 wasm 和 release 的 `room-check` / `bot-seat` 之后
@@ -1883,9 +1919,10 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
 
 待验证（钢梁）：
 
-- 11 条测试（外加 sim-dev 里画小方块的那一条）都没有做变异验证（例如删掉 `any_body_in` 那一句、
+- ~~11 条测试（外加 sim-dev 里画小方块的那一条）都没有做变异验证（例如删掉 `any_body_in` 那一句、
   把 `fill_rect` 里的 `save_rect` 去掉、把 `has_girder_left` 里 `<` 改成 `<=`、把视图里
-  `saturating_sub` 的下标换成别的队、删掉 `girder_target` 里碰水那一句）
+  `saturating_sub` 的下标换成别的队、删掉 `girder_target` 里碰水那一句）~~ —— 2026-12-17 做了 15 条
+  （上面「变异验过」），全红；sim-dev 里画小方块那一条仍没有做
 - ~~golden 场景里没有铺过钢梁，wasm 那两列一次都没跑过 `fire_girder`~~ —— 2026-12-17 起剧本的
   回合 7 铺一根，每一格都跑。还只在 `cargo test` 里的是钢梁**铺不下去**的那几条路（压虫子、出界、
   碰到水、根数用完）—— 剧本里只铺得成那一次
