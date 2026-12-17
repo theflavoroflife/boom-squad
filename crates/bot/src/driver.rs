@@ -32,7 +32,8 @@ use sim::worm::MAX_TEAMS;
 use sim::{replay, sim_step, EventSink, Rect, Scratch, State, Undo};
 
 use crate::{
-    baseline_intents, decide, is_prelude_start, is_rope, is_swing, Arena, BotConfig, BotMemory,
+    baseline_intents, decide, is_prelude_start, is_rope, is_swing, swing_card, Arena, BotConfig,
+    BotMemory,
 };
 
 /// 一个席位由谁来打。
@@ -79,6 +80,10 @@ pub struct Outcome {
     pub ropes: u32,
     /// 其中几次是荡 + 松手（[`crate::is_swing`]，按席位合计）—— [`Self::ropes`] 的一部分。
     pub swings: u32,
+    /// 荡的那几次按牌各记一个数（[`crate::swing_card`] 的下标，即 [`crate::SWINGS`] 里的顺序）：
+    /// 不按键、拉着拉着在第 12 / 20 / 28 / 36 个 tick 松手的四张。各牌之和等于 [`Self::swings`]。
+    /// 哪张牌从来没被选中过，看这里。
+    pub swing_cards: [u32; crate::SWING_CARDS],
     /// 其中有几次决策是**主动结束回合**（[`crate::Report::passed`]，按席位合计）：
     /// 动过之后一炮都不值得开，bot 发的是 `EndTurn` 而不是开火。
     pub passes: u32,
@@ -146,6 +151,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         preludes: 0,
         ropes: 0,
         swings: 0,
+        swing_cards: [0; crate::SWING_CARDS],
         passes: 0,
     };
 
@@ -185,6 +191,9 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         out.preludes += u32::from(prelude);
                         out.ropes += u32::from(is_rope(&rep));
                         out.swings += u32::from(is_swing(&rep));
+                        if let Some(card) = swing_card(&rep) {
+                            out.swing_cards[card] += 1;
+                        }
                         out.passes += u32::from(rep.passed);
                     }
                     Seat::Baseline => baseline_intents(&state, seat, &mut frames),

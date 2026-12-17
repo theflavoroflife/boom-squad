@@ -1453,6 +1453,64 @@ fn bot_match_bridged_asks_about_every_turn_start_once() {
     );
 }
 
+/// `bot-match` 收场多一行 `swings`：选中的荡按牌各记一个数（`bot::SWINGS` 的每一张），行首是合计。
+/// 行首的合计、各牌之和、和 `preludes` 那行括号里的 `swings` 必须是同一个数 ——
+/// 哪两处对不上，就是有一边数漏了或者数重了。
+#[test]
+fn bot_match_counts_each_chosen_swing_under_its_card() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"))
+        .args([
+            "--seeds",
+            "1",
+            "--max-ticks",
+            "2",
+            "--rope",
+            "--foe-rope",
+            "off",
+        ])
+        .output()
+        .expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let line = |head: &str| {
+        report
+            .lines()
+            .find(|l| l.starts_with(head))
+            .unwrap_or_else(|| panic!("no {head} line in the report:\n{report}"))
+    };
+    let nums = |l: &str| -> Vec<u32> {
+        l.split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().expect("a number in the report"))
+            .collect()
+    };
+    let preludes = line("preludes");
+    let swings_in_preludes: u32 = preludes
+        .split('(')
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no swing count in the preludes line: {preludes}"));
+    let swings = line("swings");
+    let nums = nums(swings);
+    let [total, cards @ ..] = &nums[..] else {
+        panic!("expected a total and one count per swing card, got {nums:?}: {swings}");
+    };
+    assert_eq!(
+        cards.len(),
+        bot::SWING_CARDS,
+        "one count per fixed swing card: {swings}"
+    );
+    assert_eq!(
+        *total, swings_in_preludes,
+        "the swings line and the preludes line disagree: {swings} vs {preludes}"
+    );
+    assert_eq!(
+        cards.iter().sum::<u32>(),
+        *total,
+        "the eight cards do not add up to the total: {swings}"
+    );
+}
+
 // ── ⑨ 对手的应着 ─────────────────────────────────────────────────
 
 /// 算应着的配置：[`seeking`] 的网格，加上"动之前先看对手最好能回多少"
@@ -1979,6 +2037,25 @@ fn letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jump_over() {
         replayed_hash(&start, &swung),
         swung.hash,
         "the log of a game with a swing prelude does not replay to the same state"
+    );
+}
+
+/// 荡的那张牌是哪一张，按牌记一笔（`driver::Outcome::swing_cards`）：水沟场景里过得了沟的
+/// 只有"不按键、拉着拉着在第 36 个 tick 松手"那一张（`SWINGS` 里的最后一张），所以这一局的账
+/// 记在它名下，别的牌都是 0；各牌之和就是 `swings`。随机地图上哪几张牌真的被选中过，
+/// 靠的就是这本账（`bot-match` 收场那行 `swings`）。
+#[test]
+fn the_chosen_swing_is_counted_under_its_own_card() {
+    let (_, swung) = gap_game(true);
+    assert_eq!(
+        swung.swing_cards.iter().sum::<u32>(),
+        swung.swings,
+        "the per-card tally must add up to the number of swings"
+    );
+    assert_eq!(
+        swung.swing_cards,
+        [0, 0, 0, 1],
+        "only the pull-and-release-at-36 card crosses the gap, so it must be the one chosen"
     );
 }
 

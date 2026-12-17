@@ -707,13 +707,10 @@ fn a_rope_is_searched_only_when_asked_for_and_only_early_in_the_turn() {
 #[cfg(test)]
 #[test]
 fn the_rope_travel_estimate_covers_the_latest_swing_release() {
-    // 荡 + 松手（`bot::Prelude::Swing`）最晚的一张牌比一根不荡的绳拉完还晚才松手；
-    // 只按拉动的时长去卡，这一张牌会在回合快结束时被选中，然后被回合超时截断 ——
-    // 这一回合的射击就白丢了。
-    assert!(
-        bot::swing_release_latest() > 320 / 4,
-        "the swings release before a plain pull would end"
-    );
+    // 荡 + 松手（`bot::Prelude::Swing`）的牌要是比一根不荡的绳拉完还晚才松手，只按拉动的
+    // 时长去卡，那张牌会在回合快结束时被选中，然后被回合超时截断 —— 这一回合的射击就白丢了。
+    // 2026-12-17 起最晚的一张在第 36 个 tick 松手（按住方向键的四张删了），所以今天是拉动的
+    // 时长（80）说了算；牌再加晚的那一天，这两条断言还在。
     assert!(
         ROPE_TRAVEL_TICKS >= bot::swing_release_latest(),
         "ROPE_TRAVEL_TICKS = {ROPE_TRAVEL_TICKS}, latest swing release = {}",

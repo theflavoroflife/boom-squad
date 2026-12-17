@@ -528,7 +528,8 @@ pub enum Prelude {
     ///
     /// 不按方向键松手 = 沿绳的方向被拉到一半、带着 4 像素/tick 的速度飞出去，比跳远得多；
     /// 按住方向键 = 绳长定在按下那一刻，虫子挂在绳上荡，荡到有速度的时候再松手。
-    /// 哪一种、什么时候松，是 [`SWINGS`] 里那几张固定的牌，推演挑。
+    /// 哪一种、什么时候松，是 [`SWINGS`] 里那几张固定的牌，推演挑 —— 今天那张表里只有
+    /// 不按键的牌，按住方向键的帧（下面 `frames`）留着是给钟摆地形的。
     ///
     /// 钩子没钩住、或者绳在松手那一帧之前就没了（撞上地形、被炸断）的话，这一步
     /// 没有**炮**可开（[`arrive`]）：真跑的时候虫子一落稳就会重新想一次，后面的帧
@@ -575,28 +576,24 @@ const ROPE_SPOT_RADIUS: i32 = 8;
 
 /// 每一个方向的绳再配几张"荡 + 松手"的牌：`(按住的方向键, 按下的 tick, 松手的 tick)`。
 ///
-/// 两组，各四张。**不按键、拉着拉着松手**：第 12 / 20 / 28 / 36 个 tick 松手（沿绳
-/// 走了 48 / 80 / 112 / 144 像素），带着 4 像素/tick 的速度飞出去 —— 松得越晚飞得越远，
-/// 也摔得越重。**按住方向键荡、荡够了再松手**：按下得晚（绳已经收了大半，绳短荡得快），
-/// 荡 40 或 48 个 tick；左右各两张。
+/// 四张，都是**不按键、拉着拉着松手**：第 12 / 20 / 28 / 36 个 tick 松手（沿绳走了
+/// 48 / 80 / 112 / 144 像素），带着 4 像素/tick 的速度飞出去 —— 松得越晚飞得越远，
+/// 也摔得越重。
 ///
-/// 手搭的"隔着一条水沟"场景里把 8 张牌各走一遍量过（`tests/bot.rs`，钩点在水沟上方）：
-/// 只有第 36 个 tick 松手那一张落到对岸上 (589, 299)；更早松手的三张飞不过去，按住方向键
-/// 的四张朝着"钩点正下方"荡进水沟 —— 钟摆要钩点在落地上方才有用，这几张今天没有自己的
-/// 闸场景，留着是给那种地形的。
+/// 原来还有四张**按住方向键荡、荡够了再松手**的（第 32 / 40 个 tick 按下左或右，荡 40 /
+/// 48 个 tick）。2026-12-17 删了，两条证据：手搭的"隔着一条水沟"场景里（`tests/bot.rs`，
+/// 钩点在水沟上方）它们朝着"钩点正下方"荡进水沟，只有第 36 个 tick 松手那一张落到对岸上
+/// (589, 299)；随机地图上分牌数过（`bot-match` 收场那行 `swings`，512 局）33 次荡全是
+/// 不按键的四张，它们一次都没有被选中。钟摆要钩点在落地上方才有用 —— 那种地形有的那天
+/// 再把牌加回来，[`Prelude::Swing`] 的 `dir` / `grip` 和它发帧的那一段都还在。
 ///
 /// 每一张是一次探路推演（[`rope_landings`]），落点互不相同的话再各打一遍粗网格 ——
 /// 和不荡的那一根记同一笔账（[`search_size`] 按上限记）。
-const SWINGS: [(i8, u16, u16); 8] = [
-    (0, 0, 12),
-    (0, 0, 20),
-    (0, 0, 28),
-    (0, 0, 36),
-    (-1, 32, 72),
-    (1, 32, 72),
-    (-1, 40, 88),
-    (1, 40, 88),
-];
+pub const SWINGS: [(i8, u16, u16); 4] = [(0, 0, 12), (0, 0, 20), (0, 0, 28), (0, 0, 36)];
+
+/// [`SWINGS`] 有几张牌 —— `driver::Outcome::swing_cards` 的长度，`bot-match` 收场那行
+/// `swings` 按这个顺序一人一个数。
+pub const SWING_CARDS: usize = SWINGS.len();
 
 /// [`SWINGS`] 里最晚的一张牌在第几个 tick 松手：绳索那一层最久的一段要到那时候才完
 /// （`bot-seat` 按它决定回合里还来不来得及搜绳索）。
@@ -747,6 +744,25 @@ pub fn is_swing(rep: &Report) -> bool {
             ..
         })
     )
+}
+
+/// 这一次决策挑中的是 [`SWINGS`] 里的**哪一张**牌（下标，按表里的顺序），不是荡就是 `None`。
+///
+/// 不按键的牌（`dir == 0`）不看 `grip` —— 那个字段对它们没有意义（[`Prelude::Swing`]）。
+/// `driver::Outcome::swing_cards` 按它记账：随机地图上八张牌各有几张真的被选中过。
+pub fn swing_card(rep: &Report) -> Option<usize> {
+    let Some(Candidate {
+        prelude: Prelude::Swing {
+            dir, grip, release, ..
+        },
+        ..
+    }) = rep.chosen
+    else {
+        return None;
+    };
+    SWINGS
+        .iter()
+        .position(|&(d, g, r)| d == dir && r == release && (dir == 0 || g == grip))
 }
 
 /// 搜了多少、花了多少、挑到了什么。
@@ -1293,6 +1309,79 @@ fn a_swing_prelude_sends_the_rope_then_the_key_then_the_release() {
     assert!(
         right.iter().all(|f| f.slot == 0),
         "the frames belong to seat 0"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn swing_card_names_which_of_the_fixed_cards_was_chosen() {
+    let chosen = |prelude| Report {
+        chosen: Some(Candidate {
+            prelude,
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+        }),
+        ..Report::default()
+    };
+    // 按住右、第 32 个 tick 按下、第 72 个 tick 松手：按住方向键的牌 2026-12-17 删了，表里没有它。
+    assert_eq!(
+        swing_card(&chosen(Prelude::Swing {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+            dir: 1,
+            grip: 32,
+            release: 72,
+        })),
+        None
+    );
+    // 不按键、第 36 个 tick 松手：第四张。
+    assert_eq!(
+        swing_card(&chosen(Prelude::Swing {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+            dir: 0,
+            grip: 0,
+            release: 36,
+        })),
+        Some(3)
+    );
+    // 不按键时 `grip` 不用这个数：填什么都是同一张牌。
+    assert_eq!(
+        swing_card(&chosen(Prelude::Swing {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+            dir: 0,
+            grip: 99,
+            release: 36,
+        })),
+        Some(3)
+    );
+    // 不是荡的决策没有牌。
+    assert_eq!(
+        swing_card(&chosen(Prelude::Rope {
+            weapon: 7,
+            angle: 896,
+            power: u16::MAX,
+        })),
+        None
+    );
+    assert_eq!(swing_card(&Report::default()), None);
+}
+
+#[cfg(test)]
+#[test]
+fn every_swing_card_releases_without_holding_a_key() {
+    // 2026-12-17 在随机地图上分牌数过（`bot-match` 收场那行 `swings`）：33 次荡全是"拉着拉着
+    // 松手"的那四张，按住方向键的四张一次都没有被选中，手搭的水沟里它们又都荡进水里 ——
+    // 留着的每一张都是一次探路推演，却没有任何地形要它们。钟摆要钩点在落地上方才有用，
+    // 那种地形有的那天再把牌加回来（`Prelude::Swing` 的 `dir` / `grip` 还在）。
+    assert!(
+        SWINGS.iter().all(|&(dir, _, _)| dir == 0),
+        "a hold-a-key swing card is back: {SWINGS:?}"
     );
 }
 

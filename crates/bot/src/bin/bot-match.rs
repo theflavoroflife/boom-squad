@@ -7,6 +7,7 @@
 //! …
 //! replay   8 matches, 0 diverged  tiles_peak 10/128   OK
 //! preludes  31 moves, 0 ropes (0 swings), in 0 of 8 matches, 0 passes
+//! swings    7 by card  3 2 1 1  (pull-and-release, pull-and-release, pull-and-release, pull-and-release)
 //! walled    12 turn starts: standing 9, move 2, rope-only 1, nothing 0; roped 1 (1 of the rope-only)
 //! bridged   12 turn starts: girder laid 9, harder shot 2 (opens 1, double 2)
 //! strength 4 seeds, bot 8 / baseline 0 / stalled 0, damage 3200 vs 45, lost to water 0 vs 0  OK
@@ -431,6 +432,10 @@ fn main() {
     let mut rope_matches = 0u32;
     // 其中几次是荡 + 松手（`driver::Outcome::swings`）。
     let mut swings = 0u32;
+    // 荡的那几次每一张牌各几次（`driver::Outcome::swing_cards`，`bot::SWING_CARDS` 张）：
+    // 按住方向键的那四张在随机地图上有没有被选中过 —— 一次都没有的话，要么删掉、要么
+    // 给它们找一个场景（`HANDOFF.md` §8）。
+    let mut swing_cards = [0u32; bot::SWING_CARDS];
     // 其中有几次决策是动完之后主动结束回合（`driver::Outcome::passes`）。
     let mut passes = 0u32;
     // `--walled`：bot 每个回合开始的决策按 [`driver::Reach`] 分类的合计。
@@ -465,6 +470,9 @@ fn main() {
             preludes += o.preludes;
             ropes += o.ropes;
             swings += o.swings;
+            for (all, one) in swing_cards.iter_mut().zip(o.swing_cards) {
+                *all += one;
+            }
             rope_matches += u32::from(o.ropes > 0);
             passes += o.passes;
             for f in &o.log {
@@ -544,6 +552,27 @@ fn main() {
     println!(
         "preludes  {preludes} moves, {ropes} ropes ({swings} swings), in {rope_matches} of {matches} matches, {passes} passes"
     );
+    // 荡的牌：行首是合计（和上一行括号里同一个数），后面每张牌一个数，顺序同 `bot::SWINGS`
+    // （括号里按同一个顺序写每张是什么；不写 tick，行里的数字只有计数）。没有判定词。
+    let cards = swing_cards
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let legend = bot::SWINGS
+        .iter()
+        .map(|&(dir, _, _)| {
+            if dir == 0 {
+                "pull-and-release"
+            } else if dir < 0 {
+                "hold-left"
+            } else {
+                "hold-right"
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("swings    {swings} by card  {cards}  ({legend})");
     // 没有判定词：它是"要量的数"。`roped` 是第一步就甩了绳的次数（不管分类），
     // 括号里是其中有多少次发生在"只有绳索打得到"的位置上。
     if walled {
