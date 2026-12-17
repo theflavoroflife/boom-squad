@@ -573,9 +573,7 @@ mod tests {
         girders_hud(&mut c, 0, false);
         assert_eq!(pip(&c, 0), C_SKY, "用完了还画了一个实心的方块");
         assert!(
-            c.buf[GIRDER_Y * W + GIRDER_X..GIRDER_Y * W + GIRDER_X + GIRDER_W]
-                .iter()
-                .any(|&p| p == C_GIRDER),
+            c.buf[GIRDER_Y * W + GIRDER_X..GIRDER_Y * W + GIRDER_X + GIRDER_W].contains(&C_GIRDER),
             "用完了该有一个虚线框"
         );
 
