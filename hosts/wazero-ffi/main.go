@@ -45,10 +45,11 @@
 //	replay   golden 那一局写成一个磁盘上的 .wrpl、读回来放一遍，哈希相同；
 //	         改一个字节的 magic → BadMagic，翻一帧输入的一个位 → StateHash
 //
-// 「终结数 **+ 钩住数 + 还在空中的** == 发射数」而不是「终结数 == 发射数」：
-// 900 tick 不够最后那发正上方满力度的炮弹落回来。写成后者，这条检查
+// 「终结数 **+ 钩住数 + 钢梁数 + 还在空中的** == 发射数」而不是「终结数 == 发射数」：
+// 短的 tick 数不够最后那发正上方满力度的炮弹落回来。写成后者，这条检查
 // 就只在某一个 tick 数下成立 —— 而一条那样的不变量迟早会被人用一个新的
-// tick 数"证伪"，然后被改松。钩住数是剧本里那一帧甩绳的回执（见 `firedShots`）。
+// tick 数"证伪"，然后被改松。钩住数是剧本里那一帧甩绳的回执、钢梁数是
+// 铺钢梁那一帧的回执（见 `firedShots`）。
 //
 // `m2` 那一条问的是另一个问题：**哈希相等不蕴含有游戏**。一个从不换手、
 // 谁也不掉血的场景的哈希一样稳定，而只被 `cargo test` 覆盖的路径从来没有
@@ -72,7 +73,7 @@
 // 的理由 #3）。于是 `RESULT PASS` 已经蕴含"等于 M0_HASH"，而原生那一列
 // 也等于同一个常量 —— 少一条可能出错的信道，少一个要先构建的二进制。
 //
-// 例外是换了 tick 数的时候：golden 哈希只对 900 tick 有意义，这时唯一
+// 例外是换了 tick 数的时候：golden 哈希只对它自己的 tick 数（`sim_golden_ticks`，1000）有意义，这时唯一
 // 还活着的跨目标判据得由外面递进来，就是 `-expect`（`scripts/matrix.sh`
 // 从原生那一列读它）。
 //
@@ -131,7 +132,8 @@ const (
 	maxWorms       = 16
 	maxProjView    = 256
 	// RenderView 的尾巴：钢梁一局每队几根（u16）+ 每队还剩几根（u16 × 队数）+ 2 字节对齐。
-	// 宿主不解它（服务端不显示 HUD），但尺寸要算对，否则 sim 加 / 减一个字段时这里不红。
+	// 宿主只在 runScenario 里数一次（上限 − 剩余 = 这一局铺了几根，见 events 那条不变量）；
+	// 尺寸要算对，否则 sim 加 / 减一个字段时这里不红。
 	girderTailSize = 2 + 2*maxTeams + 2
 	maxTeams       = 4
 	renderViewSize = viewHeaderSize + turnSize + wormViewSize*maxWorms + projViewSize*maxProjView + girderTailSize
@@ -258,13 +260,14 @@ func endTurn(tick uint32, slot uint8) inputFrame {
 	return inputFrame{tick: tick, kind: intentEndTurn, slot: slot}
 }
 
-// 回合 2 / 3 / 4 / 6 的输入落在哪个 tick（`sim::golden` 里的 T2…T6）。
+// 回合 2 / 3 / 4 / 6 / 7 的输入落在哪个 tick（`sim::golden` 里的 T2…T7）。
 // 这几个数是**量出来的**，不是算出来的 —— 一发炮弹飞多久取决于风。
 const (
 	t2 = 180
 	t3 = 260
 	t4 = 395
 	t6 = 820
+	t7 = 928
 )
 
 // hostScript 是宿主自己写的那份 golden 场景输入，镜像 `sim::golden::M0_SCRIPT`。
@@ -273,7 +276,7 @@ const (
 // 那个函数的用途是**对照** —— 两份一比，"宿主把布局填错了"和"场景本身
 // 改了"就是两条不同的诊断，而不是同一个"哈希不对"。
 //
-// 六个回合，四发炮弹（队伍序列 0 1 0 1 0 1 来自 `worm::team_of` 的交错
+// 七个回合，六次 `Fire`（队伍序列 0 1 0 1 0 1 0 来自 `worm::team_of` 的交错
 // 槽位，宿主不需要知道"该谁了"—— `slot` 由场景写死，sim 自己校验）。
 var hostScript = []inputFrame{
 	// 回合 1：槽 0（队 0）—— 走路、选迫击炮、瞄、开火
@@ -299,16 +302,21 @@ var hostScript = []inputFrame{
 	selectWeapon(t6, 1, 2),
 	aim(t6+2, 1, 900, 65_535),
 	fire(t6+4, 1),
+	// 回合 7：槽 12（队 0）—— 在头顶铺一根钢梁（槽 8，正上、四分之一力度）
+	selectWeapon(t7, 0, 8),
+	aim(t7+2, 0, 768, 16_384),
+	fire(t7+4, 0),
 }
 
-// firedShots 数剧本里的 `Fire` 条数 —— 打出炮弹的和甩绳的都算。
+// firedShots 数剧本里的 `Fire` 条数 —— 打出炮弹的、甩绳的、铺钢梁的都算。
 //
 // **不是 `len(hostScript)`**：M2 的剧本里大部分输入（走、瞄、选、结束回合）
 // 不产生抛射物。用长度的话，往剧本里加一条走路输入就会让下面那条
-// 「终结数 + 钩住数 + 空中数 == 发射数」以"炮弹少了一发"的样子变红。
+// 「终结数 + 钩住数 + 钢梁数 + 空中数 == 发射数」以"炮弹少了一发"的样子变红。
 //
-// 绳索那一帧 `Fire` 不产生抛射物，它的回执是一个 `RopeAttached`：所以
-// 那条不变量的左边多一项。甩了没钩住的话左边少一项，照样红。
+// 绳索那一帧 `Fire` 不产生抛射物，它的回执是一个 `RopeAttached`；钢梁那一帧
+// 也是，它的回执是 `RenderView` 尾巴里剩下的根数。所以那条不变量的左边各多
+// 一项。甩了没钩住、铺不下去的话左边少一项，照样红。
 func firedShots() int {
 	n := 0
 	for _, f := range hostScript {
@@ -605,26 +613,28 @@ func main() {
 
 	// ── 事件流：宿主解出来的那些字节说得通吗 ────────────────────
 	//
-	// 不变量是「终结事件数 + 还在空中的 == 发射数」，不是「终结数 == 发射数」：
-	// 900 tick 不够最后那发正上方满力度的炮弹落回来。写成前者，这条检查就和
-	// `-ticks` 无关 —— 而一条只在某个 tick 数下成立的不变量，迟早会被人用一个
-	// 新的 tick 数"证伪"。
+	// 不变量是「终结事件数 + 钩住数 + 钢梁数 + 还在空中的 == 发射数」，不是
+	// 「终结数 == 发射数」：短的 tick 数不够最后那发正上方满力度的炮弹落回来。
+	// 写成前者，这条检查就和 `-ticks` 无关 —— 而一条只在某个 tick 数下成立的
+	// 不变量，迟早会被人用一个新的 tick 数"证伪"。
 	//
 	// 它同时把两条通道钉在一起：终结数来自**事件流**，空中数来自
 	// **RenderView**，两者都经 FFI 指针取回。宿主解错任一边，这里就红。
 	//
 	// 发射数从剧本里**数出来**（`firedShots`），不是 `len(hostScript)`：
-	// M2 的剧本里只有 5 条是 Fire（其中一条是绳索），其余 12 条是走、瞄、
-	// 选武器、结束回合。写死条数的话，哪天往剧本里加一条走路输入，这条
+	// 剧本里只有 6 条是 Fire（其中一条是绳索、一条是钢梁），其余 14 条是走、
+	// 瞄、选武器、结束回合。写死条数的话，哪天往剧本里加一条走路输入，这条
 	// 会以"炮弹少了一发"的样子变红 —— 一个指向完全错误的地方的诊断。
 	//
 	// 左边的 `ropes` 是绳索那一帧的回执：`RopeAttached` 恰好一次说明钩住了。
+	// `girders` 是钢梁那一帧的回执：`RenderView` 尾巴里上限减去每队剩余（2026-12-17
+	// 剧本的回合 7 铺了一根）。两种不产生抛射物的 `Fire` 各有各的回执，左边都数进来。
 	fired := firedShots()
 	t := first.tally
-	h.check(t.terminated+t.ropes+int(first.viewCount) == fired && t.carved > 0 &&
+	h.check(t.terminated+t.ropes+int(first.viewCount)+int(first.girders) == fired && t.carved > 0 &&
 		t.dropped == 0 && t.unknown == 0 && t.orderBad == 0,
-		"events   fired=%d terminated=%d rope=%d airborne=%d carved=%d dropped=%d unknown=%d order=%d",
-		fired, t.terminated, t.ropes, first.viewCount, t.carved, t.dropped, t.unknown, t.orderBad)
+		"events   fired=%d terminated=%d rope=%d airborne=%d girders=%d carved=%d dropped=%d unknown=%d order=%d",
+		fired, t.terminated, t.ropes, first.viewCount, first.girders, t.carved, t.dropped, t.unknown, t.orderBad)
 
 	// ── M2 那半边代码在这个目标上真的跑过吗 ─────────────────────
 	//
@@ -660,7 +670,7 @@ func main() {
 
 	// ── replay：一局在磁盘上走一个往返再放出来（§10）─────────────
 	//
-	// 同样放在最后，而且在 rejoin 之后：它跑的是 golden 那 900 tick
+	// 同样放在最后，而且在 rejoin 之后：它跑的是 golden 那 1000 tick
 	// （长度写在录像里，和 `-ticks` 无关），所以它既不依赖上面那一局，
 	// 也不该抢在上面那一局的诊断之前。
 	h.checkReplay()
@@ -1023,6 +1033,9 @@ type result struct {
 	hash                uint64
 	tally               eventTally
 	viewTick, viewCount uint32
+	// 这一局铺下去的钢梁数，从 `RenderView` 的尾巴数出来（上限 − 每队剩余）。
+	// 钢梁那一帧 `Fire` 不产生抛射物，它的回执就是这个数（见 main 里那条不变量）。
+	girders uint32
 }
 
 // runScenario 跑一整场。
@@ -1071,11 +1084,6 @@ func (h *host) runScenario(p prefill, ticks uint32, verify bool) result {
 
 	r := result{hash: h.call("sim_hash", uint64(h.l.state)), tally: t}
 
-	// ── 地形：宿主看到的字节 == 进哈希的那些字节 ────────────────
-	if verify {
-		h.checkTerrain(&t)
-	}
-
 	// ── RenderView：壳每帧唯一的一次调用（§9.2）────────────────
 	if rc := h.i32("sim_render_view", uint64(h.l.state), uint64(h.l.view)); rc != 0 {
 		die("sim_render_view returned %d", rc)
@@ -1083,6 +1091,21 @@ func (h *host) runScenario(p prefill, ticks uint32, verify bool) result {
 	view := h.read(h.l.view, viewHeaderSize)
 	r.viewTick = binary.LittleEndian.Uint32(view[0:])
 	r.viewCount = binary.LittleEndian.Uint32(view[4:])
+	// 尾巴：`girder_limit` + `girders_left[每队]`。上限是 0（不限量或表里没有钢梁）
+	// 时不数 —— 那时剩余是 `u16::MAX`，减出来没有意义。
+	tail := h.read(h.l.view+renderViewSize-girderTailSize, girderTailSize)
+	if limit := binary.LittleEndian.Uint16(tail[0:]); limit != 0 {
+		for team := 0; team < maxTeams; team++ {
+			left := binary.LittleEndian.Uint16(tail[2+2*team:])
+			r.girders += uint32(limit - left)
+		}
+	}
+
+	// ── 地形：宿主看到的字节 == 进哈希的那些字节 ────────────────
+	// 在 RenderView 之后：下面的判定要知道这一局铺了几根钢梁（见 checkTerrain）。
+	if verify {
+		h.checkTerrain(&t, int(r.girders))
+	}
 	if verify {
 		// `proj_count` 不在这里判 —— 它要和事件流里的终结数配对才有意义
 		// （见 main 里那条不变量）。这里只判 tick，因为它是宿主自己数的。
@@ -1130,7 +1153,7 @@ func (h *host) openScenario(state uint32) {
 
 // feedTick 喂 `tick` 这一刻的输入并 step 一次。
 //
-// 不带游标：每次从剧本里线性找（17 条），因为 rejoin 要在两个实例上
+// 不带游标：每次从剧本里线性找（20 条），因为 rejoin 要在两个实例上
 // 喂**同一** tick，而一个共享游标会让第二个实例少吃一轮输入 ——
 // 那种 bug 的症状是"rejoin 不一致"，指向完全错误的地方。
 func (h *host) feedTick(state, scratch, tick uint32, buf []byte) {
@@ -1168,10 +1191,10 @@ func (h *host) feedTick(state, scratch, tick uint32, buf []byte) {
 // 后者只能说明散了，前者直接指向写错的那一行（§3.5b 的分段哈希
 // 就是为这一刻存在的）。
 func (h *host) checkRejoin(total uint32) {
-	// 接入点取 tick 数的 18%，跑到 31%。在默认的 900 tick 下是 162 → 279：
-	// 这一段里有一次回合交棒（168）、一次开火（182）、一次命中带掉血（184）
-	// 和下一次交棒（244）—— 挑的是**有事发生**的一段，因为一段什么都没发生
-	// 的 rejoin 必然一致，而它看起来和一条真检查一样绿。
+	// 接入点取 tick 数的 18%，跑到 31%。在默认的 1000 tick 下是 180 → 310：
+	// 这一段里有一次开火（182）、一次命中带掉血（184）、一次回合交棒（244）
+	// 和回合 3 的那发高抛（264）—— 挑的是**有事发生**的一段，因为一段什么都没
+	// 发生的 rejoin 必然一致，而它看起来和一条真检查一样绿。
 	at, until := total*18/100, total*31/100
 	if at == 0 || until <= at {
 		fmt.Printf("rejoin   skipped (%d ticks is too short to join mid-match)\n", total)
@@ -1406,7 +1429,7 @@ func (h *host) checkSpeculation(total uint32) {
 //
 // ## 它和 `-ticks` 无关
 //
-// 头部自带 `tick_count`（golden 是 900），所以这一段放的永远是 golden
+// 头部自带 `tick_count`（golden 是 1000），所以这一段放的永远是 golden
 // 那一局，哪怕外面用 `-ticks 10000` 跑的是另一个长度。录像的长度写在
 // 录像里，不取决于放它的人 —— 否则"放一份录像"这件事就不是确定的。
 //
@@ -1733,8 +1756,10 @@ func (h *host) uploadCarved(evOff uint32, posX, posY, radius int32) carve {
 //  2. 每块脏矩形单独 blit 的结果 == 整张图里对应的窗口。
 //     这是 blit 的行跨距算术，也就是"地形刷新错位"的那条路径。
 //  3. 每个爆心在最终地形里是 0 —— golden 场景真的挖到了土，
-//     而不是在空气里炸了六次（验收 ⑥）。
-func (h *host) checkTerrain(t *eventTally) {
+//     而不是在空气里炸了六次（验收 ⑥）。钢梁那条 `TerrainCarved` 不是爆心：
+//     它带的是铺下去的那块矩形的中心和半径，中心是实体 —— 没铺上的钢梁
+//     和一枚没挖到土的炮弹是同一种"绿"，所以两种各数各的。
+func (h *host) checkTerrain(t *eventTally, girders int) {
 	w := h.u32("sim_terrain_w")
 	got := h.u32("sim_terrain_blit", uint64(h.l.state), 0, 0,
 		uint64(w), uint64(h.u32("sim_terrain_h")),
@@ -1758,7 +1783,7 @@ func (h *host) checkTerrain(t *eventTally) {
 		fnv1a(whole), nSeg-1, terrainSeg)
 
 	// 脏矩形重 blit 一遍，和整张图里的那个窗口比。
-	mismatch, holes := 0, 0
+	mismatch, holes, solid := 0, 0, 0
 	for _, c := range t.carves {
 		n := (c.x1 - c.x0) * (c.y1 - c.y0)
 		if n == 0 || n > h.l.rectBufLen {
@@ -1779,15 +1804,20 @@ func (h *host) checkTerrain(t *eventTally) {
 				break
 			}
 		}
-		// 爆心必须是空气：core 半径内是全挖（power 255）。
-		if c.cx >= 0 && c.cy >= 0 && uint32(c.cx) < w && whole[uint32(c.cy)*w+uint32(c.cx)] == 0 {
-			holes++
+		// 爆心必须是空气：core 半径内是全挖（power 255）。钢梁的中心必须是实体。
+		if c.cx >= 0 && c.cy >= 0 && uint32(c.cx) < w {
+			if whole[uint32(c.cy)*w+uint32(c.cx)] == 0 {
+				holes++
+			} else {
+				solid++
+			}
 		}
 	}
 	h.check(mismatch == 0, "terrain  %d carved rects re-blit against the whole field, %d differ",
 		len(t.carves), mismatch)
-	h.check(holes == len(t.carves) && holes > 0,
-		"terrain  %d of %d blast centres are air in the final field", holes, len(t.carves))
+	h.check(holes == len(t.carves)-girders && holes > 0 && solid == girders,
+		"terrain  %d of %d blast centres are air in the final field, %d girders are solid",
+		holes, len(t.carves), solid)
 }
 
 // repoRoot 从当前目录往上找 `Cargo.toml`，于是 `go run ./hosts/wazero-ffi`

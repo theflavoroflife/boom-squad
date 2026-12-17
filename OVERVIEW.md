@@ -1030,7 +1030,7 @@ pub struct InputFrame {
 
 ##### `slot` 是席位＝队伍，不是虫子槽位
 
-这一条值得单独写出来，因为它决定了「一局两个人怎么分 golden 那 17 条输入」：`turn.rs:149` 的 `accepts_from` 判的是 `slot == team_of(self.worm)`。所以房间的席位上限是 `sim_max_teams()`（4），不是 `sim_max_worms()`（16）。
+这一条值得单独写出来，因为它决定了「一局两个人怎么分 golden 那 20 条输入」：`turn.rs:149` 的 `accepts_from` 判的是 `slot == team_of(self.worm)`。所以房间的席位上限是 `sim_max_teams()`（4），不是 `sim_max_worms()`（16）。
 
 ##### 信封：TCP 没有分帧
 
@@ -1061,7 +1061,7 @@ pub struct InputFrame {
 
 和计划相比三处偏差，每一处都有一个让它必须这样的理由：
 
-1. **`Intent.tick` 是客户端提议的最早生效 tick，不是必须为零。** 计划里只有「尽快」语义（服务端盖 `cur + Delay`）。但这一刀的主闸是「三方终局哈希 == `sim_golden_hash()`」，而 golden 的 17 条输入落在 tick 1、20、22… 上 —— 只有尽快语义的话，第一条意图最早也只能落在 tick 6，于是**那一局在网络上根本不可复现**，主闸要么换一个服务端自己算出来的期望答案（永远通过），要么不存在。
+1. **`Intent.tick` 是客户端提议的最早生效 tick，不是必须为零。** 计划里只有「尽快」语义（服务端盖 `cur + Delay`）。但这一刀的主闸是「三方终局哈希 == `sim_golden_hash()`」，而 golden 的 20 条输入落在 tick 1、20、22…932 上 —— 只有尽快语义的话，第一条意图最早也只能落在 tick 6，于是**那一局在网络上根本不可复现**，主闸要么换一个服务端自己算出来的期望答案（永远通过），要么不存在。
 
    放宽的只有「客户端完全不能表达时间」这一句，没有放松任何安全性质：`slot` 仍然必须是 0，预约窗口有界（`confirmedUpto < tick <= cur + MaxSchedule`，240 tick = 4 秒 < 一个回合），服务端仍然是唯一的定序者，而「轮不到你」仍然由 sim 自己判。`tick == 0` 仍然是尽快，而且那条路径由 `worms.TestLoopbackASAP` 单独覆盖 —— golden 剧本一次都不走它。
 
@@ -2105,7 +2105,7 @@ pub struct RenderView {
 
 只钉最终哈希的话，这三件事会挤成同一个"哈希不符"，而那是一个不指向
 任何地方的诊断。前两个还有一个时间上的好处：它们在**喂第一帧之前**就能
-验完 —— 跑完 900 tick 才发现武器表不对，等于白跑，而且那时拿到的诊断
+验完 —— 跑完 1000 tick 才发现武器表不对，等于白跑，而且那时拿到的诊断
 正好指错方向。
 
 #### 这个容器的价值全在它拒绝什么
@@ -2134,9 +2134,9 @@ pub struct RenderView {
 再交给 `sim_replay_run`：
 
 ```
-replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
-replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0xa063c1d6cb693739  OK
+replay   528 bytes = 128 header + 20 x 20 frames, magic "WRPL"  OK
+replay   528 bytes survived a round trip through sim-golden.wrpl  OK
+replay   played back from disk, 0xfafc2545691994d2  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -2268,7 +2268,7 @@ M4  Go 服务端 + wazero + 房间 + 网络对战（两人联机）
     └─ **第一刀 ✅ 2026-11-05（无头）**：`hosts/roomd` + `hosts/roomcli`，
        `core/`（RoomLogic / TickDriver / Recorder / RoomCaps / wire）+
        `worms/`（simhost / msg / LockstepRoom / record）。判据不是宿主自己
-       算出来的：**三个进程**（一个服务端 + 两个客户端）各自独立 step 900
+       算出来的：**三个进程**（一个服务端 + 两个客户端）各自独立 step 1000
        tick，三个终局哈希都等于 `sim_golden_hash()`，而权威输入在那条 TCP
        连接上只传过一次。见 §5.4 的实现记录
     └─ 闸表 `scripts/roomd-gates.sh`：**12 条绿 + 14 条必须红**

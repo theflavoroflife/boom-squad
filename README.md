@@ -148,9 +148,9 @@ wasm global 这类藏身处**只存在于真实宿主里**。
 `.wrpl`（§10），而 `wazero-ffi` 把它写成真文件再读回来放一遍：
 
 ```
-replay   468 bytes = 128 header + 17 x 20 frames, magic "WRPL"  OK
-replay   468 bytes survived a round trip through sim-golden.wrpl  OK
-replay   played back from disk, 0xa063c1d6cb693739  OK
+replay   528 bytes = 128 header + 20 x 20 frames, magic "WRPL"  OK
+replay   528 bytes survived a round trip through sim-golden.wrpl  OK
+replay   played back from disk, 0xfafc2545691994d2  OK
 replay   a non-replay file is rejected as BadMagic  OK
 replay   one flipped bit in frame 3's aim is rejected as StateHash  OK
 ```
@@ -257,9 +257,9 @@ cargo run --release -p sim-dev -- --connect 127.0.0.1:7801 --seat 1
 而回合制里"自己的输入"正好就是上面那两处已经解决掉的东西。真上一套预测，
 本地 `State` 会成为第二份真相 —— 那正是 `rejoin` 那道闸和总纲 ① 在防的。
 
-**第一局联机打的就是 golden 那一局**，所以期望答案不需要发明：golden 的 14
+**第一局联机打的就是 golden 那一局**，所以期望答案不需要发明：golden 的 20
 条输入按 `InputFrame.slot`（**席位＝队伍**，不是虫子槽位）天然分成两份，
-三方跑完 900 tick 都必须打印同一个数：
+三方跑完 1000 tick 都必须打印同一个数（下面是 2026-11-01 当时的输出）：
 
 ```
 server   hash  0xe77e7b8f50af16a3  OK
@@ -289,7 +289,7 @@ client   hash  0xe77e7b8f50af16a3  OK
 
 - `go run ./hosts/roomd -sizes` 不开端口，只把宿主那份手抄的协议镜像和
   `sim_*_size()` 逐个对一遍，并确认导入表为空
-- `-hz 120` 只是让 900 tick 的一局在 7.5 秒里跑完。**只有服务端有这个开关**
+- `-hz 120` 只是让 1000 tick 的一局在 8.3 秒里跑完。**只有服务端有这个开关**
   —— 客户端没有时钟，它 step 到哪取决于收到的 `Confirm{upto}`。锁步的窗口
   按 **tick 数**算，墙上时间不进任何一条断言
 
@@ -324,7 +324,7 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 ./scripts/unity-bridge-smoke.ps1
 ```
 
-脚本编译原生 DLL 和独立 C# 程序。程序跑完 900 tick 并核对基线哈希，同时比较逐矩形
+脚本编译原生 DLL 和独立 C# 程序。程序跑完 1000 tick 并核对基线哈希，同时比较逐矩形
 更新后的地形与整张地形。C# 绑定是手写的，加载时会检查模拟版本和结构大小。Unity 编辑器
 内的插件导入、场景和纹理上传仍待接入。
 
@@ -1660,12 +1660,16 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
   不碰 `State`，golden 不变
 - **bot 先不用它**：`grid()` 跳过钢梁 —— 只算伤害的搜索不会为"搭一座桥"得分，和绳索当初一样。
   要让它学会，得先有一条给"位置变好了"记分的前奏，那是另一刀
-- golden → `0xa063c1d6cb693739`，内容指纹 → `0x31b729e47e5ec386`（钢梁进了武器表，限量那一刀
-  又把两把钢梁的 `fuse` 从 0 写成 3；这一局没用它，变的只是内容和布局）。闸表 `GOLDEN=`、
-  `sim-check` / `OVERVIEW.md` / 本文件里的示例输出一起改。`tests/turn.rs` 和 `tests/rope.rs` 里
-  "空槽位"的例子从 8 挪到 10。限量那一刀还踩了一个坑：`hash.rs` 里分段边界是逐字段手算的，
-  新字段没加进去，`terrain` 段提前 8 字节开始 —— 布局等式和"分段盖满"两条测试都是绿的，
-  是钉住的地形段哈希抓到的（`HANDOFF.md` §6 第 23 条）
+- golden → `0xfafc2545691994d2`，内容指纹 → `0x31b729e47e5ec386`。前三刀（进武器表、限量、壳看得见）
+  都没动这一局，变的只是内容和布局（`0x7f41785cfe055599` → `0xa063c1d6cb693739`）；
+  2026-12-17 第四刀**剧本里加了一次钢梁**：多了一个回合 7（槽 12、队 0，在头顶 40 像素处铺一根横的），
+  `M0_TICKS` 900 → 1000，剧本 17 → 20 条，录像 468 → 528 字节。于是 wasm 那两列每格都真的跑一遍
+  `fire_girder`（§3.5 的论证此前对钢梁不成立）。**物理没变**，变的是这一局。闸表 `GOLDEN=` /
+  `M_TICKS=` / `TURNS=7`、`sim-check` / `OVERVIEW.md` / 本文件里的示例输出、`wazero-ffi` 的手抄剧本
+  和它的两条不变量（发射数 = 终结 + 钩住 + **钢梁** + 空中；挖掉的洞是空气、**铺下的钢梁是实体**）
+  一起改。`tests/turn.rs` 和 `tests/rope.rs` 里"空槽位"的例子从 8 挪到 10。限量那一刀还踩了一个坑：
+  `hash.rs` 里分段边界是逐字段手算的，新字段没加进去，`terrain` 段提前 8 字节开始 —— 布局等式和
+  "分段盖满"两条测试都是绿的，是钉住的地形段哈希抓到的（`HANDOFF.md` §6 第 23 条）
 - `tests/girder.rs` 11 条：横放的钢梁落在目标点、整块实体、外面一格不动、事件盖住它、回合用掉、
   顶上站得住；竖放的尺寸对调；压着虫子不铺；出界不铺；碰到水不铺（整块在水下不铺、不消耗回合、
   地形不动、根数不减；水面上方的照铺；没有水的图不受影响）；投机里铺下的钢梁回滚之后一个字节
@@ -1689,15 +1693,28 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
 - 本机验证了（碰水那一刀）：`cargo test --workspace` 249 过 0 败 2 忽略、`clippy -D warnings`、
   fmt、`go vet` + `WORMS_REQUIRE_WASM=1 go test`、重编两个 wasm 之后的确定性三件套（三格都在
   `0xa063c1d6cb693739`）、闸表 42 条全过（4 分 49 秒；第 39 条 43 / 48 ms、17 / 17 tick；
-  第 41 条 73 / 65 ms、35 / 29 tick；第 42 条 59 / 42 ms、0 tick、2,058 tick）。这一刀没有推送
+  第 41 条 73 / 65 ms、35 / 29 tick；第 42 条 59 / 42 ms、0 tick、2,058 tick）。已推送为 `e15ab2a`，
+  GitHub Actions 第 30 次运行第 1 次尝试就全绿（闸表 4 分 49 秒），记在 `HANDOFF.md` §3
+- 本机验证了（golden 加钢梁那一刀）：`cargo test --workspace` 249 过 0 败 2 忽略、`clippy -D warnings`、
+  fmt、`go vet` + `WORMS_REQUIRE_WASM=1 go test`、重编两个 wasm 之后的确定性三件套（`sim-check`
+  三格 + golden、`wazero-check` 三格 MATCH、`wazero-ffi -v` 报 `script 20 frames`、
+  `events fired=6 … girders=1`、`replay 528 bytes`，都在 `0xfafc2545691994d2`；10 000 tick 那一列
+  原生和 wasm 同为 `0xe06ba770edad6493`；`roomd -sizes` 报 `golden ticks=1000`）、
+  `unity-bridge-smoke.ps1`（1000 tick、4 次地形更新、队 0 剩 2 根，哈希 `0xfafc2545691994d2`）、
+  闸表 42 条全过（约 5 分 05 秒；golden `0xfafc2545691994d2`，闸表日志里 7 处、旧哈希 0 处；
+  `turnhash 7 boundaries`；第 39 条两席最大决策耗时 42 / 41 ms、思考后最多落后 17 / 17 tick，
+  2,557 tick，回放到 `0xc01a124d4ac2886d`；第 41 条 70 / 65 ms、29 / 29 tick，1,711 tick，
+  `0x3676e8454682fd08`；第 42 条 59 / 48 ms、0 tick（想完那一刻 23 / 17 tick），2,064 tick，
+  `0x2a1fefd355ed27d0`）。没有推送
 
 待验证（钢梁）：
 
 - 11 条测试（外加 sim-dev 里画小方块的那一条）都没有做变异验证（例如删掉 `any_body_in` 那一句、
   把 `fill_rect` 里的 `save_rect` 去掉、把 `has_girder_left` 里 `<` 改成 `<=`、把视图里
   `saturating_sub` 的下标换成别的队、删掉 `girder_target` 里碰水那一句）
-- **golden 场景里没有铺过钢梁，wasm 那两列一次都没跑过 `fire_girder`**。`tests/speculation.rs`
-  的垃圾输入那条会随机选到槽 8 / 9 并开火，所以回滚那条路径在原生测试里跑过，但那不是有意的场景
+- ~~golden 场景里没有铺过钢梁，wasm 那两列一次都没跑过 `fire_girder`~~ —— 2026-12-17 起剧本的
+  回合 7 铺一根，每一格都跑。还只在 `cargo test` 里的是钢梁**铺不下去**的那几条路（压虫子、出界、
+  碰到水、根数用完）—— 剧本里只铺得成那一次
 - 没有在 sim-dev 的窗口里实际铺过一次；预览框、余量小方块、标题栏那一段 `girders 2/3` 都只按
   代码和测试审过，没有在真窗口里看过。手感数值（够得到 160 像素、长 31、厚 5）是占位
 - 每队 3 根这个数也是占位，没有在窗口里打过一局试过够不够
@@ -1764,7 +1781,7 @@ cargo run -p gen-tables > crates/sim/src/trig_table.rs
 
   **`roomd:gates` 一个人占掉四分之三**（实测 672 s / 746 s，其余五个加
   起来 4 分钟）。它跑 `go test ./core/... ./worms/...`、§18 的依赖方向
-  检查、以及闸表那 42 条 —— 前 16 条每条都是一局 900 tick 的锁步对战，
+  检查、以及闸表那 42 条 —— 前 16 条每条都是一局 1000 tick 的锁步对战，
   17–19、39、41 和 42 是 bot 的，20–26 是票据的，27–31 和 40 是撮合器的，32–37 是账号的
   （闸表在这台开发机上 1 分 51 秒 → 2 分 38 秒 → 3 分 22 秒 → 4 分 25 秒 →
   4 分 35 秒（37 条）→ 约 4 分 40 秒（38 条）→ 4 分 04 秒（39 条）→ 4 分 38 秒（42 条；整表的耗时

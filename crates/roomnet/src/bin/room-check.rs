@@ -55,7 +55,7 @@ use sim::{golden, InputFrame};
 
 /// 一条"按剧本在 tick X 生效"的意图提前多少 tick 发出去。
 ///
-/// golden 的 17 条输入落在固定的 tick 上（1、20、22…824），而主闸是
+/// golden 的 20 条输入落在固定的 tick 上（1、20、22…932），而主闸是
 /// "三方终局哈希 == `sim_golden_hash()`"。所以这个程序必须能让一条意图
 /// **落在一个指定的 tick 上**，而那只有在它足够早到达时才可能：服务端
 /// 的调度窗口要求 `tick > confirmedUpto`。
@@ -302,7 +302,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
                 cl.lag()
             )));
         }
-        // 1 毫秒。一局 900 tick @ 120 Hz 是 7.5 秒，所以这个粒度绰绰有余，
+        // 1 毫秒。一局 1000 tick @ 120 Hz 是 8.3 秒，所以这个粒度绰绰有余，
         // 而忙等会让 CI 的一个核满载。
         std::thread::sleep(Duration::from_millis(1));
     }

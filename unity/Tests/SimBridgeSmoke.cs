@@ -81,7 +81,10 @@ internal static class SimBridgeSmoke
                 }
             }
 
-            Require(next == script.Length && sawProjectile && carved > 0 && match.Turn.Index == 6,
+            // The scenario ends during turn 8 (seven boundaries crossed), and turn 7 spent one of
+            // team 0's girders: the tail the bridge reads must have moved with it.
+            Require(next == script.Length && sawProjectile && carved > 0 && match.Turn.Index == 8
+                && match.GirdersLeft(0) == 2 && match.GirdersLeft(1) == 3,
                 "The golden scenario did not exercise the expected presentation paths.");
             match.ReadTerrain(bounds, region);
             bool changed = false;

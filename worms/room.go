@@ -103,7 +103,7 @@ type claim struct {
 // **改成了"客户端提议的最早生效 tick"**，理由是一条可证伪性上的硬伤：
 //
 // 这一刀的主闸是"三方终局哈希 == `sim_golden_hash()`"，而 golden 的
-// 17 条输入落在 tick 1、20、22… 上。只有"尽快"语义的话，第一条意图
+// 20 条输入落在 tick 1、20、22…932 上。只有"尽快"语义的话，第一条意图
 // 最早也只能落在 tick 6 —— 于是那一局**在网络上根本不可复现**，主闸
 // 要么换一个自己算出来的期望答案（永远通过），要么不存在。
 //
@@ -129,8 +129,8 @@ type LockstepRoom struct {
 	// tick 是**下一个**要 step 的 tick（= 已经 step 过的 tick 数）。
 	tick uint32
 
-	// log 是权威输入日志，按 tick 分桶。一局 900 tick、十几条输入，
-	// 一个 map 比一个 900 长的切片省事，而它不在热路径上。
+	// log 是权威输入日志，按 tick 分桶。一局 1000 tick、二十条输入，
+	// 一个 map 比一个 1000 长的切片省事，而它不在热路径上。
 	log map[uint32][]byte
 
 	// confirmedUpto 是最后一次 `Confirm` 许诺的 tick。
@@ -526,7 +526,7 @@ func (r *LockstepRoom) Tick() uint32 { return r.tick }
 //
 // 即使返回 false 也把 `Tick` 和 `Hash` 填上：`core` 在跑满 `Ticks` 的
 // 那条路径上会拿一个 `ok == false` 的结果当最终结果用（那一局**没有**
-// `GameOver`，它只是到点了 —— golden 那一局就是这样，900 tick 时回合 6
+// `GameOver`，它只是到点了 —— golden 那一局就是这样，1000 tick 时回合 8
 // 还在进行中）。
 func (r *LockstepRoom) Outcome() (core.BattleOutcome, bool) {
 	if r.over {
@@ -538,7 +538,7 @@ func (r *LockstepRoom) Outcome() (core.BattleOutcome, bool) {
 // Resume 是 §7.2 第五层：快照 + 快照之后的全部权威帧。
 //
 // 发的是**当前**的状态字节，不是客户端手里那个 tick 的 —— 服务端不留
-// 历史快照（531 KB × 900 tick 是个荒谬的数字），而"从现在开始"对一个
+// 历史快照（531 KB × 1000 tick 是个荒谬的数字），而"从现在开始"对一个
 // 重连的客户端完全够用：它要的是回到同一条时间线上，不是补看错过的那一段。
 //
 // `haveTick` 只进日志，不参与决定发什么。它的用途是让一次失败能说出

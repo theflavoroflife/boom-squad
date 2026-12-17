@@ -257,6 +257,11 @@ fn golden_timeline_is_what_the_comment_claims() {
             (814, TurnBegan, 9, 6),
             // 回合 6：满力度朝右上 → 越过右边界
             (862, OutOfBounds, 0, 0),
+            // 回合 7：在头顶铺一根钢梁 —— 铺下去就算开过火，回合在 Settling 之后结束
+            (922, TurnEnded, 9, 6),
+            (922, TurnBegan, 12, 7),
+            (993, TurnEnded, 12, 7),
+            (993, TurnBegan, 13, 8),
         ]
     );
 
@@ -264,6 +269,25 @@ fn golden_timeline_is_what_the_comment_claims() {
     let (_, rope) = h.of(EventKind::RopeAttached)[0];
     assert_eq!(rope.pos.to_px(), (617, 364), "钩点");
     assert_eq!((h.st.worms[5].x, h.st.worms[5].y), (605, 371), "被拉到哪");
+
+    // 钢梁不在这张表里（表只记回合和弹丸），它的回执是最后一条 `TerrainCarved`：
+    // 932、槽 12，矩形盖住 (781..812, 285..290)；整块实体，队 0 用掉一根。
+    // 前面三条是三次爆炸的。
+    let carved = h.of(EventKind::TerrainCarved);
+    assert_eq!(carved.len(), 4, "三次爆炸 + 一根钢梁");
+    let (gt, g) = carved[3];
+    assert_eq!((gt, g.slot), (932, 12), "钢梁的事件");
+    let r = g.carved_rect();
+    assert!(
+        r.x0 <= 781 && r.x1 >= 812 && r.y0 <= 285 && r.y1 >= 290,
+        "事件的矩形 {r:?} 没盖住钢梁 (781..812, 285..290)"
+    );
+    for y in 285..290 {
+        for x in 781..812 {
+            assert_eq!(h.st.terrain.at(x, y), 255, "({x}, {y}) 在钢梁里却不是实体");
+        }
+    }
+    assert_eq!(h.st.girders_used, [1, 0, 0, 0], "队 0 用掉一根，别的队不动");
 
     assert_eq!(h.ev.dropped, 0, "事件缓冲在正常剧本里不该溢出");
 }
@@ -280,8 +304,8 @@ fn golden_covers_every_turn_exit_and_every_projectile_fate() {
 
     let begans = h.of(EventKind::TurnBegan);
     let ends = h.of(EventKind::TurnEnded);
-    assert_eq!(begans.len(), 6, "六个回合");
-    assert_eq!(ends.len(), 5, "最后一个回合还没结束");
+    assert_eq!(begans.len(), 8, "八个回合");
+    assert_eq!(ends.len(), 7, "最后一个回合还没结束");
     for (i, (_, e)) in begans.iter().enumerate() {
         assert_eq!(e.param, i as i32 + 1, "回合序号必须连续");
         assert_eq!(
@@ -310,6 +334,16 @@ fn golden_covers_every_turn_exit_and_every_projectile_fate() {
         ends[4].0,
         begans[4].0 + golden::M0_TURN_TICKS + SETTLE_TICKS
     );
+
+    // ④ 铺钢梁也算开火：回合 7 在钢梁铺下之后 SETTLE_TICKS + 1 个 tick 结束
+    //    （开火那一 tick 进 Resolving，没有弹丸，下一 tick 才进 Settling ——
+    //    和 ② 差的那一个 tick 就是这里）。钢梁的 `Fire` 是剧本里最后一条。
+    let girder_fire_tick = golden::M0_SCRIPT
+        .iter()
+        .rfind(|f| f.kind() == Some(sim::input::IntentKind::Fire))
+        .expect("剧本里应该有一条开火")
+        .tick;
+    assert_eq!(ends[6].0, girder_fire_tick + SETTLE_TICKS + 1);
 
     // 弹丸终结方式：一发空爆（引信）、两发撞地、一发出界。空爆那一发的
     // 爆心离地至少 100 像素 —— 不然"空爆"只是一个名字。
@@ -434,7 +468,7 @@ fn rng_is_drawn_exactly_once_per_turn() {
     let mut h = Harness::golden();
     h.run(golden::M0_TICKS, &golden::M0_SCRIPT);
     let turns = h.of(EventKind::TurnBegan).len();
-    assert_eq!(turns, 6);
+    assert_eq!(turns, 8, "剧本跨七个回合，收场时第八个刚开始（993）");
 
     let w = golden::spec().wind_max.abs().to_bits();
     let mut reference = Rng::new(golden::M0_SEED);

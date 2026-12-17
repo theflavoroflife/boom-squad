@@ -47,7 +47,7 @@ use crate::{HASH_EVERY, TICK};
 /// 一轮循环最多 step 多少 tick。
 ///
 /// 无头的 `room-check` 传 `u32::MAX`（step 到许可的尽头）。这里不能：一帧
-/// 只有 16.7 ms，而一次 900 tick 的追赶会把窗口卡成一张静止的图。8 tick
+/// 只有 16.7 ms，而一次 1000 tick 的追赶会把窗口卡成一张静止的图。8 tick
 /// 让客户端能以 8× 速度追上落后，同时每一帧都还在画。
 const STEP_BUDGET: u32 = 8;
 
@@ -405,7 +405,7 @@ fn play(
 /// 把一条通知打成人话，并记下第一条失败。
 fn absorb(lang: Lang, n: &Notice, turns_ok: &mut usize, trouble: &mut Option<String>) {
     match n {
-        // 窗口里不打这两条：一局 900 tick 有 150 次 Confirm 和 5 次回合
+        // 窗口里不打这两条：一局 1000 tick 有一百多条 Confirm 和 7 次回合
         // 边界，而标题栏已经在显示 `lag` 和 `turns N OK` 了。
         Notice::Confirmed { .. } | Notice::Turn { .. } => {}
         Notice::TurnOk { .. } => *turns_ok += 1,

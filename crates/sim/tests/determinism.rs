@@ -244,18 +244,20 @@ fn the_script_actually_does_something() {
     // 大部分输入（走、瞄、选、结束回合）不产生炮弹。写死一个数字的话，
     // 哪天往剧本里加一条走路输入，这条会以"炮弹少了一发"的样子变红。
     //
-    // 绳索的那一条 `Fire` 不产生炮弹，它的回执是 `RopeAttached` —— 所以
-    // 配对的写法是"终结 + 钩住 == Fire"。甩了没钩住的话两边都少一个，
-    // 这条照样红：落空在哈希上和没甩一样稳定（`README`「绳索」）。
+    // 绳索的那一条 `Fire` 不产生炮弹，它的回执是 `RopeAttached`；钢梁的那一条
+    // 也不产生炮弹，它的回执是 `girders_used` 加一 —— 所以配对的写法是
+    // "终结 + 钩住 + 铺下的钢梁 == Fire"。甩了没钩住、或者钢梁没铺下去的话
+    // 两边都对不上，这条照样红：落空在哈希上和没甩一样稳定（`README`「绳索」）。
     let fires = golden::M0_SCRIPT
         .iter()
         .filter(|f| f.kind() == Some(IntentKind::Fire))
         .count() as u32;
     assert!(fires >= 3, "剧本里至少要有三发，否则三条终结路径凑不齐");
+    let girders: u32 = st.girders_used.iter().map(|&n| n as u32).sum();
     assert_eq!(
-        terminations + ropes,
+        terminations + ropes + girders,
         fires,
-        "termination events + ropes attached != Fire inputs (a projectile is stuck, one died twice, or the rope missed)"
+        "termination events + ropes attached + girders placed != Fire inputs (a projectile is stuck, one died twice, the rope missed, or the girder was refused)"
     );
 
     // 配对检查：这个场景必须真的挖到土，否则 M1 的那半边代码没被跑到。
@@ -265,8 +267,12 @@ fn the_script_actually_does_something() {
     );
     // 同上，对 M2：回合真的在转，而且真的有虫子掉了血。
     // 一个**从不换手**的场景的哈希和一个好场景的哈希一样稳定。
+    // 剧本跨七个回合（2026-12-17 加了铺钢梁的回合 7），2000 tick 里至少要把
+    // 这七个都开出来 —— 原来拿 `M0_SCRIPT.len() / 2` 当下限，输入条数一多它就
+    // 不再表达"剧本的每个回合都发生了"。
+    const SCRIPTED_TURNS: u32 = 7;
     assert!(
-        turns > golden::M0_SCRIPT.len() as u32 / 2,
+        turns >= SCRIPTED_TURNS,
         "only {turns} turns in 2000 ticks: the turn machine stalled"
     );
     assert!(

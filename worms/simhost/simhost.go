@@ -8,7 +8,7 @@
 // 不是欠的债 —— 是一道闸：
 //
 // 那个程序的全部价值在于它那份协议镜像（`inputFrame`、11 个尺寸常量、
-// 事件 kind 表、24 字节开局契约、17 条剧本）是**第二次独立转写**，并逐个
+// 事件 kind 表、24 字节开局契约、20 条剧本）是**第二次独立转写**，并逐个
 // 和 `sim_*_size()` 对。让它 import 生产代码，那道闸就从一次比对退化成
 // 一句同义反复：两边当然一致，因为两边是同一份。
 //
@@ -695,7 +695,7 @@ func (in *Instance) GoldenSpec() []byte {
 	return append([]byte(nil), in.read(in.l.spec, in.sizes.Spec)...)
 }
 
-// GoldenScript 是 golden 那 17 条参考输入的字节。
+// GoldenScript 是 golden 那 20 条参考输入的字节。
 func (in *Instance) GoldenScript() []byte {
 	n := in.u32("sim_golden_script_len")
 	frames := in.a.alloc(n * in.sizes.InputFrame)

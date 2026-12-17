@@ -239,7 +239,7 @@ fn speculation_preserves_golden() {
 
     // 「真的发生了点什么」：没有这三条，上面那些逐字节断言可以靠
     // 「投机段什么都不做」免费通过。
-    assert_eq!(detours, 35, "绕道次数和 M0_TICKS / 25 对不上");
+    assert_eq!(detours, 39, "绕道次数和 M0_TICKS / 25 对不上");
     assert!(carved >= detours, "有绕道一个洞都没挖到 (carved={carved})");
     assert!(damaged >= detours, "有绕道一点血都没扣 (damaged={damaged})");
     assert!(max_tiles > 0, "一块瓦片都没存过 —— 日志没在记");

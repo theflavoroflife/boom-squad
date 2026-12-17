@@ -41,17 +41,17 @@
 #
 # ## 为什么是 120 Hz 而不是 TickHz
 #
-# 这张表要跑十几局 900 tick，60 Hz 下就是四分钟的等待。120 Hz 不改变
+# 这张表要跑十几局 1000 tick，60 Hz 下就是四分多钟的等待。120 Hz 不改变
 # 任何被断言的东西：锁步的确认窗口是按 **tick** 数的，墙上时间只决定
 # 一局跑多久。真正和速率有关的那个数是客户端的 `LeadTicks`，而它也是
 # 按 tick 算的。
 #
 # 一局**不**跑成"尽可能快"（`-hz 0`）：那样服务端会在客户端连上来之前
-# 就把 900 tick 跑完，于是这张表测的是录像回放而不是联机。
+# 就把 1000 tick 跑完，于是这张表测的是录像回放而不是联机。
 #
 # ## 为什么 bot 那几局更快（BOT_HZ=480）
 #
-# 它们不跑 golden 那 900 tick，它们**打到有人赢**：实测一局 bot 对战是
+# 它们不跑 golden 那 1000 tick，它们**打到有人赢**：实测一局 bot 对战是
 # 6,900–6,950 tick、41 个回合。120 Hz 下那是一分钟一局。480 Hz 下是 14 秒，
 # 而被量过的两个数说明这个频率没有把锁步拖垮：bot 一次搜索最多 12 ms，
 # 客户端落后服务端最多 4 tick（见 `bot      lag` 那一行，它每局都打印）。
@@ -66,7 +66,10 @@ ROOM_CHECK=${ROOM_CHECK:-$ROOT/target/release/room-check}
 BOT_SEAT=${BOT_SEAT:-$ROOT/target/release/bot-seat}
 HZ=${HZ:-120}
 BOT_HZ=${BOT_HZ:-480}
-GOLDEN=0xa063c1d6cb693739
+GOLDEN=0xfafc2545691994d2
+# golden 那一局的 tick 数（`sim::golden::M0_TICKS`）。matchd 开出来的那几局拿它当
+# 上限：那些局要跑到终局哈希，上限比它小的话一局就是"跑满了上限"而不是"打完了"。
+M_TICKS=1000
 
 # bot 那两局打到有人赢，所以 tick 上限只是一道保险（实测 6,900–6,950）。
 # 它**不能**正好卡在实测值附近：那样一局跑得稍微久一点就不是"打完了"，
@@ -79,11 +82,11 @@ OFF_TICKS=1200
 
 # TURNS 是 golden 那一局里的回合边界数。
 #
-# **这个数是量出来的，不是算出来的**：golden 跑 900 tick，而第 6 个回合
-# 在那时还没结束，所以它不是"回合数"。实测的五个边界在 tick 169、245、
-# 384、455、815。理由同 `golden.rs` 的 `T2`/`T3`/`T4`/`T6`：没量过的数
-# 不写进判据。
-TURNS=5
+# **这个数是量出来的，不是算出来的**：golden 跑 1000 tick，而第 8 个回合
+# 在那时还没结束，所以它不是"回合数"。实测的七个边界在 tick 169、245、
+# 384、455、815、923、994。理由同 `golden.rs` 的 `T2`/`T3`/`T4`/`T6`/`T7`：
+# 没量过的数不写进判据。
+TURNS=7
 
 # REJOIN_AT / CMP_AT 是 rejoin 那道闸的两个 tick。
 #
@@ -160,7 +163,7 @@ port() {
 	P=$PORT
 }
 
-# 一局最多跑多久。900 tick @ 120 Hz = 7.5 秒，所以 60 秒是"卡住了"而
+# 一局最多跑多久。1000 tick @ 120 Hz ≈ 8.3 秒，所以 60 秒是"卡住了"而
 # 不是"慢"。没有这一下的那天，一次死锁表现为 CI 跑满它自己的超时。
 LIMIT=60
 # bot 那几局长得多（实测 6,900–6,950 tick @ 480 Hz ≈ 15 秒），而且
@@ -1137,7 +1140,7 @@ stop_matchd() {
 # 判据仍然是那个常量 —— 撮合器开出来的房间和闸 3 手开的房间是同一个东西。
 
 RECORDINGS="$WORK/match recordings"
-start_matchd pair -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 -record-dir "$RECORDINGS"
+start_matchd pair -dev -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 0 -record-dir "$RECORDINGS"
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 11 \
 	>"$WORK/pair.c0" 2>&1 &
 c0=$!
@@ -1264,7 +1267,7 @@ esac
 # 没有这一条的那天，"回来了的人"和"走了的人"在房间眼里是一回事，而那时
 # 撞上 `SeatTaken` 的是 bot。
 
-start_matchd grace -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 3s
+start_matchd grace -dev -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 3s
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 41 \
 	>"$WORK/grace.c0" 2>&1 &
 c0=$!
@@ -1273,7 +1276,7 @@ timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 42 \
 c1code=$?
 wait $c0
 c0code=$?
-# 宽限 3 秒，而这一局 900 tick @ 120 Hz 只有 7.5 秒：判定要是错的，它会在
+# 宽限 3 秒，而这一局 1000 tick @ 120 Hz 只有 8.3 秒：判定要是错的，它会在
 # 局里发生，不会被收场盖掉。
 stop_matchd grace
 
@@ -1306,7 +1309,7 @@ want match-grace "$WORK/grace.match" "diverged=0 rejects=0" \
 # 一个账号一个席位：放它排两次的话，同一个人可能坐进同一局的两个席位，
 # 而 gate 会给两个席位都签票，房间没有任何理由拒绝。
 
-start_matchd dup -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0
+start_matchd dup -dev -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 0
 timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 51 \
 	>"$WORK/dup.c0" 2>&1 &
 c0=$!
@@ -1364,7 +1367,7 @@ want match-rules "$WORK/match-record-invalid.log" "matchd: -record-dir" \
 	"the invalid recording directory was not diagnosed" || mr=0
 
 cp content/rules-example.txt "$WORK/match rules.txt"
-start_matchd match-rules -dev -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 \
+start_matchd match-rules -dev -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 0 \
 	-rules "$WORK/match rules.txt" -record-dir "$RECORDINGS"
 # 修改源文件后，已启动的 matchd 仍用校验过的原文。
 printf 'fall_speed = 0\n' >"$WORK/match rules.txt"
@@ -1432,7 +1435,7 @@ signin_player() {
 	curl -s -X POST "$ACCT_GATE/v1/signin?platform=dev&id=$1" | sed -n 's/^player //p'
 }
 
-MATCH_GATE=$ACCT_GATE start_matchd acct -hz "$HZ" -ticks 900 -fill-after 0 -abandon-after 0 \
+MATCH_GATE=$ACCT_GATE start_matchd acct -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 0 \
 	-service-token "$WORK/svc"
 
 # ── 32. acct-play ───────────────────────────────────────────────
