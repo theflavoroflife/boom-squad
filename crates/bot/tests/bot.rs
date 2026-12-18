@@ -1984,6 +1984,12 @@ fn gap_scene() -> Box<State> {
 /// 炮都从左岸往右上抛，飞到柱子附近时下降得比虫子的飞行轨迹平得多 —— 虫子从雨檐底下钻过去
 /// 落在柱子上，炮却在更高、更靠左的地方穿过这条缝的高度，撞在雨檐上。雨檐的底边三级，
 /// 每一级都贴着虫子飞过那一列时头顶的轨迹。关着绳索，408 张细网格的牌一张都打不着 B。
+///
+/// 这条闸靠的是哪一块地形（2026-12-18 一块一块拿掉试过）：**雨檐不靠** —— 拿掉任意一级、
+/// 任意两级、三级全拿掉，这条闸都全绿（关着绳索那一局 B 还是 0 血，`reach` 还是
+/// `swing-only`）；左岸抛来的炮被 B 头上的顶篷挡住。拿掉顶篷，"关着绳索 B 不掉血"那半句
+/// 才红（B 掉 100 血）。雨檐把门口从顶篷底到柱子顶那约 20 行收到六七行，留着是让虫子
+/// 刚好过得去、炮更难过，不是这条闸的前提。
 fn pendulum_scene() -> Box<State> {
     let mut st = zeroed_box::<State>();
     let mut sp = SimSpec::m0_default(0x5EED_0001);
@@ -2590,7 +2596,9 @@ fn without_the_swing_cards_the_bot_cannot_cross_the_gap() {
 ///    这一回合 B 掉了血，回合结束时虫子站在柱子顶上，回放一致。
 /// 3. [`driver::reach`] 把这个位置归"只有荡才过得去"（[`driver::Reach::OnlyBySwing`]）。
 ///
-/// 把这张牌的松手 tick 改成 72，第 3 半先红（`reach` 变成 `Nothing`）—— 验过。
+/// 把这张牌的松手 tick 改成 72，第 3 半先红（`reach` 变成 `Nothing`）—— 验过。拿掉 B 头上
+/// 的顶篷，第 1 半的后一句红（关着绳索 B 掉 100 血）—— 验过；雨檐拿掉几级都不红（见
+/// [`pendulum_scene`]）。
 #[test]
 fn holding_the_key_pumps_the_swing_onto_a_bank_no_straight_rope_reaches() {
     let start = pendulum_scene();

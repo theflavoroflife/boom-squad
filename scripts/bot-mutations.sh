@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 #
-# bot-mutations.sh —— bot 那几条闸的变异验证：每一条改 bot 的源码一处（`lib.rs` 或
-# `driver.rs`），跑一遍 `tests/bot.rs` 和 `lib.rs` 里的单元测试，把红在哪一行抄下来，再把
-# 文件还原。
+# bot-mutations.sh —— bot 那几条闸的变异验证：每一条改 bot 的源码一处（`lib.rs`、
+# `driver.rs` 或 `bin/bot-match.rs`），跑一遍 `tests/bot.rs` 和 `lib.rs` 里的单元测试，把红在
+# 哪一行抄下来，再把文件还原。
 #
 #   ./scripts/bot-mutations.sh                 # 全部跑一遍（每条约 10 秒）
 #   ./scripts/bot-mutations.sh 'M7 '           # 只跑名字以 "M7 " 开头的那一条
+#   ./scripts/bot-mutations.sh 'M21 ' 'M3 '    # 好几个前缀：名字以其中任何一个开头的都跑
 #
 # 为什么要有它：一条闸"红过"不够，要知道它**红在哪一句**——红在前提断言上和红在
 # 被验的那一句上说的是两件事。全绿也是一种结果：那种写错没有闸抓得住，要记下来
 # （README「绳索（默认关）」那张表的最后一列）。
 #
-# 要求：工作区里被改的那两个文件没有未提交的改动（脚本会把它们还原到提交过的版本）。
+# 要求：工作区里被改的那三个文件没有未提交的改动（脚本会把它们还原到提交过的版本）。
 # 每条变异是perl 的一行替换：**模式要正好命中一处**，没命中会报 "MUTATION DID NOT APPLY"，
 # 改完编不过会报 "MUTATION DID NOT COMPILE"（都算不上一次验证）。单元测试红了照样接着跑
 # `tests/bot.rs`（`--no-fail-fast`）；一条都没红会明写 "all green -- nothing caught this mutation"。
@@ -21,9 +22,10 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 LIB=crates/bot/src/lib.rs
 DRV=crates/bot/src/driver.rs
-ONLY=${1:-}
+MATCH=crates/bot/src/bin/bot-match.rs
+ONLY=("$@")
 
-for f in "$LIB" "$DRV"; do
+for f in "$LIB" "$DRV" "$MATCH"; do
 	if ! git diff --quiet -- "$f"; then
 		echo "bot-mutations: $f has uncommitted changes -- commit or stash them first" >&2
 		exit 2
@@ -31,11 +33,11 @@ for f in "$LIB" "$DRV"; do
 done
 
 run() {
-	local file=$1 name=$2 expr=$3 out
-	case $name in
-		"$ONLY"*) ;;
-		*) return ;;
-	esac
+	local file=$1 name=$2 expr=$3 out picked=0 o
+	for o in "${ONLY[@]}"; do
+		case $name in "$o"*) picked=1 ;; esac
+	done
+	[ "$picked" = 1 ] || [ ${#ONLY[@]} -eq 0 ] || return
 	git checkout -q -- "$file"
 	perl -0pi -e "$expr" "$file"
 	if git diff --quiet -- "$file"; then
@@ -105,6 +107,42 @@ run "$DRV" "M19 reach 的第三问等于第二问（ask((true, true, true)) → 
 	's/\} else if ask\(\(true, true, true\)\) \{/} else if ask((true, true, false)) {/'
 run "$DRV" "M20 hits 不把 swings 传下去（BotConfig 里写成关）" \
 	's/^(\s+)swings,\r?$/$1swings: false,/m'
+
+# ── 数一数桥位（2026-12-18）───────────────────────────────────────
+run "$DRV" "M21 不铺时只量站着打的那一炮（now 里动一步那一遍去掉）" \
+	's/let now = \[\(false, false, false\), \(true, false, false\)\]/let now = [(false, false, false)]/'
+run "$DRV" "M22 铺完不动步，只量站着打的那一炮（after 里的 (true, false, false) 改成站着）" \
+	's/(seat,\r?\n\s+cfg,\r?\n\s+)\(true, false, false\)(,\r?\n\s+\)\r?\n\s+\.unwrap_or\(0\);)/$1(false, false, false)$2/s'
+run "$DRV" "M23 竖放的钢梁也当落脚处试（girder_tall 那半句去掉）" \
+	's/if !weapon\.girder\(\) \|\| weapon\.girder_tall\(\) \{/if !weapon.girder() {/'
+run "$DRV" "M24 每一根都从上一根铺过的局面铺起（循环里的那份拷贝去掉）" \
+	's/(\/\/ 每一根都从原局面铺起：[^\n]*\n\s+)bytemuck::bytes_of_mut\(&mut \*st\)\.copy_from_slice\(bytemuck::bytes_of\(state\)\);/$1\/\/ mutated/'
+run "$DRV" "M25 同一个矩形问好几遍（laid 的去重去掉）" \
+	's/if laid\.contains\(&rect\) \{/if false {/'
+run "$DRV" "M26 opens 不看原本打不到（now == 0 那半句去掉）" \
+	's/u32::from\(now == 0 && after > 0\)/u32::from(after > 0)/'
+run "$DRV" "M27 double 不看更狠（after > now 那半句去掉）" \
+	's/u32::from\(after >= 2 \* now && after > now\)/u32::from(after >= 2 * now)/'
+run "$DRV" "M28 more 用 >=（不更狠的也算更狠）" \
+	's/self\.more \+= u32::from\(after > now\);/self.more += u32::from(after >= now);/'
+run "$DRV" "M29 best_gain 取最小而不是最大" \
+	's/self\.best_gain = self\.best_gain\.max\(after - now\);/self.best_gain = self.best_gain.min(after - now);/'
+run "$DRV" "M30 没铺成的也算铺得下去（Nothing 记进 footing）" \
+	's/Bridge::Nothing => return,/Bridge::Nothing => (0, 0),/'
+run "$DRV" "M31 没问过桥的决策也算进 asked（decisions 挪到 bridge 判空之前）" \
+	's/(pub fn add\(&mut self, s: TurnStart\) \{\r?\n\s+)let Some\(bridge\) = s\.bridge else \{ return \};\r?\n(\s+)self\.decisions \+= 1;/$1self.decisions += 1;\n$2let Some(bridge) = s.bridge else { return };/'
+run "$DRV" "M32 一个位置都不问桥（turn_starts_with 里 bridge 恒为 None）" \
+	's/bridge: bridges\.then\(\|\| bridged\(&state, seat as u8, cfg\)\),/bridge: None,/'
+run "$DRV" "M33 不真铺，直接量（lay_girder 那一步永远不执行）" \
+	's/if !sim::step::lay_girder\(/if false \&\& !sim::step::lay_girder(/'
+run "$DRV" "M34 只试最近的那个距离（GIRDER_DISTS 只剩 16）" \
+	's/const GIRDER_DISTS: \[u32; 5\] = \[16, 24, 32, 40, 48\];/const GIRDER_DISTS: [u32; 1] = [16];/'
+run "$DRV" "M35 头顶正上那个方向不试（GIRDER_ANGLES 去掉 768）" \
+	's/const GIRDER_ANGLES: \[u16; 9\] = \[768, /const GIRDER_ANGLES: [u16; 8] = [/'
+run "$MATCH" "M36 合计那一行不合计（bridged_all.add 去掉）" \
+	's/bridged_all\.add\(s\);/\/\/ mutated/'
+run "$MATCH" "M37 报告里 asked 和 footing 对调（bridged_line 的前两个数换位）" \
+	's/b\.decisions, b\.footing, b\.more, b\.opens, b\.double/b.footing, b.decisions, b.more, b.opens, b.double/'
 
 echo "== done"
 git status --short

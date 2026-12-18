@@ -572,9 +572,11 @@ mod tests {
         let mut c = Canvas::new();
         girders_hud(&mut c, 0, false);
         assert_eq!(pip(&c, 0), C_SKY, "用完了还画了一个实心的方块");
+        // 虚线框：顶边一行里既有画上的格子也有空格（画三个、隔三个）；画成实线就没有空格了。
+        let top = &c.buf[GIRDER_Y * W + GIRDER_X..GIRDER_Y * W + GIRDER_X + GIRDER_W];
         assert!(
-            c.buf[GIRDER_Y * W + GIRDER_X..GIRDER_Y * W + GIRDER_X + GIRDER_W].contains(&C_GIRDER),
-            "用完了该有一个虚线框"
+            top.contains(&C_GIRDER) && top.contains(&C_SKY),
+            "用完了该是一个虚线框（顶边既有实格也有空格），顶边是 {top:#010x?}"
         );
 
         let mut c = Canvas::new();

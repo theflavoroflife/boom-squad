@@ -752,3 +752,27 @@ fn die(msg: &str, lang: Lang) -> ! {
     eprintln!("{}", Msg::MatchUsage.get(lang));
     std::process::exit(2);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `bridged` 那一行五个数的次序是接口：`tests/bot.rs` 按位置读它们（问过的次数、铺得
+    /// 下去的、更狠的、打开的、狠出一倍的）。拿一组五个数互不相同的合计对着字符串看，
+    /// 换一个位置就红（`--max-ticks 2` 那一局里前两个数恰好都是 1，光靠报告测试看不出对调）。
+    #[test]
+    fn bridged_line_prints_its_five_numbers_in_order() {
+        let b = driver::Bridged {
+            decisions: 7,
+            footing: 5,
+            more: 3,
+            opens: 1,
+            double: 2,
+            best_gain: 40,
+        };
+        assert_eq!(
+            bridged_line(&b),
+            "7 turn starts: girder laid 5, harder shot 3 (opens 1, double 2)"
+        );
+    }
+}
