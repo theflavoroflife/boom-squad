@@ -8,11 +8,15 @@
 //	POST /v1/dev/iap?gems=N&order=ID   （-allow-dev-iap 才开）"一张已经校验过的收据"
 //	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
-//	apid -reconcile                    对账一次：有不符就打印、退 1
+//	apid -reconcile [-record-dir D] [-reconcile-age 1h]
+//	    对账一次：钱包和流水不符的、开了很久还停在 'running' 的对局，打印出来、退 1；
+//	    带 -record-dir 时，卡住的对局有录像（<battle>.wrpl）就从录像里算出赢家、tick、
+//	    哈希重新结算（结算事务是幂等的）
 //
 // battle 那两条是 OVERVIEW §17.9：开局时撮合器插一行 'running'（第 2 步），收场时
 // 房间报事实、这里结算（第 5 步）。§17.9 的房间 → 结算是一条 Redis Stream；这里是
-// roomd 直接 POST 并重试，结算的幂等闸门让重试安全 —— 那是替身。
+// roomd 直接 POST 并重试，结算的幂等闸门让重试安全 —— 那是替身。对账是第 6 步：重试
+// 六次都被拒、或者房间连同机器一起没了的对局，由它兜底。
 //
 // **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机不装 PG，所以这个服务和真的
 // 经济库接在一起只在 CI 里跑过（`hosts/matchd/settle_test.go`）；HTTP 这一层（参数怎么解析、
@@ -29,12 +33,16 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"gitlab.papegames.com/xingyin/boom-squad/core"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
 // whoFunc 是"这个会话是谁"。真实现问 gated；测试换成一个假的。
@@ -61,13 +69,90 @@ type server struct {
 	service     []byte // 服务凭据（和 gated / matchd 同一个文件）；nil = battle 接口关着
 }
 
+// reconciler 是 `-reconcile` 要经济库做的全部事情（和 `economy` 分开：对账不走 HTTP 那一层，
+// 测试换成一个假的）。
+type reconciler interface {
+	Reconcile(ctx context.Context) ([]econ.Mismatch, error)
+	RunningBattles(ctx context.Context, olderThan time.Duration) ([]econ.RunningBattle, error)
+	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
+}
+
+// replayOpener 惰性地给一个 sim 实例：只有真的有录像要放的时候才去编译 wasm。
+type replayOpener func() (*simhost.Instance, error)
+
+// reconcileBattles 是 §17.9 第 6 步：开了超过 `age` 还停在 'running' 的对局，有录像的从录像
+// 里算出三个事实、重新结算（`Settle` 的幂等闸门让"其实已经结掉了"无害），没有录像或者录像
+// 放不出来的报出来、交给人。`records` 是 matchd `-record-dir` 那个目录（`<battle>.wrpl`），
+// 空 = 不找录像。回没能结算的局数。
+func reconcileBattles(ctx context.Context, r reconciler, records string, age time.Duration,
+	open replayOpener, out io.Writer) (unresolved int, err error) {
+	stuck, err := r.RunningBattles(ctx, age)
+	if err != nil {
+		return 0, err
+	}
+	var in *simhost.Instance
+	for _, b := range stuck {
+		fmt.Fprintf(out, "reconcile RUNNING battle=%s players=%v started=%s ago",
+			b.BattleID, b.Players, time.Since(b.StartedAt).Round(time.Minute))
+		path := filepath.Join(records, b.BattleID+".wrpl")
+		if _, err := os.Stat(path); records == "" || err != nil {
+			fmt.Fprintln(out, "  NO REPLAY")
+			unresolved++
+			continue
+		}
+		if in == nil {
+			if in, err = open(); err != nil {
+				return unresolved, fmt.Errorf("cannot load the sim to replay %s: %w", path, err)
+			}
+		}
+		// 放不出来（文件坏了、和录它的 sim 不是同一个版本）和放出来对不上头部的，
+		// 都不能拿去结算。
+		file, err := os.ReadFile(path)
+		if err == nil {
+			var facts core.BattleOutcome
+			if facts, err = worms.ReplayOutcome(in, file); err == nil {
+				err = settleReconciled(ctx, r, b.BattleID, facts, out)
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(out, "  REPLAY FAILED: %v\n", err)
+			unresolved++
+		}
+	}
+	fmt.Fprintf(out, "reconcile %d running battles: %d settled, %d unresolved\n",
+		len(stuck), len(stuck)-unresolved, unresolved)
+	return unresolved, nil
+}
+
+// settleReconciled 用录像里的三个事实走房间本来要走的那条路。
+func settleReconciled(ctx context.Context, r reconciler, battle string, facts core.BattleOutcome, out io.Writer) error {
+	o := econ.Outcome{BattleID: battle, WinnerSeat: int(facts.Winner), EndTick: facts.Tick,
+		FinalHash: fmt.Sprintf("%#016x", facts.Hash)}
+	settled, err := r.Settle(ctx, o)
+	if err != nil {
+		return err
+	}
+	if settled {
+		fmt.Fprintf(out, "  SETTLED winner=%d tick=%d hash=%s\n", o.WinnerSeat, o.EndTick, o.FinalHash)
+	} else {
+		// 查列表和结算之间它自己结掉了（roomd 的最后一次重试到了）。
+		fmt.Fprintln(out, "  already settled")
+	}
+	return nil
+}
+
 func main() {
 	listen := flag.String("listen", "127.0.0.1:7960", "address to listen on")
 	db := flag.String("db", "", "postgres:// URL (required)")
 	gate := flag.String("gate", "http://127.0.0.1:7900", "where gated answers whoami")
 	allowDevIAP := flag.Bool("allow-dev-iap", false,
 		"accept /v1/dev/iap: credit gems for any platform order id, no receipt check")
-	reconcile := flag.Bool("reconcile", false, "reconcile every wallet against its ledger once, then exit")
+	reconcile := flag.Bool("reconcile", false, "reconcile every wallet against its ledger, and every battle still 'running', once, then exit")
+	reconcileAge := flag.Duration("reconcile-age", time.Hour,
+		"with -reconcile: battles still 'running' this long after they started are listed and settled from their replay")
+	recordDir := flag.String("record-dir", "",
+		"with -reconcile: matchd's -record-dir; a stuck battle with a <battle>.wrpl here is settled from it")
+	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "the sim_ffi.wasm used to replay recordings during -reconcile")
 	serviceTok := flag.String("service-token", "",
 		"the service credential (gated -gen-service-token) matchd and roomd use for /v1/battle/*")
 	flag.Parse()
@@ -92,7 +177,22 @@ func main() {
 			fmt.Printf("reconcile MISMATCH player=%d %s balance=%d ledger=%d\n",
 				m.Player, m.Currency, m.Balance, m.LedgerSum)
 		}
-		if len(bad) > 0 {
+		// §17.9 第 6 步：卡在 'running' 的对局，有录像的从录像重新结算。wasm 只在真有
+		// 录像要放的时候才编译。
+		var mod *simhost.Module
+		open := replayOpener(func() (*simhost.Instance, error) {
+			if mod == nil {
+				if mod, err = simhost.Load(ctx, *wasmPath); err != nil {
+					return nil, err
+				}
+			}
+			return mod.Instance(ctx, "reconcile")
+		})
+		unresolved, err := reconcileBattles(ctx, e, *recordDir, *reconcileAge, open, os.Stdout)
+		if err != nil {
+			die("%v", err)
+		}
+		if len(bad) > 0 || unresolved > 0 {
 			os.Exit(1)
 		}
 		fmt.Println("reconcile 0 mismatches  OK")

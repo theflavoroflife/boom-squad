@@ -15,7 +15,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +34,7 @@ import (
 
 	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -43,6 +46,9 @@ type chain struct {
 	api     string
 	match   string
 	wasm    string
+	records string // matchd 的 -record-dir：每一局收场时的 .wrpl（<battle>.wrpl）
+	apidBin string // 真 apid 的可执行文件（`apid -reconcile` 用同一个）
+	db      string // 经济库的 URL（apid 是真的时非空）
 	exe     string // 可执行文件的后缀（Windows 是 .exe）
 	name    string // roomcli 登录用的名字（dev 平台）
 	player  uint64 // roomcli 登录拿到的 player id
@@ -101,7 +107,8 @@ func newChain(t *testing.T, db string) *chain {
 		}
 		bin[b] = out
 	}
-	c := &chain{dir: dir, wasm: simhost.DefaultWasmPath(), exe: exe, name: "alice"}
+	c := &chain{dir: dir, wasm: simhost.DefaultWasmPath(), records: filepath.Join(dir, "records"),
+		exe: exe, name: "alice", db: db}
 	// CI 里几个包的测试共用一个库，别的测试也可能登录过 "alice"：连 PG 时名字带上时间，
 	// 这个玩家的钱包就只会是这一局挣出来的。
 	if db != "" {
@@ -136,6 +143,7 @@ func newChain(t *testing.T, db string) *chain {
 		c.fakeApid(t)
 	} else {
 		c.api = "http://" + freePort(t)
+		c.apidBin = bin["apid"]
 		c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated,
 			"-service-token", token, "-listen", host(c.api))
 		waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
@@ -145,6 +153,7 @@ func newChain(t *testing.T, db string) *chain {
 	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-gate", c.gated,
 		"-service-token", token, "-ticket-key", key+".pub", "-roomd", bin["roomd"],
 		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", portOf(freePort(t)),
+		"-record-dir", c.records,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000",
 		"-bot-nodes", "900", "-api", c.api)
@@ -335,6 +344,48 @@ func TestMatchSettlesThroughApid(t *testing.T) {
 	}
 }
 
+// 房间收场时录下的那一份 `.wrpl`，用 `worms.ReplayOutcome` 在另一个实例上放一遍，报出来的
+// 三个事实和它报给 apid 的一样 —— 对账从录像重新结算（`apid -reconcile -record-dir`）靠的
+// 就是这一点。这一局的赢家来自 `GameOver` 那条事件（是打完的，不是被 tick 上限收掉的）。
+func TestReplayYieldsTheRoomsFacts(t *testing.T) {
+	c := newChain(t, "")
+	c.play(t)
+	settles := c.awaitSettle(t, 1)
+	battle := settles[0]["battle"]
+	// 录像在收场之后才落盘（写完之前是临时文件）：等 roomd 那一行。
+	c.awaitLog(t, "matchd", `record\s+\S+`+regexp.QuoteMeta(battle+`.wrpl`)+`\s+\d+ bytes`)
+	file, err := os.ReadFile(filepath.Join(c.records, battle+".wrpl"))
+	if err != nil {
+		t.Fatalf("matchd did not record %s: %v\n%s", battle, err, c.log("matchd"))
+	}
+
+	mod, err := simhost.Load(context.Background(), c.wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := mod.Instance(context.Background(), "replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := worms.ReplayOutcome(in, file)
+	if err != nil {
+		t.Fatalf("replaying %s: %v", battle, err)
+	}
+	if out.Winner != 0 && out.Winner != 1 {
+		t.Fatalf("the recording ends with winner %d, want the team that won the match", out.Winner)
+	}
+	for what, want := range map[string]string{
+		"winner": strconv.Itoa(int(out.Winner)),
+		"tick":   strconv.Itoa(int(out.Tick)),
+		"hash":   fmt.Sprintf("0x%016x", out.Hash),
+	} {
+		if settles[0][what] != want {
+			t.Fatalf("the room reported %s=%s, the recording replays to %s", what, settles[0][what], want)
+		}
+	}
+}
+
 // 真 apid + PostgreSQL：那一行 battle_record 从 'running' 变成 'settled'，赢家席位和终局
 // 哈希是房间报上来的，排队的这个人拿到一局的金币（赢 30、输 10），流水里正好一条。
 func TestSettlementReachesTheDatabase(t *testing.T) {
@@ -400,6 +451,140 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("player %d has %d battle_reward rows for %s, want 1", c.player, n, battle)
 	}
+}
+
+// 真 apid + PostgreSQL + 录像，对账兜底（OVERVIEW §17.9 第 6 步）：一局开在库里（'running'），
+// roomd 却一直没报上来（这里干脆另开一局、只走 /v1/battle/start）。`apid -reconcile
+// -record-dir` 找到它的录像，从录像里算出赢家、tick、哈希，结算掉：那一行变 'settled'，
+// 三个数是录像里的，赢家拿到金币；再对账一次它已经不在列表里、金币不再变（幂等）。
+// 没有录像的那一局只报出来，对账退 1。只在设了 `PG_TEST_URL` 时跑（CI）。
+func TestReconcileSettlesAStuckBattleFromItsReplay(t *testing.T) {
+	db := pgschema.TestURL(t)
+	c := newChain(t, db)
+	seat, tick, winner, hash := c.play(t)
+	// 等这一局正常结算完、录像落盘：它是卡住的那一局的录像来源。
+	battle := c.awaitLog(t, "matchd", `settle\s+(\S+): settled \(winner seat -?\d+\)`)
+	c.awaitLog(t, "matchd", `record\s+\S+\.wrpl\s+\d+ bytes`)
+	recorded := regexp.MustCompile(`settle\s+(\S+):`).FindStringSubmatch(battle)[1]
+	replay, err := os.ReadFile(filepath.Join(c.records, recorded+".wrpl"))
+	if err != nil {
+		t.Fatalf("matchd did not record %s: %v", recorded, err)
+	}
+
+	ctx := context.Background()
+	pool, err := pgschema.Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// 两局只开不结：一局有录像（把上面那局的录像按它的 battle id 放一份），一局没有。
+	stuck, bare := "stuck-"+c.name, "bare-"+c.name
+	for id, players := range map[string]string{stuck: fmt.Sprintf("%d,0", c.player), bare: fmt.Sprintf("0,%d", c.player)} {
+		if body := c.postService(t, "/v1/battle/start?battle="+id+"&players="+players); body != "started" {
+			t.Fatalf("starting %s answered %q", id, body)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.records, stuck+".wrpl"), replay, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE battle_record SET started_at = now() - interval '2 hours'
+		WHERE battle_id = ANY($1)`, []string{stuck, bare}); err != nil {
+		t.Fatal(err)
+	}
+	coins := func() int64 {
+		var n int64
+		if err := pool.QueryRow(ctx, `SELECT coins FROM player_currency WHERE player_id = $1`, c.player).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := coins()
+
+	out, code := c.reconcile(t)
+	if code != 1 {
+		t.Fatalf("apid -reconcile exited %d with an unreplayable battle around, want 1:\n%s", code, out)
+	}
+	wantLine := fmt.Sprintf("SETTLED winner=%d tick=%d hash=%s", winner, tick, hash)
+	if !strings.Contains(out, "reconcile RUNNING battle="+stuck) || !strings.Contains(out, wantLine) {
+		t.Fatalf("the report does not settle %s from its replay with %q:\n%s", stuck, wantLine, out)
+	}
+	if !strings.Contains(out, "reconcile RUNNING battle="+bare) || !strings.Contains(out, "NO REPLAY") {
+		t.Fatalf("the report does not list %s as having no replay:\n%s", bare, out)
+	}
+
+	var status string
+	var gotWinner int
+	var gotTick int64
+	var gotHash string
+	err = pool.QueryRow(ctx, `SELECT status, winner_seat, end_tick, final_hash FROM battle_record
+		WHERE battle_id = $1`, stuck).Scan(&status, &gotWinner, &gotTick, &gotHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "settled" || gotWinner != winner || gotTick != int64(tick) || gotHash != hash {
+		t.Fatalf("battle_record for %s = %s winner=%d tick=%d hash=%s; want settled, %d, %d, %s",
+			stuck, status, gotWinner, gotTick, gotHash, winner, tick, hash)
+	}
+	reward := int64(econ.RewardRest)
+	if winner == seat {
+		reward = econ.RewardWin
+	}
+	if after := coins(); after != before+reward {
+		t.Fatalf("player %d had %d coins before the reconciliation and %d after, want +%d",
+			c.player, before, after, reward)
+	}
+
+	// 再对账一次：结算过的不在列表里，金币不再变。
+	out, code = c.reconcile(t)
+	if strings.Contains(out, "battle="+stuck) {
+		t.Fatalf("the settled battle is still listed as running:\n%s", out)
+	}
+	if after := coins(); after != before+reward {
+		t.Fatalf("a second reconciliation moved the coins again: %d -> %d", before+reward, after)
+	}
+	_ = code // 还是 1：没有录像的那一局还在。
+
+	// 收尾：没有录像的那一局照常报上去，别给共用这个库的别的测试留一行卡住的。
+	if body := c.postService(t, "/v1/battle/settle?battle="+bare+"&winner=0&tick=1&hash=0x0000000000000001"); !strings.Contains(body, "settled") {
+		t.Fatalf("settling %s answered %q", bare, body)
+	}
+}
+
+// postService 以服务凭据 POST 到真 apid，回正文。
+func (c *chain) postService(t *testing.T, path string) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, c.api+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Service "+c.service)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s answered %d: %s", path, resp.StatusCode, body)
+	}
+	return strings.TrimSpace(string(body))
+}
+
+// reconcile 跑一次 `apid -reconcile -record-dir`，回输出和退出码。
+func (c *chain) reconcile(t *testing.T) (string, int) {
+	t.Helper()
+	cmd := exec.Command(c.apidBin, "-db", c.db, "-reconcile",
+		"-record-dir", c.records, "-wasm", c.wasm)
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("apid -reconcile: %v\n%s", err, out)
+		}
+		code = exit.ExitCode()
+	}
+	return string(out), code
 }
 
 // roomd 结算失败会退避重试（"至少一次"的语义）：apid 暂时不应答（5xx）时隔 1 秒再报一次，

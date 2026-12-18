@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -99,4 +100,41 @@ func (e *Econ) Settle(ctx context.Context, o Outcome) (settled bool, err error) 
 		return false, err
 	}
 	return true, tx.Commit(ctx)
+}
+
+// RunningBattle 是一局开了、到现在还没结算的对局（§17.9 第 6 步要找的那种行）。
+type RunningBattle struct {
+	BattleID  string
+	Players   []uint64 // 席位 i 上的人，0 = bot（和 StartBattle 收的一样）
+	StartedAt time.Time
+}
+
+// RunningBattles 列出还停在 running、而且开局长于 `olderThan` 的对局，按开局时间从早到晚。
+//
+// §17.9 第 6 步：一局最长不会超过一小时，所以对账时这里出现的每一行都是漏网的 —— 结果
+// 没报上来（roomd 六次都被拒或者它自己没了），或者房间连同它所在的机器一起没了。刚开的
+// 还在打，不算。
+func (e *Econ) RunningBattles(ctx context.Context, olderThan time.Duration) ([]RunningBattle, error) {
+	rows, err := e.pool.Query(ctx, `
+		SELECT battle_id, player_ids, started_at FROM battle_record
+		WHERE status = running AND started_at < $1
+		ORDER BY started_at, battle_id`, time.Now().Add(-olderThan))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunningBattle
+	for rows.Next() {
+		var b RunningBattle
+		var ids []int64
+		if err := rows.Scan(&b.BattleID, &ids, &b.StartedAt); err != nil {
+			return nil, err
+		}
+		b.Players = make([]uint64, len(ids))
+		for i, id := range ids {
+			b.Players[i] = uint64(id)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
