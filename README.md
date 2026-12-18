@@ -1662,11 +1662,11 @@ CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去�
 - [ ] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
       那条本机绿，三处变异各红一次）；真 apid + PostgreSQL 的 `TestSettlementReachesTheDatabase`
       本机没有 PG 跑不了，第一次跑是它推送后的那次 CI —— 结果记在 `HANDOFF.md` §3 / §5
-- [ ] 对账（2026-12-18）：`TestRunningBattles` / `TestReconciledBattleSettlesOnce`（`svc/econ`）和
-      `TestReconcileSettlesAStuckBattleFromItsReplay`（`hosts/matchd`，真 apid + PG + 录像）只在 CI 跑，
-      本机没有 PG 跑不了；标 `aborted` 那一条（`TestAbortedBattlePaysNothing`、迁移 `006` 里匿名约束的
-      名字 `battle_record_status_check`）同样只在 CI 跑；对账定时跑、`-reconcile-age` 和一局最长多久
-      的关系都还没做 / 没量
+- [x] 对账和标 aborted：PG 那四条（`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、
+      `TestAbortedBattlePaysNothing`、`TestReconcileSettlesAStuckBattleFromItsReplay`）和迁移 `006` ——
+      2026-12-18 第 48 次运行在 CI 里过了（第 47 次红在 `RunningBattles` 的 SQL 少引号，已修）；本机没有 PG
+      跑不了
+- [ ] 对账定时跑（现在只有手动的 `apid -reconcile`）、`-reconcile-age` 和一局最长多久的关系
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
