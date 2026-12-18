@@ -1568,7 +1568,11 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 - `/v1/dev/iap` 是真钱入口的替身：真的收据校验要 Steam 平台，现在直接信任调用方
 
 **开发机上没有 PG**（一个决定），所以经济的测试在本机跳过、只在 CI 里跑
-（`PG_REQUIRED=1` 让缺席判失败）。
+（`PG_REQUIRED=1` 让缺席判失败）。apid 的 **HTTP 这一层**不受这个影响（`hosts/apid/main_test.go`，
+2026-12-18）：`server` 只依赖一个 `economy` 接口（钱包、购买、收据、装饰物、战绩、开局、结算），
+测试换成假的 —— 每个接口的参数怎么解析、经济库的每一种结果回什么码（401 / 400 / 402 /
+404 / 405 / 409 / 500，重复的幂等键回 200 `duplicate`），本机就跑；拆掉凭据比对、让重复开局
+不回 409、让结算出错不回 400、把 tick 或席位顺序报错，它都红。
 
 **对局结算**（OVERVIEW §17.9）：`matchd -api URL` 开局前在 apid 插一行
 `battle_record`（`running`），并把 `-battle-id` / `-settle` 交给房间；房间收场后把
@@ -1600,7 +1604,8 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
       本机没有 PG 跑不了，第一次跑是它推送后的那次 CI —— 结果记在 `HANDOFF.md` §3 / §5
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
-- [ ] `apid` 的 HTTP 层没有测试
+- [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
+      各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
