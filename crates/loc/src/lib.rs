@@ -272,8 +272,9 @@ impl Msg {
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--walled] [--bridged] [--fine] \
-                 [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
+                 [--position-weight N] [--reply [on|off]] [--rope] [--walled] [--bridged] \
+                 [--fine] [--islands] [--water-y N] [--water-drop] [-v|--verbose] \
+                 [--lang en|zh]\n\
                  \n\
                  Plays complete headless matches and checks two things: that the\n\
                  rollout search beats its opponent, and that the intent log of\n\
@@ -286,7 +287,9 @@ impl Msg {
                  --foe-position-weight N makes the opponent the same bot with\n\
                  another position weight: that run measures the position term\n\
                  alone. --reply has the bot under test weigh the opponent's best\n\
-                 answer before moving; --foe-reply on|off makes the opponent the\n\
+                 answer before moving and --reply off turns that off (without the\n\
+                 switch it follows the library default, on since 2026-12-18);\n\
+                 --foe-reply on|off makes the opponent the\n\
                  same bot with that switch set the other way. --rope has the bot\n\
                  under test search a rope throw among its preludes (pull to a\n\
                  hook point, then fire from there); --foe-rope on|off makes the\n\
@@ -314,8 +317,9 @@ impl Msg {
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
                  | --foe-rope on|off] \
-                 [--position-weight N] [--reply] [--rope] [--walled] [--bridged] [--fine] \
-                 [--islands] [--water-y N] [--water-drop] [-v|--verbose] [--lang en|zh]\n\
+                 [--position-weight N] [--reply [on|off]] [--rope] [--walled] [--bridged] \
+                 [--fine] [--islands] [--water-y N] [--water-drop] [-v|--verbose] \
+                 [--lang en|zh]\n\
                  \n\
                  把若干局无头对战打完，查两件事：rollout 搜索是否打得过对手，\n\
                  以及每一局的意图日志能不能放回同一个终局哈希。\n\
@@ -325,7 +329,8 @@ impl Msg {
                  的胜场不能少于它，打出的伤害也不能少于它。--foe-position-weight N\n\
                  让对手变成同一个 bot、只换一个位置价值的权重：那一跑量的是\n\
                  位置价值这一项本身。--reply 让受测的 bot 在动之前先算对手最好的一发\n\
-                 回击；--foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
+                 回击，--reply off 关掉它（不给的话跟着库的默认值，2026-12-18 起是开）；\n\
+                 --foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --rope 让受测的 bot 在前奏里也搜绳索（被拉到钩点旁边，再从那儿开火）；\n\
                  --foe-rope on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --walled 把每一局的日志再放一遍，数 bot 每个回合开始时站的地方靠什么才\n\

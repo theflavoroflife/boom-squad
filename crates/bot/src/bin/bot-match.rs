@@ -74,8 +74,9 @@
 //!
 //! ## 把对手的应着单独拿出来量
 //!
-//! `--reply` 让受测的 bot 在动之前替对手搜一遍回击（`BotConfig::reply`，默认关）。
-//! 只量这一项，用 `--reply --foe-reply off`：对手是同一个 bot，只是不算回击。
+//! `--reply` 让受测的 bot 在动之前替对手搜一遍回击（`BotConfig::reply`），`--reply off`
+//! 关掉它；两个都不给的话跟着库的默认值（2026-12-18 起是开）。只量这一项，用
+//! `--foe-reply off`：对手是同一个 bot，只是不算回击。
 //!
 //! ## 把绳索单独拿出来量
 //!
@@ -202,8 +203,9 @@ fn main() {
     let mut position_weight: Option<u16> = None;
     let mut foe_position_weight: Option<u16> = None;
     let mut water_drop_distance = false;
-    // `--reply`：受测的 bot 动之前先算对手的回击（默认关，和 `BotConfig` 一样）。
-    let mut reply = false;
+    // `--reply` / `--reply off`：受测的 bot 动之前算不算对手的回击。`None` = 跟着
+    // `BotConfig::default()`（2026-12-18 起是开），和 `position_weight` 同一个办法。
+    let mut reply: Option<bool> = None;
     let mut foe_reply: Option<bool> = None;
     // `--rope`：受测的 bot 在前奏里也搜绳索（默认关，和 `BotConfig` 一样）。
     let mut rope = false;
@@ -232,7 +234,7 @@ fn main() {
         Err(tag) => die(&fmt1(Msg::LangUnknown.get(Lang::En), &tag), Lang::En),
     };
 
-    let mut it = args.into_iter();
+    let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--seeds" => seeds = num(&mut it, "--seeds", lang),
@@ -260,7 +262,15 @@ fn main() {
                 foe_position_weight =
                     Some(num(&mut it, "--foe-position-weight", lang).min(65_535) as u16)
             }
-            "--reply" => reply = true,
+            "--reply" => {
+                // 和 `--foe-reply` 一样收 on / off，但值可以不给（不给 = 开）：库的默认值
+                // 从 2026-12-18 起是开，只有要关掉才需要写出来。
+                let off = it.peek().is_some_and(|v| v == "off");
+                if off || it.peek().is_some_and(|v| v == "on") {
+                    it.next();
+                }
+                reply = Some(!off);
+            }
             "--fine" => fine = true,
             "--foe-reply" => {
                 foe_reply = Some(match it.next().as_deref() {
@@ -316,6 +326,7 @@ fn main() {
     } else {
         (ANGLE_STEP, POWER_LEVELS, TARGET_COLUMNS)
     };
+    let reply = reply.unwrap_or_else(|| BotConfig::default().reply);
     let cfg = BotConfig {
         // 墙上时间预算在这儿也不用：这个 bin 的输出要能和上一次比
         // （平衡性报告的全部用处），而按时间计预算的两次跑搜的候选数不同。
@@ -396,7 +407,8 @@ fn main() {
     } else {
         ""
     };
-    let reply_mark = if reply { "  reply" } else { "" };
+    // 抬头只写和默认值不同的那一面：默认开着应着，所以关掉时才写 `reply off`。
+    let reply_mark = if reply { "" } else { "  reply off" };
     let rope_mark = if rope { "  rope" } else { "" };
     let fine_mark = if fine { "  fine" } else { "" };
     let walled_mark = if walled { "  walled" } else { "" };

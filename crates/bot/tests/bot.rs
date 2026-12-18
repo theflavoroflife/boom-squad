@@ -55,6 +55,9 @@ fn small(budget: u32) -> BotConfig {
         power_levels: 3,
         target_columns: 8,
         preludes: true,
+        // 应着显式关掉：默认配置开着它（2026-12-18 起），而它是搜索里贵的那一层
+        // （[`bot::search_size`]），闸的预算盖不住；要它的那几条闸显式打开（[`answering`]）。
+        reply: false,
         // 和默认配置同一个值：位置价值默认关着（量过，见 `README.md`「位置价值」）。
         // 要开着的那两条闸用 [`valuing_position`]。
         ..BotConfig::default()
@@ -77,13 +80,18 @@ fn valuing_position(budget: u32) -> BotConfig {
 /// 这条就是那两者之间的绳子。加了第 5、6 把武器之后它们之间断过一次：网格
 /// 1584、预算 792，后几把武器没被搜，而什么都没红。
 ///
-/// 数的是**推演次数**：站着打的那一遍整张网格，加上每个前奏各一遍粗网格。
+/// 数的是**推演次数**：站着打的那一遍整张网格，加上每个前奏各一遍粗网格，再加上
+/// （默认配置开着应着，2026-12-18 起）应着那一遍的上限。
 #[test]
 fn the_default_budget_covers_the_default_search() {
     let mut st = bytemuck::zeroed_box::<State>();
     st.load_default_content();
     let cfg = BotConfig::default();
     assert!(cfg.preludes, "the default config never moves before firing");
+    assert!(
+        cfg.reply,
+        "the default config never weighs the opponent's answer"
+    );
     let n = bot::search_size(&st, &cfg);
     assert_eq!(
         cfg.budget,
@@ -101,7 +109,12 @@ fn the_default_budget_covers_the_default_search() {
 fn preludes_cost_at_most_twice_the_plain_search() {
     let mut st = bytemuck::zeroed_box::<State>();
     st.load_default_content();
-    let on = BotConfig::default();
+    // 只量前奏那一层：应着（默认配置开着）有自己的上限闸
+    // （`the_reply_pass_is_bounded_and_fits_its_own_search_size`）。
+    let on = BotConfig {
+        reply: false,
+        ..BotConfig::default()
+    };
     let off = BotConfig {
         preludes: false,
         ..on
@@ -1334,6 +1347,9 @@ fn bot_match_rejects_unfinished_games_even_when_damage_and_wins_are_tied() {
 /// `--fine` 的那一跑不同（相同的话，这个旋钮什么都没换）。
 ///
 /// `--max-ticks 1` 让两局都一 tick 就停 —— 这一条只读抬头，不打牌。
+///
+/// 默认配置开着应着（2026-12-18 起），`bot-match` 不带开关时跟着它；抬头那一行报的
+/// 候选数因此是 `search_size` 给**开着应着的**默认配置算出来的数。
 #[test]
 fn bot_match_fine_searches_the_default_grid() {
     let candidates = |fine: bool| {
@@ -1363,6 +1379,45 @@ fn bot_match_fine_searches_the_default_grid() {
         candidates(false),
         default,
         "this tool's own grid equals the default one, so --fine changes nothing"
+    );
+}
+
+/// `--reply off` 把库默认开着的应着关掉：抬头那一行报的候选数要等于**关掉应着的**默认
+/// 配置的搜索规模，而且和默认配置的不同（相同的话，这个开关什么都没关）。
+#[test]
+fn bot_match_reply_off_drops_the_reply_pass() {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"));
+    cmd.args([
+        "--seeds",
+        "1",
+        "--max-ticks",
+        "1",
+        "--fine",
+        "--reply",
+        "off",
+    ]);
+    let output = cmd.output().expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let n = report
+        .lines()
+        .next()
+        .and_then(|head| head.split_whitespace().nth(1)?.parse::<u32>().ok())
+        .unwrap_or_else(|| panic!("no candidate count in the header: {report}"));
+    let mut st = zeroed_box::<State>();
+    sim::replay::open(&mut st, &spec(0x5EED_0001), MAPS[0]);
+    let off = BotConfig {
+        reply: false,
+        ..BotConfig::default()
+    };
+    assert_eq!(
+        n,
+        bot::search_size(&st, &off),
+        "--reply off still searched the reply pass"
+    );
+    assert_ne!(
+        n,
+        bot::search_size(&st, &BotConfig::default()),
+        "the default config's reply pass adds nothing to the search"
     );
 }
 

@@ -423,8 +423,9 @@ pub struct BotConfig {
     /// 位置评估使用到最近可直落水面的距离。默认使用脚底到水面的高度。
     pub water_drop_distance: bool,
     /// 挑出决赛着法之后，把**对手接着能回多少**算进去：净收益 = 自己这一炮的
-    /// 伤害 − 对手下一发的最好净收益（[`threat`]）。`false`（默认）= 只按
-    /// 自己这一炮的伤害比。
+    /// 伤害 − 对手下一发的最好净收益（[`threat`]）。`false` = 只按自己这一炮的
+    /// 伤害比。默认开（2026-12-18 起，见 [`BotConfig::default`]）；开着时一次决策
+    /// 的搜索规模里多出应着那一遍的上限（[`search_size`]）。
     ///
     /// 前两层看不到的是动出去的代价：站到没有遮挡的地方，打得到对面，对面也
     /// 打得到我。开着时进决赛的是站着打的最好一个、和每个前奏在落点上最好的
@@ -476,7 +477,12 @@ impl Default for BotConfig {
             // 单次推演最多存下 4 / 128 块瓦片（16 KB，而不是 519 KB）。
             // 于是出货侧按 50 ms 计预算是富余的，而 `Budget::Nodes(792)`
             // 在任何机器上都是同一个搜索 —— 这才是默认值该有的性质。
-            budget: Budget::Nodes(1984),
+            //
+            // 2026-12-18 起默认配置开着应着，预算跟着涨到盖得住它：1120 + 8 × 108
+            // + 9 × 1056（每个决赛着法各把对手的整张网格搜一遍，[`reply_grid`] 不要
+            // 目标列的武器）= 11,488。一次决策从约 0.1 秒涨到 0.2–0.3 秒
+            // （release，本机）；联机的 `bot-seat` 自己定预算，不用这个数。
+            budget: Budget::Nodes(11_488),
             noise: 0,
             order: Order::Fixed,
             max_rollout_ticks: 300,
@@ -489,8 +495,11 @@ impl Default for BotConfig {
             preludes: true,
             position_weight: POSITION_WEIGHT,
             water_drop_distance: false,
-            // 默认关：开着的胜负要量过才改默认值（`bot-match --reply --foe-reply off`）。
-            reply: false,
+            // 默认开（2026-12-18，用户定）：粗网格上量出来是正的（`bot-match --foe-reply
+            // off`，560 : 464）；默认网格上胜场基本对半、净伤害多三到七成，一次决策
+            // 0.2–0.3 秒。联机的 bot（`bot-seat`）自己的 `--reply` 还是默认关，由
+            // `roomd` 递下来（想的时间从提前量里扣）。
+            reply: true,
             rope: false,
             swings: true,
         }
