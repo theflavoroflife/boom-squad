@@ -1590,6 +1590,7 @@ curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/wallet
 go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 余额；开着超过 1 小时还停在 running 的对局也列出来，退 1
 go run ./hosts/apid -db postgres://… -reconcile -record-dir <matchd 的 -record-dir>   # 其中带录像的从录像重新结算
 go run ./hosts/apid -db postgres://… -reconcile -record-dir … -reconcile-abort         # 找过录像目录而没有录像的标成 aborted
+go run ./hosts/apid -db postgres://… -reconcile-every 10m -record-dir … -reconcile-abort # 服务进程里每 10 分钟对一次账
 ```
 
 - 表在 `svc/pgschema/schema/002_economy.sql`，和 gated 的账号表是**同一条迁移序列**
@@ -1625,7 +1626,11 @@ go run ./hosts/apid -db postgres://… -reconcile -record-dir … -reconcile-abo
 `aborted`（迁移 `006_battle_aborted.sql`，`status` 多了这一个值）—— 不发金币、不动等级分、不记
 战绩，之后再报结果也不结算（和 `Settle` 同一个闸门 `WHERE status = 'running'`）；没给 `-record-dir`
 时根本没找过录像，不算"没有"，不标。汇总行是 `reconcile N running battles: S settled, A aborted,
-U unresolved`，标掉的算处理过了。对账定时跑还没做。
+U unresolved`，标掉的算处理过了。**定时跑**（2026-12-18）：`apid -reconcile-every 10m` 让服务进程自己
+每 10 分钟跑一遍同样的对账（用同一组 `-record-dir` / `-reconcile-age` / `-reconcile-abort`），报告记进
+日志（`reconcile RUNNING …` / `SETTLED` / `ABORTED` 一行一条）；一轮出错只记一行 `WARNING`、不停，
+有钱包不符或有没解决的对局也记 `WARNING`，干净的一轮记一行普通的。定时跑要默认开、隔多久，是上线时的
+运维决定。
 
 这条链路的**接线**由 `hosts/matchd/settle_test.go` 端到端地验（2026-12-18）：gated + matchd +
 roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroughApid` 用一个 `httptest`
@@ -1647,7 +1652,11 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 `-reconcile-abort` 那一局标成 `aborted`（金币不变、退 0、晚到的结果回 `already settled`）—— 只在
 CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去标"的变异红过一次）和
 `TestAbortedBattlePaysNothing`（`svc/econ`，PG：不发金币、不记战绩，结算过的不能标、标过的不能再
-结算）盖着标 aborted 这一步。
+结算）盖着标 aborted 这一步。定时跑：`TestReconcileRunReportsBothHalves`（一遍完整的对账先列钱包不符、
+再列对局）、`TestReconcileLoopKeepsGoing`（出错的一轮不停、三种日志行、ctx 结束就停；"出错就停"的变异
+红过一次）在本机跑；`TestReconcileLoopSettlesAndAbortsStuckBattles` 是它的接线（真 apid 带
+`-reconcile-every 1s -reconcile-abort` 起着，两局卡住的对局被定时的那一轮一个结算、一个标 aborted）——
+只在 CI 跑。
 **等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
 `player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
@@ -1666,7 +1675,9 @@ CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去�
       `TestAbortedBattlePaysNothing`、`TestReconcileSettlesAStuckBattleFromItsReplay`）和迁移 `006` ——
       2026-12-18 第 48 次运行在 CI 里过了（第 47 次红在 `RunningBattles` 的 SQL 少引号，已修）；本机没有 PG
       跑不了
-- [ ] 对账定时跑（现在只有手动的 `apid -reconcile`）、`-reconcile-age` 和一局最长多久的关系
+- [ ] 对账定时跑：接线的端到端 `TestReconcileLoopSettlesAndAbortsStuckBattles` 只在 CI 跑；
+      `-reconcile-every` 没有在真跑的服务里开着看过（每轮的耗时、日志量都没量）；
+      `-reconcile-age` 和一局最长多久的关系没量
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异

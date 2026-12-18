@@ -6,9 +6,11 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `8de4418`（**没录像的对局标 aborted**
-   的交接，和修 SQL 引号的 `2241a9a`、`859edf1` 同一次推送，2026-12-18，第 48 次运行全绿，闸表作业
-   5 分 56 秒，见 §3）；它前面
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `364046a`（记 CI 第 47、48 次运行和
+   用户定 `-reconcile-abort` 默认关的交接，只改文档，2026-12-18，第 49 次运行全绿，闸表作业
+   6 分 04 秒，见 §3）；它前面是 `8de4418`（**没录像的对局标 aborted**
+   的交接，和修 SQL 引号的 `2241a9a`、`859edf1` 同一次推送，同一天，第 48 次运行全绿，闸表作业
+   5 分 56 秒，见 §3）；再前面
    一刀是 `41c7a92`（**对账也找没结算的对局**的
    交接，和 `aa13daa` 同一次推送，同一天；第 47 次运行红在 `TestRunningBattles` —— SQL 少了
    引号，修在 `2241a9a`，见 §3）；再前面是 `2427b50`
@@ -53,7 +55,7 @@
    先算对手的回击（默认开，同一天）、让它开火前也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `8de4418`（第 48 次运行；中间 `41c7a92` 的第 47 次运行红过一条 SQL 少引号，
+   完整闸表。远端全绿到 `364046a`（第 49 次运行；中间 `41c7a92` 的第 47 次运行红过一条 SQL 少引号，
    已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
@@ -359,6 +361,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-18，`364046a`（记第 47、48 次运行和用户定 `-reconcile-abort` 默认关的交接，只改文档）在
+  GitHub Actions 上全绿**（7 个作业，第 49 次运行，第 1 次尝试就绿；推送后排队约 1 分钟）：闸表作业
+  12:01:41→12:07:45Z（**6 分 04 秒**）；这一次只改文档，闸表日志没有下载，逐条的数字没抄；Linux
+  原生列 12:01:48→12:03:28Z、Windows 12:01:37→12:04:15、wasm 12:01:41→12:02:15、Apple
+  12:01:37→12:03:58、fmt + clippy 12:01:41→12:02:00、矩阵作业 12:04:23→12:04:26 —— 第一个作业
+  12:01:37 开跑、最后一个 12:07:45 结束，整次约 6 分钟。下一次推送带着**对账定时跑**
+  （`4876434`，§5）：它接线的端到端 `TestReconcileLoopSettlesAndAbortsStuckBattles` 是第一次在 CI 跑。
 - **2026-12-18，`8de4418`（没录像的对局标 aborted 那一刀的交接，和修 SQL 引号的 `2241a9a`、`859edf1`
   同一次推送）在 GitHub Actions 上全绿**（7 个作业，第 48 次运行，第 1 次尝试就绿；推送后排队约
   1 分钟）：fmt + clippy 11:52:22→11:52:43Z；闸表作业 11:52:22→11:58:18Z（**5 分 56 秒**），**42 条**
@@ -1134,6 +1143,20 @@ want 2"；只有 5xx 才重试 → 端到端红 "never logged refused: 400 …"�
 aborted 的局没有通知玩家（没有通知系统）；`-reconcile-abort` 默认关着（用户定了：保持默认关，
 手动跑的时候自己加，录错了目录不会把别人的局标掉）。
 
+**对账定时跑**（2026-12-18，用户选的；OVERVIEW §17.9 第 6 步的"每 10 分钟一次"，说明见 `README.md`
+「经济 → 对账」）：`apid -reconcile-every 10m` 让服务进程自己每 10 分钟跑一遍对账（和 `-reconcile`
+那一次同一组开关：`-record-dir` / `-reconcile-age` / `-reconcile-abort`）。把 `main` 里那一段抽成
+`reconcileRun`（一遍完整的对账：先钱包不符、再卡住的对局，回两个数）；`reconcileLoop` 每 `every`
+一轮，出错只记 `WARNING`、不停，有问题记 `WARNING`、干净记一行普通的；报告经 `logLines` 一行一条进
+服务日志；和命令行那一次共用一个惰性的 wasm opener。先写的测试（红在 `undefined: reconcileRun` /
+`reconcileLoop`）：`TestReconcileRunReportsBothHalves`、`TestReconcileLoopKeepsGoing`（假的经济库，
+本机跑；"出错就停"的变异红在 "the loop ran 2 rounds, want at least 6"）、`hosts/matchd` 的
+`TestReconcileLoopSettlesAndAbortsStuckBattles`（接线：真 apid 带 `-reconcile-every 1s
+-reconcile-abort` 起着，两局卡住的对局被定时的那一轮一个从录像结算、一个标 aborted；`newChain` 多了
+给 apid 的额外参数；PG，只在 CI）。本机 `go test ./...` 绿、`go vet`、gofmt。跳过的：接线的端到端
+第一次是推送后的那次 CI；没有在真跑的服务里开着看过（每轮的耗时、日志的量没量）；定时跑没有默认开
+（默认 0 = 不跑），隔多久是上线时的运维决定。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1320,7 +1343,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   真 apid + PG 那一条第 43 次运行在 CI 里过了，本机跑不了）。对账和标 aborted（2026-12-18）：PG 那四条
   （`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、`TestReconcileSettlesAStuckBattleFromItsReplay`、
   `TestAbortedBattlePaysNothing`）和迁移 `006` 第 48 次运行在 CI 里过了（第 47 次红在 SQL 少引号，已修），
-  本机跑不了；对账定时跑还没做。
+  本机跑不了；定时跑的接线 `TestReconcileLoopSettlesAndAbortsStuckBattles` 同样只在 CI 跑，每轮的耗时
+  没量。
 - bot（清单在 `README.md`「位置价值 → 待验证」）：同伤害排序还可以量其他权重和水位 452。
   两条闸
   （数淹死、抬高水面）和"墙后"那条闸的变异验证。~~`bot-seat --preludes` 在 CI runner 上的
@@ -1635,8 +1659,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
    分批推进以保持窗口响应。按录像选择历史模拟器版本仍需实现。
 
-- **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted` 都做了，见 §5）：对账定时跑
-  （现在只有手动的 `apid -reconcile`）；aborted 的局怎么告诉玩家（没有通知系统）。
+- **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
+  见 §5）：aborted 的局怎么告诉玩家（没有通知系统）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
 - **窗口里买东西、换装饰物**（M6 的 UI）
