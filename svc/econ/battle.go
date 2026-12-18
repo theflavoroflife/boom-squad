@@ -102,6 +102,20 @@ func (e *Econ) Settle(ctx context.Context, o Outcome) (settled bool, err error) 
 	return true, tx.Commit(ctx)
 }
 
+// AbortBattle 是 §17.9 第 6 步的后一种：一局开着很久还停在 'running'、又没有录像，没有结果
+// 可算 —— 标成 'aborted'，不发金币、不动等级分、不记战绩。和 `Settle` 同一个闸门
+// （`WHERE status = 'running'`）：结算过的不能再标 aborted，标过的也不能再结算（房间晚到
+// 的那一次上报会得到 settled=false，和"已经结算过了"同一个回答）。
+func (e *Econ) AbortBattle(ctx context.Context, battleID string) (aborted bool, err error) {
+	tag, err := e.pool.Exec(ctx,
+		`UPDATE battle_record SET status = 'aborted', ended_at = now()
+		WHERE battle_id = $1 AND status = 'running'`, battleID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // RunningBattle 是一局开了、到现在还没结算的对局（§17.9 第 6 步要找的那种行）。
 type RunningBattle struct {
 	BattleID  string

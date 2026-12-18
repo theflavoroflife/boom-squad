@@ -8,10 +8,11 @@
 //	POST /v1/dev/iap?gems=N&order=ID   （-allow-dev-iap 才开）"一张已经校验过的收据"
 //	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
-//	apid -reconcile [-record-dir D] [-reconcile-age 1h]
+//	apid -reconcile [-record-dir D] [-reconcile-age 1h] [-reconcile-abort]
 //	    对账一次：钱包和流水不符的、开了很久还停在 'running' 的对局，打印出来、退 1；
 //	    带 -record-dir 时，卡住的对局有录像（<battle>.wrpl）就从录像里算出赢家、tick、
-//	    哈希重新结算（结算事务是幂等的）
+//	    哈希重新结算（结算事务是幂等的）；带 -reconcile-abort 时，找过录像目录而没有录像的
+//	    标成 aborted（不发金币、不动等级分）
 //
 // battle 那两条是 OVERVIEW §17.9：开局时撮合器插一行 'running'（第 2 步），收场时
 // 房间报事实、这里结算（第 5 步）。§17.9 的房间 → 结算是一条 Redis Stream；这里是
@@ -75,27 +76,44 @@ type reconciler interface {
 	Reconcile(ctx context.Context) ([]econ.Mismatch, error)
 	RunningBattles(ctx context.Context, olderThan time.Duration) ([]econ.RunningBattle, error)
 	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
+	AbortBattle(ctx context.Context, battleID string) (aborted bool, err error)
 }
 
 // replayOpener 惰性地给一个 sim 实例：只有真的有录像要放的时候才去编译 wasm。
 type replayOpener func() (*simhost.Instance, error)
 
 // reconcileBattles 是 §17.9 第 6 步：开了超过 `age` 还停在 'running' 的对局，有录像的从录像
-// 里算出三个事实、重新结算（`Settle` 的幂等闸门让"其实已经结掉了"无害），没有录像或者录像
-// 放不出来的报出来、交给人。`records` 是 matchd `-record-dir` 那个目录（`<battle>.wrpl`），
-// 空 = 不找录像。回没能结算的局数。
-func reconcileBattles(ctx context.Context, r reconciler, records string, age time.Duration,
+// 里算出三个事实、重新结算（`Settle` 的幂等闸门让"其实已经结掉了"无害）；录像在、放不出来
+// 的报出来、交给人。没有录像的：`abort` 时标成 aborted（房间连同机器一起没了，没有结果可算；
+// 不发金币、不动等级分），否则也只是报出来。`records` 是 matchd `-record-dir` 那个目录
+// （`<battle>.wrpl`），空 = 不找录像，也就不标 aborted（没找过不能说没有）。回没能处理的局数。
+func reconcileBattles(ctx context.Context, r reconciler, records string, age time.Duration, abort bool,
 	open replayOpener, out io.Writer) (unresolved int, err error) {
 	stuck, err := r.RunningBattles(ctx, age)
 	if err != nil {
 		return 0, err
 	}
 	var in *simhost.Instance
+	settled, aborted := 0, 0
 	for _, b := range stuck {
 		fmt.Fprintf(out, "reconcile RUNNING battle=%s players=%v started=%s ago",
 			b.BattleID, b.Players, time.Since(b.StartedAt).Round(time.Minute))
 		path := filepath.Join(records, b.BattleID+".wrpl")
 		if _, err := os.Stat(path); records == "" || err != nil {
+			if abort && records != "" && os.IsNotExist(err) {
+				// 查列表和标之间它自己结掉了（roomd 的最后一次重试到了）：无害。
+				done, err := r.AbortBattle(ctx, b.BattleID)
+				if err != nil {
+					return unresolved, fmt.Errorf("cannot abort %s: %w", b.BattleID, err)
+				}
+				if done {
+					aborted++
+					fmt.Fprintln(out, "  ABORTED")
+				} else {
+					fmt.Fprintln(out, "  already settled")
+				}
+				continue
+			}
 			fmt.Fprintln(out, "  NO REPLAY")
 			unresolved++
 			continue
@@ -111,7 +129,10 @@ func reconcileBattles(ctx context.Context, r reconciler, records string, age tim
 		if err == nil {
 			var facts core.BattleOutcome
 			if facts, err = worms.ReplayOutcome(in, file); err == nil {
-				err = settleReconciled(ctx, r, b.BattleID, facts, out)
+				var did bool
+				if did, err = settleReconciled(ctx, r, b.BattleID, facts, out); err == nil && did {
+					settled++
+				}
 			}
 		}
 		if err != nil {
@@ -119,18 +140,18 @@ func reconcileBattles(ctx context.Context, r reconciler, records string, age tim
 			unresolved++
 		}
 	}
-	fmt.Fprintf(out, "reconcile %d running battles: %d settled, %d unresolved\n",
-		len(stuck), len(stuck)-unresolved, unresolved)
+	fmt.Fprintf(out, "reconcile %d running battles: %d settled, %d aborted, %d unresolved\n",
+		len(stuck), settled, aborted, unresolved)
 	return unresolved, nil
 }
 
-// settleReconciled 用录像里的三个事实走房间本来要走的那条路。
-func settleReconciled(ctx context.Context, r reconciler, battle string, facts core.BattleOutcome, out io.Writer) error {
+// settleReconciled 用录像里的三个事实走房间本来要走的那条路。回它是不是这一次结算的。
+func settleReconciled(ctx context.Context, r reconciler, battle string, facts core.BattleOutcome, out io.Writer) (bool, error) {
 	o := econ.Outcome{BattleID: battle, WinnerSeat: int(facts.Winner), EndTick: facts.Tick,
 		FinalHash: fmt.Sprintf("%#016x", facts.Hash)}
 	settled, err := r.Settle(ctx, o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if settled {
 		fmt.Fprintf(out, "  SETTLED winner=%d tick=%d hash=%s\n", o.WinnerSeat, o.EndTick, o.FinalHash)
@@ -138,7 +159,7 @@ func settleReconciled(ctx context.Context, r reconciler, battle string, facts co
 		// 查列表和结算之间它自己结掉了（roomd 的最后一次重试到了）。
 		fmt.Fprintln(out, "  already settled")
 	}
-	return nil
+	return settled, nil
 }
 
 func main() {
@@ -152,6 +173,8 @@ func main() {
 		"with -reconcile: battles still 'running' this long after they started are listed and settled from their replay")
 	recordDir := flag.String("record-dir", "",
 		"with -reconcile: matchd's -record-dir; a stuck battle with a <battle>.wrpl here is settled from it")
+	abort := flag.Bool("reconcile-abort", false,
+		"with -reconcile: a stuck battle with no recording under -record-dir is marked aborted (no rewards, MMR untouched) instead of only being reported")
 	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "the sim_ffi.wasm used to replay recordings during -reconcile")
 	serviceTok := flag.String("service-token", "",
 		"the service credential (gated -gen-service-token) matchd and roomd use for /v1/battle/*")
@@ -177,8 +200,8 @@ func main() {
 			fmt.Printf("reconcile MISMATCH player=%d %s balance=%d ledger=%d\n",
 				m.Player, m.Currency, m.Balance, m.LedgerSum)
 		}
-		// §17.9 第 6 步：卡在 'running' 的对局，有录像的从录像重新结算。wasm 只在真有
-		// 录像要放的时候才编译。
+		// §17.9 第 6 步：卡在 'running' 的对局，有录像的从录像重新结算，没录像的（开了
+		// -reconcile-abort 时）标 aborted。wasm 只在真有录像要放的时候才编译。
 		var mod *simhost.Module
 		open := replayOpener(func() (*simhost.Instance, error) {
 			if mod == nil {
@@ -188,7 +211,7 @@ func main() {
 			}
 			return mod.Instance(ctx, "reconcile")
 		})
-		unresolved, err := reconcileBattles(ctx, e, *recordDir, *reconcileAge, open, os.Stdout)
+		unresolved, err := reconcileBattles(ctx, e, *recordDir, *reconcileAge, *abort, open, os.Stdout)
 		if err != nil {
 			die("%v", err)
 		}

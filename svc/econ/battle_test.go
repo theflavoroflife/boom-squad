@@ -24,6 +24,11 @@ func TestRunningBattles(t *testing.T) {
 		`UPDATE battle_record SET started_at = now() - interval '2 hours' WHERE battle_id = $1`, old); err != nil {
 		t.Fatal(err)
 	}
+	// CI 里几个包共用一个库：别的包的 `apid -reconcile -reconcile-abort` 会把"开了两小时还在
+	// running"的局标成 aborted —— 走的时候把这一行的时间拨回来，别让它被别人动。
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(ctx, `UPDATE battle_record SET started_at = now() WHERE battle_id = $1`, old)
+	})
 	if settled, err := e.Settle(ctx, Outcome{BattleID: done, WinnerSeat: 0}); err != nil || !settled {
 		t.Fatalf("settling %s: settled=%v err=%v", done, settled, err)
 	}
@@ -107,6 +112,66 @@ func TestReconciledBattleSettlesOnce(t *testing.T) {
 		for _, b := range running {
 			if b.BattleID == battle {
 				t.Fatalf("%s was settled but is still listed as running", battle)
+			}
+		}
+	}
+}
+
+// 对账发现一局卡在 'running'、又没有录像（房间连同机器一起没了）：没有结果可算，标成
+// 'aborted'（§17.9 第 6 步）—— 不发金币、不动等级分、不记战绩；之后房间再把结果报上来也
+// 不结算（那一行已经不在 'running' 了）。结算过的局不能被标 aborted。
+func TestAbortedBattlePaysNothing(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b, c, d := newPlayer(0), newPlayer(0), newPlayer(0), newPlayer(0)
+	aborted, done := t.Name()+"-aborted", t.Name()+"-done"
+	for id, players := range map[string][]uint64{aborted: {a, b}, done: {c, d}} {
+		if err := e.StartBattle(ctx, id, players); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if settled, err := e.Settle(ctx, Outcome{BattleID: done, WinnerSeat: 0}); err != nil || !settled {
+		t.Fatalf("settling %s: settled=%v err=%v", done, settled, err)
+	}
+
+	if got, err := e.AbortBattle(ctx, aborted); err != nil || !got {
+		t.Fatalf("aborting %s: aborted=%v err=%v, want true / nil", aborted, got, err)
+	}
+	var status string
+	var ended *time.Time
+	if err := e.pool.QueryRow(ctx,
+		`SELECT status, ended_at FROM battle_record WHERE battle_id = $1`, aborted).Scan(&status, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if status != "aborted" || ended == nil {
+		t.Fatalf("battle_record for %s = %s, ended_at %v; want aborted with ended_at set", aborted, status, ended)
+	}
+	for _, p := range []uint64{a, b} {
+		if w, err := e.Wallet(ctx, p); err != nil || w.Coins != 0 {
+			t.Fatalf("player %d has %+v after an aborted battle (%v), want 0 coins", p, w, err)
+		}
+		if pr, err := e.Profile(ctx, p); err != nil || pr.Games != 0 || pr.MMR != MMRStart {
+			t.Fatalf("player %d has profile %+v after an aborted battle (%v), want 0 games and the starting MMR", p, pr, err)
+		}
+	}
+	if settled, err := e.Settle(ctx, Outcome{BattleID: aborted, WinnerSeat: 0}); err != nil || settled {
+		t.Fatalf("settling an aborted battle: settled=%v err=%v, want false / nil", settled, err)
+	}
+	if got, err := e.AbortBattle(ctx, aborted); err != nil || got {
+		t.Fatalf("aborting %s a second time: aborted=%v err=%v, want false / nil", aborted, got, err)
+	}
+	if got, err := e.AbortBattle(ctx, done); err != nil || got {
+		t.Fatalf("aborting the settled battle %s: aborted=%v err=%v, want false / nil", done, got, err)
+	}
+	if got, err := e.AbortBattle(ctx, t.Name()+"-never-started"); err != nil || got {
+		t.Fatalf("aborting a battle that never started: aborted=%v err=%v, want false / nil", got, err)
+	}
+	if running, err := e.RunningBattles(ctx, 0); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, b := range running {
+			if b.BattleID == aborted {
+				t.Fatalf("%s was aborted but is still listed as running", aborted)
 			}
 		}
 	}

@@ -457,7 +457,8 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 // roomd 却一直没报上来（这里干脆另开一局、只走 /v1/battle/start）。`apid -reconcile
 // -record-dir` 找到它的录像，从录像里算出赢家、tick、哈希，结算掉：那一行变 'settled'，
 // 三个数是录像里的，赢家拿到金币；再对账一次它已经不在列表里、金币不再变（幂等）。
-// 没有录像的那一局只报出来，对账退 1。只在设了 `PG_TEST_URL` 时跑（CI）。
+// 没有录像的那一局第一次只报出来（退 1），带上 `-reconcile-abort` 再对账就标成 'aborted'：
+// 不发金币、退 0，之后再报结果也不结算。只在设了 `PG_TEST_URL` 时跑（CI）。
 func TestReconcileSettlesAStuckBattleFromItsReplay(t *testing.T) {
 	db := pgschema.TestURL(t)
 	c := newChain(t, db)
@@ -534,19 +535,50 @@ func TestReconcileSettlesAStuckBattleFromItsReplay(t *testing.T) {
 			c.player, before, after, reward)
 	}
 
-	// 再对账一次：结算过的不在列表里，金币不再变。
+	// 再对账一次：结算过的不在列表里，金币不再变；没有录像的那一局还在（没带
+	// -reconcile-abort，只报出来）。
 	out, code = c.reconcile(t)
 	if strings.Contains(out, "battle="+stuck) {
 		t.Fatalf("the settled battle is still listed as running:\n%s", out)
 	}
+	if !strings.Contains(out, "battle="+bare) || code != 1 {
+		t.Fatalf("without -reconcile-abort %s must still be reported and the exit code 1:\n%s", bare, out)
+	}
 	if after := coins(); after != before+reward {
 		t.Fatalf("a second reconciliation moved the coins again: %d -> %d", before+reward, after)
 	}
-	_ = code // 还是 1：没有录像的那一局还在。
 
-	// 收尾：没有录像的那一局照常报上去，别给共用这个库的别的测试留一行卡住的。
-	if body := c.postService(t, "/v1/battle/settle?battle="+bare+"&winner=0&tick=1&hash=0x0000000000000001"); !strings.Contains(body, "settled") {
-		t.Fatalf("settling %s answered %q", bare, body)
+	// 带上 -reconcile-abort：没有录像的那一局标成 aborted —— 不发金币，这次没有没解决的了，
+	// 退 0。之后再报结果也不结算（那一行已经不在 'running' 了）。
+	out, code = c.reconcile(t, "-reconcile-abort")
+	if !strings.Contains(out, "reconcile RUNNING battle="+bare) || !strings.Contains(out, "  ABORTED") {
+		t.Fatalf("the report does not abort %s, which has no recording:\n%s", bare, out)
+	}
+	if code != 0 {
+		t.Fatalf("apid -reconcile -reconcile-abort exited %d, want 0 (everything was handled):\n%s", code, out)
+	}
+	var endedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT status, ended_at FROM battle_record WHERE battle_id = $1`, bare).
+		Scan(&status, &endedAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != "aborted" || endedAt == nil {
+		t.Fatalf("battle_record for %s = %s, ended_at %v; want aborted with ended_at set", bare, status, endedAt)
+	}
+	if after := coins(); after != before+reward {
+		t.Fatalf("aborting %s moved the coins: %d -> %d", bare, before+reward, after)
+	}
+	if body := c.postService(t, "/v1/battle/settle?battle="+bare+"&winner=1&tick=1&hash=0x0000000000000001"); body != "already settled" {
+		t.Fatalf("settling the aborted battle %s answered %q, want \"already settled\"", bare, body)
+	}
+	if after := coins(); after != before+reward {
+		t.Fatalf("a late result for the aborted battle %s moved the coins: %d -> %d", bare, before+reward, after)
+	}
+
+	// 第三次：两局都不在列表里了（别的测试可能在这个共用的库里留着别的局，只看这两局）。
+	out, _ = c.reconcile(t, "-reconcile-abort")
+	if strings.Contains(out, "battle="+stuck) || strings.Contains(out, "battle="+bare) {
+		t.Fatalf("a settled and an aborted battle are still listed as running:\n%s", out)
 	}
 }
 
@@ -570,11 +602,11 @@ func (c *chain) postService(t *testing.T, path string) string {
 	return strings.TrimSpace(string(body))
 }
 
-// reconcile 跑一次 `apid -reconcile -record-dir`，回输出和退出码。
-func (c *chain) reconcile(t *testing.T) (string, int) {
+// reconcile 跑一次 `apid -reconcile -record-dir`（`args` 是多加的开关），回输出和退出码。
+func (c *chain) reconcile(t *testing.T, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command(c.apidBin, "-db", c.db, "-reconcile",
-		"-record-dir", c.records, "-wasm", c.wasm)
+	cmd := exec.Command(c.apidBin, append([]string{"-db", c.db, "-reconcile",
+		"-record-dir", c.records, "-wasm", c.wasm}, args...)...)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {
