@@ -1576,6 +1576,14 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 `UPDATE battle_record SET status = 'settled' WHERE status = 'running'` —— 只会成功一次，
 所以重试安全；发金币（赢 30、输 / 平 10、bot 不拿）和写流水在同一个事务里。
 §17.9 的房间 → 结算是一条 Redis Stream，这里是 roomd 直接 POST —— 替身。
+
+这条链路的**接线**由 `hosts/matchd/settle_test.go` 端到端地验（2026-12-18）：gated + matchd +
+roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroughApid` 用一个 `httptest`
+的替身当 apid，核对开局之前正好一次 `/v1/battle/start`（`players=<登录的人>,0`）、收场之后
+正好一次 `/v1/battle/settle`（battle id 相同，赢家和 tick 是房间的，终局哈希和客户端独立算
+出来的一样）—— 本机和 CI 都跑，拆掉 roomd 的上报、matchd 的开局记录、或把哈希报错，它都红。
+`TestSettlementReachesTheDatabase` 换成真的 apid + PostgreSQL（gated 也连这个库），再去库里看
+那一行 'settled'、赢家的金币和一条流水 —— 只在 CI 跑（下面「开发机上没有 PG」）。
 **等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
 `player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
@@ -1587,8 +1595,9 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 - [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
       2026-11-30 在 GitHub Actions 上第一次跑，绿（run 46422454543）
 - [ ] 等级分：`TestSettleRates` 只在 CI 跑（`TestElo` 本机能跑）
-- [ ] 对局结算：`TestSettleOnce` 还没在 CI 跑过；matchd → apid → roomd → apid 这条
-      端到端的链路没有任何测试（本机没有 PG，跑不起 apid）
+- [ ] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
+      那条本机绿，三处变异各红一次）；真 apid + PostgreSQL 的 `TestSettlementReachesTheDatabase`
+      本机没有 PG 跑不了，第一次跑是它推送后的那次 CI —— 结果记在 `HANDOFF.md` §3 / §5
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [ ] `apid` 的 HTTP 层没有测试
