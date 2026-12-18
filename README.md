@@ -23,6 +23,7 @@ cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
 ./scripts/roomd-gates.sh    # 联机闸表（42 条：22 绿 + 20 必须红），本机约 5 分钟
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
+./scripts/pg-local.sh       # 要 PostgreSQL 的测试在本机跑（便携版 PG 17，第一次下载约 330 MB；见「账号」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 ```
 
@@ -1546,9 +1547,10 @@ gated 拿票去问 Steam Web API（`ISteamUserAuth/AuthenticateUserTicket`，身
 
 **存储有两份实现：内存和 PostgreSQL。** 一套一致性测试对两份跑同样的断言（首登
 建号、再登同号、不同平台不同号、会话往返、到期即失效、伪造被拒、50 路并发首登
-恰好一个号）。**开发机上不装 PG**（一个决定），所以 PG 那一份只在 CI 里跑：
-`GATED_REQUIRE_PG=1` 让它缺席时判失败，不是跳过；闸表里那个账号模式的 gated 在
-CI 里也连同一个 PG（`GATED_DB`）。
+恰好一个号）。**PG 那一份在 CI 里跑，也在开发机上跑**：`scripts/pg-local.sh` 起一个便携版的
+PostgreSQL 17（2026-12-18 起；之前开发机上不装 PG，PG 那一份只在 CI 里跑），默认先清库再
+`go test`、跑完关掉；`gates` 模式让闸表第 32–37 条的 gated 连它（`GATED_DB`，本机 42 条全过）。
+CI 里 `GATED_REQUIRE_PG=1` 让它缺席时判失败，不是跳过。
 
 两条之前只是注释、现在是数据库约束的东西：`player.id < 1<<62`（真账号永远撞不上
 bot 账号），以及 `player_auth` 的主键 + `ON CONFLICT`（并发首登不会建出两个人）。
@@ -1573,7 +1575,8 @@ alice 再登录还是同一个号码；alice 的票是凭她的会话签的）+ 
 `Authorization` 头的请求，那种请求在走到凭据比对之前就被拒了 —— 把比对删掉，
 那条闸照样绿。现在它带一个伪造的凭据。①–④ 的 `go test` 是绿的：gated 的签票
 路由和 matchd 的排队路由今天只有闸表在验。⑤⑥ 的 PG 那一半（去掉
-`ON CONFLICT`、去掉 `expires_at > $2`）只在 CI 里够得着，这台机器上没有验过。
+`ON CONFLICT`、去掉 `expires_at > $2`）现在 `scripts/pg-local.sh` 在本机也够得着，但这两条变异
+还没有在上面跑过。
 
 ## 经济（M5 第四刀）
 
@@ -1601,8 +1604,8 @@ go run ./hosts/apid -db postgres://… -reconcile-every 10m -record-dir … -rec
 - 商城只卖 `gems → coins`；`coins → gems` 永久禁止（§20.1），`TestNoSkuSellsGemsForCoins` 守着
 - `/v1/dev/iap` 是真钱入口的替身：真的收据校验要 Steam 平台，现在直接信任调用方
 
-**开发机上没有 PG**（一个决定），所以经济的测试在本机跳过、只在 CI 里跑
-（`PG_REQUIRED=1` 让缺席判失败）。apid 的 **HTTP 这一层**不受这个影响（`hosts/apid/main_test.go`，
+**要 PG 的测试在 CI 里和本机都跑**（本机 `scripts/pg-local.sh`，2026-12-18 起；两边 `PG_REQUIRED=1`
+让缺席判失败）。apid 的 **HTTP 这一层**不需要 PG（`hosts/apid/main_test.go`，
 2026-12-18）：`server` 只依赖一个 `economy` 接口（钱包、购买、收据、装饰物、战绩、开局、结算），
 测试换成假的 —— 每个接口的参数怎么解析、经济库的每一种结果回什么码（401 / 400 / 402 /
 404 / 405 / 409 / 500，重复的幂等键回 200 `duplicate`），本机就跑；拆掉凭据比对、让重复开局
@@ -1638,7 +1641,7 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 正好一次 `/v1/battle/settle`（battle id 相同，赢家和 tick 是房间的，终局哈希和客户端独立算
 出来的一样）—— 本机和 CI 都跑，拆掉 roomd 的上报、matchd 的开局记录、或把哈希报错，它都红。
 `TestSettlementReachesTheDatabase` 换成真的 apid + PostgreSQL（gated 也连这个库），再去库里看
-那一行 'settled'、赢家的金币和一条流水 —— 只在 CI 跑（下面「开发机上没有 PG」）。重试那条
+那一行 'settled'、赢家的金币和一条流水 —— 要 PG（CI，本机 `scripts/pg-local.sh`）。重试那条
 路也量了（2026-12-18）：替身第一次回 503 时 roomd 隔 1 秒用同样的事实再报一次、回 4xx 时不
 重试（同在 `hosts/matchd/settle_test.go`）；六次都失败时间隔 1、2、4、8、16 秒、最后一次
 之后不再等（`hosts/roomd/settle_test.go`，等待换成只记时间的，一瞬间跑完）。
@@ -1649,14 +1652,15 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 `TestReconcileSettlesAStuckBattleFromItsReplay` 是对账的端到端：真 apid + PG 里开着两局不结（一局有
 录像、一局没有），`apid -reconcile -record-dir` 把有录像的那局从录像结算掉（库里那一行的赢家、tick、
 哈希是录像里的，赢家拿到金币），没录像的只报出来、退 1，再对账一次金币不变；带上
-`-reconcile-abort` 那一局标成 `aborted`（金币不变、退 0、晚到的结果回 `already settled`）—— 只在
-CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去标"的变异红过一次）和
+`-reconcile-abort` 那一局标成 `aborted`（金币不变、退 0、晚到的结果回 `already settled`）—— 要 PG
+（CI，本机 `scripts/pg-local.sh`）。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去标"的变异红过一次）和
 `TestAbortedBattlePaysNothing`（`svc/econ`，PG：不发金币、不记战绩，结算过的不能标、标过的不能再
 结算）盖着标 aborted 这一步。定时跑：`TestReconcileRunReportsBothHalves`（一遍完整的对账先列钱包不符、
 再列对局）、`TestReconcileLoopKeepsGoing`（出错的一轮不停、三种日志行、ctx 结束就停；"出错就停"的变异
 红过一次）在本机跑；`TestReconcileLoopSettlesAndAbortsStuckBattles` 是它的接线（真 apid 带
 `-reconcile-every 1s -reconcile-abort` 起着，两局卡住的对局被定时的那一轮一个结算、一个标 aborted）——
-只在 CI 跑。
+要 PG（CI，本机 `scripts/pg-local.sh`）。2026-12-18 它第一次跑（CI 第 50 次运行、本机第一次用 PG）
+红了两处：链路里 apid 没带 `-record-dir`，断言把 aborted 那一行的空列当数字读；都修了。
 **等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
 `player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
@@ -1667,15 +1671,16 @@ CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去�
 
 - [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
       2026-11-30 在 GitHub Actions 上第一次跑，绿（run 46422454543）
-- [ ] 等级分：`TestSettleRates` 只在 CI 跑（`TestElo` 本机能跑）
-- [ ] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
+- [ ] 等级分：`TestSettleRates` 要 PG（CI 和本机 `scripts/pg-local.sh` 都跑；`TestElo` 不用 PG）
+- [x] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
       那条本机绿，三处变异各红一次）；真 apid + PostgreSQL 的 `TestSettlementReachesTheDatabase`
-      本机没有 PG 跑不了，第一次跑是它推送后的那次 CI —— 结果记在 `HANDOFF.md` §3 / §5
+      第 43 次运行在 CI 里过了，2026-12-18 起本机 `scripts/pg-local.sh` 也跑（绿）
 - [x] 对账和标 aborted：PG 那四条（`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、
       `TestAbortedBattlePaysNothing`、`TestReconcileSettlesAStuckBattleFromItsReplay`）和迁移 `006` ——
-      2026-12-18 第 48 次运行在 CI 里过了（第 47 次红在 `RunningBattles` 的 SQL 少引号，已修）；本机没有 PG
-      跑不了
-- [ ] 对账定时跑：接线的端到端 `TestReconcileLoopSettlesAndAbortsStuckBattles` 只在 CI 跑；
+      2026-12-18 第 48 次运行在 CI 里过了（第 47 次红在 `RunningBattles` 的 SQL 少引号，已修）；同日起本机
+      `scripts/pg-local.sh` 也跑
+- [ ] 对账定时跑：接线的端到端 `TestReconcileLoopSettlesAndAbortsStuckBattles` 要 PG（本机
+      `scripts/pg-local.sh` 绿；CI 第 50 次运行红在它的接线，已修，等下一次推送）；
       `-reconcile-every` 没有在真跑的服务里开着看过（每轮的耗时、日志量都没量）；
       `-reconcile-age` 和一局最长多久的关系没量
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
@@ -1685,7 +1690,7 @@ CI 跑。`TestReconcileAbortsBattlesWithoutAReplay`（假的经济库；"不去�
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
-- [ ] 装饰物：`TestBuyCosmetic` 只在 CI 跑；`append-only.sh` 在 GitLab 的默认克隆深度（20）
+- [ ] 装饰物：`TestBuyCosmetic` 要 PG（CI 和本机都跑）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
       之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过
 
 ### 装饰物（§20.6）

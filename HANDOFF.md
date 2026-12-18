@@ -6,9 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `364046a`（记 CI 第 47、48 次运行和
-   用户定 `-reconcile-abort` 默认关的交接，只改文档，2026-12-18，第 49 次运行全绿，闸表作业
-   6 分 04 秒，见 §3）；它前面是 `8de4418`（**没录像的对局标 aborted**
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `2702a85`（**对账定时跑**的交接，和 `4876434` 同一次推送，2026-12-18；第 50 次运行
+   红了一条 —— 定时跑那条端到端的接线里 apid 没带 `-record-dir`，已修，见 §3）；它前面是 `364046a`（记 CI 第 47、48 次运行和
+   用户定 `-reconcile-abort` 默认关的交接，只改文档，同一天，第 49 次运行全绿，闸表作业
+   6 分 04 秒，见 §3）；再前面是 `8de4418`（**没录像的对局标 aborted**
    的交接，和修 SQL 引号的 `2241a9a`、`859edf1` 同一次推送，同一天，第 48 次运行全绿，闸表作业
    5 分 56 秒，见 §3）；再前面
    一刀是 `41c7a92`（**对账也找没结算的对局**的
@@ -55,7 +56,9 @@
    先算对手的回击（默认开，同一天）、让它开火前也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `364046a`（第 49 次运行；中间 `41c7a92` 的第 47 次运行红过一条 SQL 少引号，
+   完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端全绿到
+   `364046a`（第 49 次运行；之后的 `2702a85` 第 50 次运行红了一条测试的接线，已修；中间 `41c7a92` 的
+   第 47 次运行红过一条 SQL 少引号，
    已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
@@ -118,8 +121,11 @@ cargo test --workspace                       # 2026-12-16：249 过、2 忽略�
 # Go（先要有下面编出来的 wasm，否则 worms 里用得到它的测试会静默跳过；
 #     WORMS_REQUIRE_WASM=1 把那种跳过变成失败）
 go vet ./... && WORMS_REQUIRE_WASM=1 go test ./...
-# 2026-12-14 本机：5 个包通过、9 个包没有测试、0 个跳过 —— svc/econ 里要 PostgreSQL 的
-# 测试在没有 PG_TEST_URL 时会跳过，它们在 CI 里跑；PG_REQUIRED=1 把这种跳过也变成失败
+# 2026-12-14 本机：5 个包通过、9 个包没有测试、0 个跳过 —— 要 PostgreSQL 的测试在没有
+# PG_TEST_URL 时会跳过；PG_REQUIRED=1 把这种跳过也变成失败
+# 要 PostgreSQL 的那些（账号存储、经济、结算链路、对账）2026-12-18 起本机也跑（§5「本机跑 PG 测试」）：
+scripts/pg-local.sh                 # 便携版的 PG 17（target/pg/），先清库再 go test ./...，跑完关掉（约 1.5 分钟）
+scripts/pg-local.sh ./svc/econ/     # 只跑这些包；up / down / psql / gates 见文件头
 
 # 动了 sim 的任何东西：确定性三件套（必须先重编两个 wasm）
 cargo build --release -p sim-ffi --target wasm32-unknown-unknown     # wazero-ffi / roomd 用
@@ -361,6 +367,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-18，`2702a85`（对账定时跑的交接，和 `4876434` 同一次推送）在 GitHub Actions 上红了一条**
+  （第 50 次运行，run id 50293155211；推送后排队约 5 分钟）：闸表作业 12:15:11→12:17:09Z 红在 `go test`
+  那一步，**只有一处**：`hosts/matchd` 的 `TestReconcileLoopSettlesAndAbortsStuckBattles` —— 它第一次在
+  CI 里跑，apid 的日志里只有 `NO REPLAY`（定时跑的那一轮找不到录像）：链路里起 apid 时没有带
+  `-record-dir`（只有 matchd 带了）。本机装上便携版 PG 后复现、修掉（`newChain` 给 apid 也带
+  `-record-dir`；顺带修了断言：aborted 那一行的 `winner_seat` / `end_tick` 是空的，不能当数字读），
+  本机重跑绿。其余 6 个作业绿，闸表那一步没跑到。修复随下一次推送（§5「本机跑 PG 测试」）。
 - **2026-12-18，`364046a`（记第 47、48 次运行和用户定 `-reconcile-abort` 默认关的交接，只改文档）在
   GitHub Actions 上全绿**（7 个作业，第 49 次运行，第 1 次尝试就绿；推送后排队约 1 分钟）：闸表作业
   12:01:41→12:07:45Z（**6 分 04 秒**）；这一次只改文档，闸表日志没有下载，逐条的数字没抄；Linux
@@ -1157,6 +1170,18 @@ aborted 的局没有通知玩家（没有通知系统）；`-reconcile-abort` �
 第一次是推送后的那次 CI；没有在真跑的服务里开着看过（每轮的耗时、日志的量没量）；定时跑没有默认开
 （默认 0 = 不跑），隔多久是上线时的运维决定。
 
+**本机跑 PG 测试**（2026-12-18，用户选的）：`scripts/pg-local.sh` 把一个便携版的 PostgreSQL 17.10 放在
+`target/pg/`（EDB 的二进制包，第一次下载约 330 MB，只解出 bin / lib / share；Git Bash 自带的 unzip 里
+`*` 不跨目录，要用 Windows 自带的 `tar.exe`），`initdb` 到 `target/pg-data/`，只听 127.0.0.1:5499、
+trust 认证。`test`（默认）先 `DROP SCHEMA public CASCADE`（和 CI 每次新的容器一样）再
+`PG_REQUIRED=1 go test ./...`，跑完关掉；`up` / `down` / `psql` 手工用；`gates` 让闸表的 gated 也连它
+（`GATED_DB`）。本机第一次跑：全套 `go test` 7 个包绿（matchd 88 秒、econ 3 秒、gated 1.5 秒），闸表
+42 条全过、账号存储 = postgres；库没起着时 `PG_REQUIRED=1` 让 `TestRunningBattles` 红在连不上。它当场
+抓到三处：定时跑那条端到端的接线（apid 没带 `-record-dir`，CI 第 50 次运行就红在这）和它断言里的
+空列；`svc/econ` 两条测试的对局名是固定的，同一个库跑第二遍会"已经记过了"（现在带上时间）。跳过的：
+账号存储那两条 PG 变异（去掉 `ON CONFLICT`、去掉 `expires_at > $2`）还没有在它上面跑过；只接了
+Windows 这台开发机。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1340,11 +1365,11 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   §20.10 的配对验证（拆掉机制必须变红）没有为经济做；~~`apid` 的 HTTP 层没有测试~~ ✅
   2026-12-18（`hosts/apid/main_test.go`，假的经济库，本机跑，见 §5）；~~matchd → apid →
   roomd 端到端结算链路没有测试~~ ✅ 2026-12-18 有了（`hosts/matchd/settle_test.go`，见 §5；
-  真 apid + PG 那一条第 43 次运行在 CI 里过了，本机跑不了）。对账和标 aborted（2026-12-18）：PG 那四条
+  真 apid + PG 那一条第 43 次运行在 CI 里过了；2026-12-18 起本机 `scripts/pg-local.sh` 也跑）。对账和标 aborted（2026-12-18）：PG 那四条
   （`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、`TestReconcileSettlesAStuckBattleFromItsReplay`、
   `TestAbortedBattlePaysNothing`）和迁移 `006` 第 48 次运行在 CI 里过了（第 47 次红在 SQL 少引号，已修），
-  本机跑不了；定时跑的接线 `TestReconcileLoopSettlesAndAbortsStuckBattles` 同样只在 CI 跑，每轮的耗时
-  没量。
+  本机 `scripts/pg-local.sh` 也跑；定时跑的接线 `TestReconcileLoopSettlesAndAbortsStuckBattles` 本机绿、CI 第 50 次
+  运行红在接线（已修，等下一次推送），每轮的耗时没量。账号存储那两条 PG 变异还没有在本机的 PG 上跑过。
 - bot（清单在 `README.md`「位置价值 → 待验证」）：同伤害排序还可以量其他权重和水位 452。
   两条闸
   （数淹死、抬高水面）和"墙后"那条闸的变异验证。~~`bot-seat --preludes` 在 CI runner 上的
@@ -1462,8 +1487,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 6. **GitHub 的 `macos-14` 已下线**，那一格曾经每次 1 秒被取消、矩阵被 skipped（skipped
    不是红的）。现在是 `macos-latest`。
 7. **`bot-seat` 按想之前的 tick 盖戳会被 `BadStamp`**：已修成想完先 `poll`、从最新许诺往后盖。
-8. **开发机上没有 PostgreSQL**（用户的决定）。PG 测试本机跳过、CI 里 `PG_REQUIRED=1`
-   让缺席判失败。CI 结果要用存好的 GitHub 凭据读 API（token 写进 `mktemp` 的
+8. **PostgreSQL**：CI 里是 postgres:17 的容器；开发机上 2026-12-18 起用 `scripts/pg-local.sh` 起一个
+   便携版的 17（之前不装，PG 测试本机跳过）。两边都设 `PG_REQUIRED=1`，缺席判失败。PG 只在 CI 里跑
+   的那段时间推上去过一条少引号的 SQL（第 47 次运行，§3）。CI 结果要用存好的 GitHub 凭据读 API（token 写进 `mktemp` 的
    `curl -K` 配置、不进 argv、不打印、用完删）。本机没有 `gh`；匿名读 API 会很快撞限额
    （按 IP 计）。2026-12-14 的做法：`printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
    拿到推送用的那个凭据，`password=` 那一行只写进 mktemp 配置里的
