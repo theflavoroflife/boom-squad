@@ -144,9 +144,11 @@ usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
               different number of moves on every machine.
   --preludes  move before firing (jump / backflip / walk) when that lets the
               bot hit something it cannot hit from where it stands. Off by
-              default: it is 988 rollouts instead of 124 per decision, and a
-              turn that moves needs two decisions — online the thinking time
-              is paid out of the lead (see LEAD_TICKS).
+              default here, but roomd passes it by default (2026-12-18:
+              -bot-preludes=false turns it off there): it is 988 rollouts
+              instead of 124 per decision, and a turn that moves needs two
+              decisions — online the thinking time is paid out of the lead
+              (see LEAD_TICKS).
   --reply     search the opponent's best answer before moving: a prelude is
               only taken when its damage minus that answer still beats
               staying put. Off by default here, but roomd passes it by
@@ -171,7 +173,8 @@ struct Args {
     room: u64,
     seat: u8,
     nodes: u32,
-    /// 开火前先动一步（`--preludes`）。见 `USAGE`：默认关，因为想的时间。
+    /// 开火前先动一步（`--preludes`）。见 `USAGE`：这个进程自己默认关，但 `roomd` 默认把它
+    /// 递下来（2026-12-18 起）；默认关的理由是想的时间。
     preludes: bool,
     /// 动之前替对手搜一遍回击（`--reply`）。见 `USAGE`：这个进程自己默认关，但 `roomd`
     /// 默认把它递下来（2026-12-18 起）；只在 `--preludes` 开着的那次决策里起作用 ——
@@ -323,8 +326,10 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         angle_step: ANGLE_STEP,
         power_levels: POWER_LEVELS,
         target_columns: TARGET_COLUMNS,
-        // 默认关（`--preludes` 才开），和 `BotConfig::default()` **不一样**，
+        // 这个进程自己默认关（`--preludes` 才开），和 `BotConfig::default()` **不一样**，
         // 理由是这里独有的：想的时间直接从提前量里扣（见 `LEAD_TICKS`）。
+        // 托管 bot 的默认值不在这里定：`roomd` 从 2026-12-18 起默认把它递下来
+        // （`-bot-preludes=false` 关掉），量过的数见那一处。
         //
         // 实测（release，本机）：这张网格站着打一遍 124 次推演约 4 ms，开着
         // 前奏是 988 次约 35 ms。arm64 那一列在 qemu 里再乘十 —— 350 ms 是
@@ -332,8 +337,9 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 盖出去的戳会落到下一个回合里。所以闸表里要用它得配 `--nodes`，
         // 或者只在本机跑。
         preludes: a.preludes,
-        // 默认关（`--reply` 才开）。它只在开着前奏的那次决策里有事可做，
-        // 所以那份按回合临时关掉前奏的配置（下面的 `decision_cfg`）也一起关它。
+        // 这个进程自己默认关（`--reply` 才开）；`roomd` 默认递下来（同上）。它只在开着
+        // 前奏的那次决策里有事可做，所以那份按回合临时关掉前奏的配置（下面的
+        // `decision_cfg`）也一起关它。
         reply: a.reply,
         // 默认关（`--rope` 才开）。它是前奏里的一种，所以同样跟着那份配置走；
         // 回合里装不下一整段拉动的那些决策还要再关一次（见 `ROPE_TRAVEL_TICKS`）。

@@ -63,9 +63,11 @@ func main() {
 		"hand a seat to a bot once it has been disconnected this long after the match "+
 			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
-	botPreludes := flag.Bool("bot-preludes", false, "allow room-managed bots to move before firing")
-	// 应着默认跟着前奏走（2026-12-18，用户定）：开着前奏的房间里，托管 bot 动之前就算一遍
-	// 对手的回击。粗网格上量过是正的（560 : 464），代价是一次决策最长约 83 ms。
+	// 前奏和应着都默认开（2026-12-18，用户定）：托管 bot 开火前会先走或跳一步，动之前算一遍
+	// 对手的回击。粗网格上量过是正的（560 : 464），代价是一次决策最长约 83 ms（只站着打是
+	// 几毫秒）；想的时间从提前量里扣。`-bot-preludes=false` / `-bot-reply=false` 关掉。
+	botPreludes := flag.Bool("bot-preludes", true,
+		"allow room-managed bots to move before firing; -bot-preludes=false turns it off")
 	botReply := flag.Bool("bot-reply", true,
 		"have room-managed bots search the opponent's best answer before moving (needs -bot-preludes, "+
 			"and a -bot-nodes that covers the search or 0); -bot-reply=false turns it off")

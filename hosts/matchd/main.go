@@ -125,11 +125,13 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.abandon > 0 {
 		args = append(args, "-abandon-after", l.abandon.String())
 	}
+	// 前奏和应着都默认开（和 roomd 一样，2026-12-18），所以关掉的那一半也要递下去：
+	// 不递的话房间用的是它自己的默认值。
 	if l.botPreludes {
 		args = append(args, "-bot-preludes")
+	} else {
+		args = append(args, "-bot-preludes=false")
 	}
-	// 应着默认开（和 roomd 一样，2026-12-18），所以关掉的那一半也要递下去：
-	// 不递的话房间用的是它自己的默认值。
 	if l.botReply {
 		args = append(args, "-bot-reply")
 	} else {
@@ -290,7 +292,8 @@ func main() {
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
-	botPreludes := flag.Bool("bot-preludes", false, "allow bots in these rooms to move before firing")
+	botPreludes := flag.Bool("bot-preludes", true,
+		"allow bots in these rooms to move before firing; -bot-preludes=false turns it off")
 	botReply := flag.Bool("bot-reply", true,
 		"have bots in these rooms search the opponent's best answer before moving (needs -bot-preludes); "+
 			"-bot-reply=false turns it off")
