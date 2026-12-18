@@ -86,7 +86,7 @@ pub struct Outcome {
     /// 哪张牌从来没被选中过，看这里。
     pub swing_cards: [u32; crate::SWING_CARDS],
     /// 其中有几次决策是**主动结束回合**（[`crate::Report::passed`]，按席位合计）：
-    /// 动过之后一炮都不值得开，bot 发的是 `EndTurn` 而不是开火。
+    /// 一炮都不值得开（站着不动和动过之后都算），bot 发的是 `EndTurn` 而不是开火。
     pub passes: u32,
 }
 

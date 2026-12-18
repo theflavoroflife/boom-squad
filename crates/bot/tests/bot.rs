@@ -2303,8 +2303,8 @@ fn a_worm_on_an_islet_ropes_onto_the_bank_when_nothing_is_worth_shooting() {
 /// "什么都没发"的那种假通过：那样回合里同样只有一帧 `Fire`，但要等到回合时限
 /// （`turn_ticks`，300）才交出去 —— 主动结束的回合比它短。
 ///
-/// 站着不动、没有炮值得开的时候 bot 照旧开火（那一炮还能炸地形，分数里看不见
-/// 它值多少，改不改要量过胜负再说）；这一条只管"动过之后"的那次决策。
+/// 这一条只管"动过之后"的那次决策；站着不动的那一半是下一条
+/// （[`a_bot_that_stands_still_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing`]）。
 #[test]
 fn a_bot_that_roped_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing() {
     let (start, roped) = islet_game(true);
@@ -2343,6 +2343,54 @@ fn a_bot_that_roped_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing() {
     assert_eq!(
         replayed_hash(&start, &roped),
         roped.hash,
+        "the log of this turn does not replay to the same state"
+    );
+}
+
+/// **站着不动、没有炮值得开的时候也结束回合**（2026-12-18，用户定的小决定）。
+///
+/// 深坑场景、绳索关着：坑比后空翻高，跳、走都出不去，从坑底打出去的炮又够不着敌人。
+/// 以前 bot 在这个回合里照旧白打一炮（"搜索什么都没找到"时的保底着法照旧留着）；
+/// 现在它发的是 `EndTurn`。判据和上一条一样：`EndTurn` 恰好一帧、`Fire` 一帧都没有、
+/// 谁都没掉血、回合比时限短。再加一句前提 —— 这个回合里它**没有先动**，所以这次结束
+/// 回合真的是"站着不动"那一次决策发的，不是"动过之后"那一半（上一条管的那一半）。
+#[test]
+fn a_bot_that_stands_still_and_has_nothing_to_shoot_ends_the_turn_instead_of_firing() {
+    let (start, o) = pit_game(false);
+    // 没有前奏的回合不进 `preludes_per_turn` 的表（它只在见到前奏时才把表补到那个回合），
+    // 所以"没动过"是 0，不是 `Some(0)`。
+    let moved = driver::preludes_per_turn(&start, &o)
+        .get(1)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(
+        moved, 0,
+        "precondition broken: the bot moved first, so turn 1 is the after-moving case"
+    );
+    assert_eq!(
+        intents_in_turn(&start, &o, 1, sim::IntentKind::EndTurn),
+        1,
+        "the bot stood in the pit with nothing to shoot and did not end the turn"
+    );
+    assert_eq!(
+        intents_in_turn(&start, &o, 1, sim::IntentKind::Fire),
+        0,
+        "the bot stood in the pit with nothing to shoot and fired anyway"
+    );
+    assert_eq!(damage_in_turn(&start, &o, 1, 0), 0, "the bot hurt itself");
+    assert_eq!(
+        damage_in_turn(&start, &o, 1, 1),
+        0,
+        "precondition broken: the enemy on the plateau can be hit from the pit"
+    );
+    let ticks = ticks_in_turn(&start, &o, 1);
+    assert!(
+        ticks.is_some_and(|t| t < 300),
+        "turn 1 lasted {ticks:?} ticks: the bot sent nothing and the turn ran out of time"
+    );
+    assert_eq!(
+        replayed_hash(&start, &o),
+        o.hash,
         "the log of this turn does not replay to the same state"
     );
 }

@@ -81,8 +81,8 @@ run "$LIB" "M7 弃权时一帧都不发（去掉 EndTurn）" \
 	's/out\.push\(InputFrame::end_turn\(0, seat\)\);/\/\/ mutated/'
 run "$LIB" "M8 只在伤害 < 0 时才弃权（0 分的那一炮照打）" \
 	's/if mem\.used && v\.damage <= 0 && v\.position <= 0 \{/if mem.used \&\& v.damage < 0 \&\& v.position <= 0 {/'
-run "$LIB" "M9 站着不动也弃权（去掉 mem.used 那个条件）" \
-	's/if mem\.used && v\.damage <= 0 && v\.position <= 0 \{/if v.damage <= 0 \&\& v.position <= 0 {/'
+run "$LIB" "M9 站着不动时不结束回合（只管动过之后，把 mem.used 那半句加回去）" \
+	's/if v\.damage <= 0 && v\.position <= 0 \{/if mem.used \&\& v.damage <= 0 \&\& v.position <= 0 {/'
 
 # ── 荡 + 松手、只有荡才过得去、分牌记账、钟摆（2026-12-17）──────────
 run "$LIB" "M10 荡的牌一张都不搜（rope_landings 把 cfg.swings 当成关）" \
