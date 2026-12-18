@@ -128,8 +128,12 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.botPreludes {
 		args = append(args, "-bot-preludes")
 	}
+	// 应着默认开（和 roomd 一样，2026-12-18），所以关掉的那一半也要递下去：
+	// 不递的话房间用的是它自己的默认值。
 	if l.botReply {
 		args = append(args, "-bot-reply")
+	} else {
+		args = append(args, "-bot-reply=false")
 	}
 	if l.botRope {
 		args = append(args, "-bot-rope")
@@ -287,8 +291,9 @@ func main() {
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
 	botPreludes := flag.Bool("bot-preludes", false, "allow bots in these rooms to move before firing")
-	botReply := flag.Bool("bot-reply", false,
-		"have bots in these rooms search the opponent's best answer before moving (needs -bot-preludes)")
+	botReply := flag.Bool("bot-reply", true,
+		"have bots in these rooms search the opponent's best answer before moving (needs -bot-preludes); "+
+			"-bot-reply=false turns it off")
 	botRope := flag.Bool("bot-rope", false,
 		"have bots in these rooms also try a rope throw before firing (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per bot decision (0 = whole search)")

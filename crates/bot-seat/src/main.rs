@@ -149,9 +149,11 @@ usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
               is paid out of the lead (see LEAD_TICKS).
   --reply     search the opponent's best answer before moving: a prelude is
               only taken when its damage minus that answer still beats
-              staying put. Off by default, and it needs --preludes (and a
-              --nodes that covers the search: 1960 on this grid). A decision
-              goes from 988 rollouts to about 2,200 on average.
+              staying put. Off by default here, but roomd passes it by
+              default (2026-12-18: -bot-reply=false turns it off there). It
+              needs --preludes (and a --nodes that covers the search: 1960
+              on this grid). A decision goes from 988 rollouts to about
+              2,200 on average.
   --rope      also try a rope throw before firing (the worm is pulled to the
               hook point, then fires from there) when the spot it lands on can
               hit something it cannot hit from where it stands. Off by
@@ -171,8 +173,9 @@ struct Args {
     nodes: u32,
     /// 开火前先动一步（`--preludes`）。见 `USAGE`：默认关，因为想的时间。
     preludes: bool,
-    /// 动之前替对手搜一遍回击（`--reply`）。见 `USAGE`：默认关；只在 `--preludes`
-    /// 开着的那次决策里起作用 —— 回击是用来在"动"和"不动"之间仲裁的。
+    /// 动之前替对手搜一遍回击（`--reply`）。见 `USAGE`：这个进程自己默认关，但 `roomd`
+    /// 默认把它递下来（2026-12-18 起）；只在 `--preludes` 开着的那次决策里起作用 ——
+    /// 回击是用来在"动"和"不动"之间仲裁的。
     reply: bool,
     /// 前奏里也搜绳索（`--rope`）。见 `USAGE`：默认关；要 `--preludes`，而且只在
     /// 回合里还装得下一次拉动的那些决策里搜（[`ROPE_TRAVEL_TICKS`]）。

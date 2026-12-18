@@ -1184,7 +1184,7 @@ fi
 # 一局打到有人赢 —— 撮合器填进来的 bot 是在打，不是在占座。
 
 start_matchd fill -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 2s -abandon-after 0 \
-	-bot-preludes -bot-reply -bot-nodes 900
+	-bot-preludes -bot-nodes 900
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 21 -expect "" \
 	>"$WORK/fill.c0" 2>&1
 c0code=$?
@@ -1197,9 +1197,11 @@ want match-fill "$WORK/fill.match" "seats [21 bot]" \
 want match-fill "$WORK/fill.match" "seat 1 joined from" \
 	"the bot never sat down" || mf=0
 # 这一局的预算（900）盖不住开着应着的搜索（988 + 9 × 108），所以这里验的是
-# **开关传到了**（welcome 那一行），不是应着真的搜了 —— 那是第 41 条的事。
+# **默认值传到了**（welcome 那一行），不是应着真的搜了 —— 那是第 41 条的事。
+# 2026-12-18 起应着默认跟着前奏走：撮合器这里没有给 `-bot-reply`，补位的 bot 也必须是
+# `reply=true`。关掉的那一半（`-bot-reply=false` 一路传到接手的 bot）是第 29 条。
 if ! grep -Eq 'bot 1 +\| bot +welcome .*budget=900 preludes=true reply=true' "$WORK/fill.match"; then
-	no match-fill "the bot that filled seat 1 did not enable preludes and replies with the requested budget"
+	no match-fill "the bot that filled seat 1 did not enable preludes and the default reply with the requested budget"
 	mf=0
 fi
 want match-fill "$WORK/fill.match" "diverged=0 rejects=0" \
@@ -1212,7 +1214,7 @@ case $w in
 	mf=0
 	;;
 esac
-[ $mf -eq 1 ] && ok match-fill "account 21 alone, a bot with preludes and replies enabled filled seat 1, winner=$w"
+[ $mf -eq 1 ] && ok match-fill "account 21 alone, a bot with preludes enabled and replies on by default filled seat 1, winner=$w"
 
 # ── 29. match-takeover ──────────────────────────────────────────
 #
@@ -1220,7 +1222,8 @@ esac
 # 判定那个席位被放弃，用 matchd 开局时给它的那张 bot 票拉起一个 bot 接手
 # —— 撮合器在开局之后一句话都没说（箭头只朝一个方向，OVERVIEW §2）。
 
-start_matchd mtk -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s -bot-preludes
+start_matchd mtk -dev -hz "$BOT_HZ" -ticks "$BOT_TICKS" -fill-after 0 -abandon-after 2s \
+	-bot-preludes -bot-reply=false
 timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 31 -expect "" \
 	>"$WORK/mtk.c0" 2>&1 &
 c0=$!
@@ -1243,9 +1246,13 @@ want match-takeover "$WORK/mtk.match" "(it had 0) as account 46116860184273" \
 # bot 的每一行输出带的是**它坐的那个**席位号。写死 `bot 1` 的那天，这样的一局
 # 红在 "did not enable preludes" 上，而那一局里 preludes 是开着的（GitHub
 # Actions 第 16 轮，2026-12-14，本机 49 局里复现 2 局）。
+#
+# 2026-12-18 起应着默认跟着前奏走（第 28 条验的是那一半）。这一条给的是
+# `-bot-reply=false`，验的是**关掉也传到了**：撮合器得把"关"递给房间，房间再不把
+# `--reply` 递给子进程 —— 接手的那个 bot 的 welcome 那一行要是 `reply=false`。
 mtk_seat=$(sed -nE 's/^.*seat ([0-9]+) abandoned at tick [0-9]+.*/\1/p' "$WORK/mtk.match" | head -1)
-if [ -n "$mtk_seat" ] && ! grep -Eq "bot $mtk_seat +\| bot +welcome .*preludes=true" "$WORK/mtk.match"; then
-	no match-takeover "the bot that took over seat $mtk_seat did not enable preludes"
+if [ -n "$mtk_seat" ] && ! grep -Eq "bot $mtk_seat +\| bot +welcome .*preludes=true reply=false" "$WORK/mtk.match"; then
+	no match-takeover "the bot that took over seat $mtk_seat did not enable preludes with the reply switched off"
 	sed 's/^/           | /' "$WORK/mtk.match" >&2
 	mt=0
 fi
@@ -1259,7 +1266,7 @@ case $w in
 	mt=0
 	;;
 esac
-[ $mt -eq 1 ] && ok match-takeover "account 32 left at $REJOIN_AT, a prelude-enabled bot took over, winner=$w"
+[ $mt -eq 1 ] && ok match-takeover "account 32 left at $REJOIN_AT, a prelude-enabled bot with replies switched off took over, winner=$w"
 
 # ── 30. match-grace ─────────────────────────────────────────────
 #
@@ -1606,7 +1613,9 @@ fi
 
 # ── 39. bot-move ────────────────────────────────────────────────
 #
-# 两个 `bot-seat --preludes` 把一局打完。开火前先跳 / 先走的那几帧也要提前
+# 两个 `bot-seat --preludes` 把一局打完（2026-12-18 起应着默认跟着前奏走，所以这两个
+# bot 也是 `--reply` 的；只开前奏的那一局现在是 `roomd -bot-preludes -bot-reply=false`）。
+# 开火前先跳 / 先走的那几帧也要提前
 # `LEAD_TICKS` 盖戳，走路"松开"的那一帧盖在更远的 tick 上，而且**一个回合
 # 只动一次** —— 落稳之后那一次搜索不许再想"跳一下更好"（那会一直跳到回合
 # 超时，这一局就没有赢家）。这一条验的是联机那一侧：`crates/bot` 的闸里没有
@@ -1791,6 +1800,15 @@ fi
 # 非空性只对席位 0（先手）断言：它的第一步是开局局面的函数，和两个进程的快慢
 # 无关。席位 1 的次数只打印。
 #
+# 2026-12-18 起应着默认跟着前奏走，但这一条**显式关掉它**（`-bot-reply=false`，welcome 那
+# 一行验的就是 `reply=false`）：开着应着时先手在这一张上不再甩绳 —— 实测（2026-12-18，
+# 本机）两个 bot 都 `reply=true` 的那一局席位 0 一次绳都没选，红在 "never chose a rope" 上。
+# 这是对的行为：绳索把虫子拉到一个没遮挡的地方，算上对手的回击之后它赢不了站着打。
+# 这一条要的是绳索那一条路被走到，所以关掉应着，而不是把非空性拿掉。同一局里一次决策
+# 最长 116 ms、想完落后 53 tick（提前量是 60 tick；只开绳索是 68 ms、29 tick）。
+# 绳索 + 应着这个组合联机里没有闸（离线在默认网格上量过：126 : 130、128 : 128，在噪声里，
+# 见 BOT-POSITION.md「换到默认配置的网格，并和应着一起开」）。
+#
 # 票（`ro.t0` / `ro.t1`）是在第 39 条关掉 gated 之前签的。
 
 port
@@ -1803,7 +1821,7 @@ if [ "$EXE" = .exe ]; then
 fi
 timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
 	-map-seed 0xa17e0003 -record "$RO_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" \
-	-bot-preludes -bot-rope -fill 0,1 -bot "0=$rot0" -bot "1=$rot1" >"$WORK/ro.srv" 2>&1
+	-bot-preludes -bot-rope -bot-reply=false -fill 0,1 -bot "0=$rot0" -bot "1=$rot1" >"$WORK/ro.srv" 2>&1
 srvcode=$?
 
 ro=1
@@ -1815,7 +1833,7 @@ for seat in 0 1; do
 		ro=0
 	fi
 	if ! grep -Eq '^bot +welcome .*preludes=true reply=false rope=true' "$WORK/ro.c$seat"; then
-		no bot-rope "seat $seat did not start with the rope layer switched on"
+		no bot-rope "seat $seat did not start with the rope layer on and the reply switched off"
 		ro=0
 	fi
 done

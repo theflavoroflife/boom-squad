@@ -64,9 +64,11 @@ func main() {
 			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
 	botPreludes := flag.Bool("bot-preludes", false, "allow room-managed bots to move before firing")
-	botReply := flag.Bool("bot-reply", false,
+	// 应着默认跟着前奏走（2026-12-18，用户定）：开着前奏的房间里，托管 bot 动之前就算一遍
+	// 对手的回击。粗网格上量过是正的（560 : 464），代价是一次决策最长约 83 ms。
+	botReply := flag.Bool("bot-reply", true,
 		"have room-managed bots search the opponent's best answer before moving (needs -bot-preludes, "+
-			"and a -bot-nodes that covers the search or 0)")
+			"and a -bot-nodes that covers the search or 0); -bot-reply=false turns it off")
 	botRope := flag.Bool("bot-rope", false,
 		"have room-managed bots also try a rope throw before firing (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per managed bot decision (0 = whole search)")
