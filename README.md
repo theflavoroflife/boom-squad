@@ -1587,7 +1587,8 @@ go run ./hosts/apid -db postgres://… -gate http://127.0.0.1:7900 -allow-dev-ia
 curl -X POST -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/dev/iap?gems=50&order=test-1'
 curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: k1' 'http://127.0.0.1:7960/v1/purchase?sku=coins_100'
 curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/wallet
-go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 余额，有不符退 1
+go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 余额；开着超过 1 小时还停在 running 的对局也列出来，退 1
+go run ./hosts/apid -db postgres://… -reconcile -record-dir <matchd 的 -record-dir>   # 其中带录像的从录像重新结算
 ```
 
 - 表在 `svc/pgschema/schema/002_economy.sql`，和 gated 的账号表是**同一条迁移序列**
@@ -1612,6 +1613,15 @@ go run ./hosts/apid -db postgres://… -reconcile     # 对账：SUM(流水) == 
 所以重试安全；发金币（赢 30、输 / 平 10、bot 不拿）和写流水在同一个事务里。
 §17.9 的房间 → 结算是一条 Redis Stream，这里是 roomd 直接 POST —— 替身。
 
+**对账**（§17.9 第 6 步，2026-12-18）：`apid -reconcile` 原来只对钱包（`SUM(流水) == 余额`），
+现在也找**开着超过 `-reconcile-age`（默认 1 小时）还停在 `running` 的对局**（`econ.RunningBattles`）：
+带着 `-record-dir`（matchd 的录像目录）时，有 `<battle>.wrpl` 的从录像里重新算出三个事实
+（`worms.ReplayOutcome`：读头部里的剧本、地图种子、内容块，一帧一帧喂给 sim，`GameOver` 那条事件
+给赢家，最后核对终局哈希和头部记的一致），再走房间本来要走的那条结算事务 —— 它是幂等的，所以
+"查列表和结算之间它自己结掉了"无害；没有录像、或者录像放不出来（文件坏了、和录它的 sim 不是同一个
+版本、哈希对不上）的打印出来、交给人，退出码 1。sim 只在真有录像要放的时候才编译（`-wasm`）。
+没录像的对局标成 `aborted`（要改 schema：`status` 现在只许 `running` / `settled`）和对账定时跑都还没做。
+
 这条链路的**接线**由 `hosts/matchd/settle_test.go` 端到端地验（2026-12-18）：gated + matchd +
 roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroughApid` 用一个 `httptest`
 的替身当 apid，核对开局之前正好一次 `/v1/battle/start`（`players=<登录的人>,0`）、收场之后
@@ -1622,6 +1632,13 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 路也量了（2026-12-18）：替身第一次回 503 时 roomd 隔 1 秒用同样的事实再报一次、回 4xx 时不
 重试（同在 `hosts/matchd/settle_test.go`）；六次都失败时间隔 1、2、4、8、16 秒、最后一次
 之后不再等（`hosts/roomd/settle_test.go`，等待换成只记时间的，一瞬间跑完）。
+录像本身也在验（2026-12-18）：`TestReplayYieldsTheRoomsFacts` 把 roomd 录下的那份 `.wrpl` 用
+`worms.ReplayOutcome` 在另一个实例上放一遍，三个事实和房间报给 apid 的相同（本机绿；"不看
+`GameOver` 事件"、"不核对头部哈希"两处变异各红一次）；`hosts/apid/reconcile_test.go` 用假的经济库
+和一份真 sim 录的 0 帧录像验对账的报告和退出码（"不去结算"的变异红过一次）；
+`TestReconcileSettlesAStuckBattleFromItsReplay` 是对账的端到端：真 apid + PG 里开着两局不结（一局有
+录像、一局没有），`apid -reconcile -record-dir` 把有录像的那局从录像结算掉（库里那一行的赢家、tick、
+哈希是录像里的，赢家拿到金币），没录像的只报出来、退 1，再对账一次金币不变 —— 只在 CI 跑。
 **等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
 `player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
@@ -1636,6 +1653,10 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 - [ ] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
       那条本机绿，三处变异各红一次）；真 apid + PostgreSQL 的 `TestSettlementReachesTheDatabase`
       本机没有 PG 跑不了，第一次跑是它推送后的那次 CI —— 结果记在 `HANDOFF.md` §3 / §5
+- [ ] 对账（2026-12-18）：`TestRunningBattles` / `TestReconciledBattleSettlesOnce`（`svc/econ`）和
+      `TestReconcileSettlesAStuckBattleFromItsReplay`（`hosts/matchd`，真 apid + PG + 录像）只在 CI 跑，
+      本机没有 PG 跑不了；没录像的对局标 `aborted`（要改 schema）、对账定时跑、`-reconcile-age` 和
+      一局最长多久的关系都还没做 / 没量
 - [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
