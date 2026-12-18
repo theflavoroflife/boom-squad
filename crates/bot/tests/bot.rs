@@ -2710,8 +2710,10 @@ fn a_girder_opens_a_position_that_walking_cannot() {
         "no girder in the table: nothing to lay"
     );
 
-    // 合计：四次决策，一次没问桥，一次没铺成；剩下两次都更狠，一次是打开（原本 0），
-    // 两次都狠出了一倍以上。
+    // 合计：问过四次桥，一次没铺成；铺成的三次里两次更狠，一次是打开（原本 0），两次狠出
+    // 一倍以上。铺了和不铺一样（0 → 0）的那次不算更狠，也不算"狠出一倍"（0 ≥ 2 × 0 成立，
+    // 所以 `double` 得自己再看一眼"更狠"）。没问过桥的那次不算进 `decisions`：报告里的
+    // `asked` 得真的是问过的次数（`bot_match_bridged_asks_about_every_turn_start_once`）。
     let start = |bridge| driver::TurnStart {
         reach: driver::Reach::Nothing,
         roped: false,
@@ -2720,6 +2722,7 @@ fn a_girder_opens_a_position_that_walking_cannot() {
     let b = driver::Bridged::of(&[
         start(Some(driver::Bridge::Footing { now: 0, after: 50 })),
         start(Some(driver::Bridge::Footing { now: 30, after: 70 })),
+        start(Some(driver::Bridge::Footing { now: 0, after: 0 })),
         start(Some(driver::Bridge::Nothing)),
         start(None),
     ]);
@@ -2732,7 +2735,7 @@ fn a_girder_opens_a_position_that_walking_cannot() {
             b.double,
             b.best_gain
         ),
-        (4, 2, 2, 1, 2, 50)
+        (4, 3, 2, 1, 2, 50)
     );
 }
 

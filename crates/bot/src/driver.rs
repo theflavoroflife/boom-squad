@@ -552,7 +552,9 @@ impl Walled {
 /// 几次 [`TurnStart`] 按 [`Bridge`] 分类的合计（[`Bridged::of`]）：**数一数桥位**。
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Bridged {
-    /// 一共数了几次回合开始的决策（问没问过桥的都算）。
+    /// 一共问过几次桥（[`TurnStart::bridge`] 是 `None` 的不算：没问过的位置没法按桥分类）。
+    /// `--bridged` 下每个回合开始的决策都问一遍，所以它和 [`Walled::decisions`] 相等 ——
+    /// 报告里那个数叫 `asked`，得真的是问过的次数。
     pub decisions: u32,
     /// 其中铺得下去至少一根钢梁的。
     pub footing: u32,
@@ -576,8 +578,8 @@ impl Bridged {
     }
 
     pub fn add(&mut self, s: TurnStart) {
-        self.decisions += 1;
         let Some(bridge) = s.bridge else { return };
+        self.decisions += 1;
         let (now, after) = match bridge {
             Bridge::Nothing => return,
             Bridge::Footing { now, after } => (now, after),
