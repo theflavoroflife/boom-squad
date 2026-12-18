@@ -117,7 +117,7 @@ type RunningBattle struct {
 func (e *Econ) RunningBattles(ctx context.Context, olderThan time.Duration) ([]RunningBattle, error) {
 	rows, err := e.pool.Query(ctx, `
 		SELECT battle_id, player_ids, started_at FROM battle_record
-		WHERE status = running AND started_at < $1
+		WHERE status = 'running' AND started_at < $1
 		ORDER BY started_at, battle_id`, time.Now().Add(-olderThan))
 	if err != nil {
 		return nil, err
