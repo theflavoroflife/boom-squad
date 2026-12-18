@@ -73,8 +73,8 @@ func botSeatPath() string {
 }
 
 // newChain 编五个宿主、生成钥匙和服务凭据、起 gated / apid / matchd，等它们都应答。
-// `db` 非空时 apid 是真的（连这个库）；空的话是替身。
-func newChain(t *testing.T, db string) *chain {
+// `db` 非空时 apid 是真的（连这个库，多带 `apidArgs`）；空的话是替身。
+func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
@@ -144,8 +144,8 @@ func newChain(t *testing.T, db string) *chain {
 	} else {
 		c.api = "http://" + freePort(t)
 		c.apidBin = bin["apid"]
-		c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated,
-			"-service-token", token, "-listen", host(c.api))
+		c.start(t, "apid", bin["apid"], append([]string{"-db", db, "-gate", c.gated,
+			"-service-token", token, "-listen", host(c.api)}, apidArgs...)...)
 		waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 	}
 
@@ -579,6 +579,76 @@ func TestReconcileSettlesAStuckBattleFromItsReplay(t *testing.T) {
 	out, _ = c.reconcile(t, "-reconcile-abort")
 	if strings.Contains(out, "battle="+stuck) || strings.Contains(out, "battle="+bare) {
 		t.Fatalf("a settled and an aborted battle are still listed as running:\n%s", out)
+	}
+}
+
+// 对账定时跑的接线（`apid -reconcile-every`，§17.9 第 6 步说的"每 10 分钟一次"）：真 apid 带着
+// `-reconcile-every 1s -reconcile-abort` 起着，服务进程自己每一轮去对账，不用人手跑命令。两局开着
+// 不结（一局有录像、一局没有），拨到两小时前，等 apid 的日志里出现那一轮：有录像的从录像结算
+// （三个数是录像里的）、没有的标 aborted；金币只因为有录像的那一局变。只在设了 `PG_TEST_URL` 时跑。
+func TestReconcileLoopSettlesAndAbortsStuckBattles(t *testing.T) {
+	db := pgschema.TestURL(t)
+	c := newChain(t, db, "-reconcile-every", "1s", "-reconcile-abort")
+	seat, tick, winner, hash := c.play(t)
+	battle := c.awaitLog(t, "matchd", `settle\s+(\S+): settled \(winner seat -?\d+\)`)
+	c.awaitLog(t, "matchd", `record\s+\S+\.wrpl\s+\d+ bytes`)
+	recorded := regexp.MustCompile(`settle\s+(\S+):`).FindStringSubmatch(battle)[1]
+	replay, err := os.ReadFile(filepath.Join(c.records, recorded+".wrpl"))
+	if err != nil {
+		t.Fatalf("matchd did not record %s: %v", recorded, err)
+	}
+
+	ctx := context.Background()
+	pool, err := pgschema.Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	stuck, bare := "loop-stuck-"+c.name, "loop-bare-"+c.name
+	for id, players := range map[string]string{stuck: fmt.Sprintf("%d,0", c.player), bare: fmt.Sprintf("0,%d", c.player)} {
+		if body := c.postService(t, "/v1/battle/start?battle="+id+"&players="+players); body != "started" {
+			t.Fatalf("starting %s answered %q", id, body)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.records, stuck+".wrpl"), replay, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE battle_record SET started_at = now() - interval '2 hours'
+		WHERE battle_id = ANY($1)`, []string{stuck, bare}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 定时的那一轮：有录像的那局从录像结算（三个数是上面那一局的），没有的那局标 aborted。
+	wantLine := fmt.Sprintf(`SETTLED winner=%d tick=%d hash=%s`, winner, tick, hash)
+	c.awaitLog(t, "apid", wantLine)
+	c.awaitLog(t, "apid", `battle=`+regexp.QuoteMeta(bare)+`[^\n]*\n[^\n]*ABORTED`)
+	for id, want := range map[string]string{stuck: "settled", bare: "aborted"} {
+		var status string
+		var w int
+		var tk int64
+		var h *string
+		if err := pool.QueryRow(ctx, `SELECT status, winner_seat, end_tick, final_hash FROM battle_record
+			WHERE battle_id = $1`, id).Scan(&status, &w, &tk, &h); err != nil {
+			t.Fatal(err)
+		}
+		if status != want {
+			t.Fatalf("battle_record for %s = %s, want %s", id, status, want)
+		}
+		if id == stuck && (w != winner || tk != int64(tick) || h == nil || *h != hash) {
+			t.Fatalf("battle_record for %s = winner=%d tick=%d hash=%v; want %d, %d, %s", stuck, w, tk, h, winner, tick, hash)
+		}
+	}
+	var coins int64
+	if err := pool.QueryRow(ctx, `SELECT coins FROM player_currency WHERE player_id = $1`, c.player).Scan(&coins); err != nil {
+		t.Fatal(err)
+	}
+	// 上面那一局 + 有录像的这一局：两次一样的奖励（赢家席位一样，真人都在席位 0）。
+	want := 2 * int64(econ.RewardRest)
+	if winner == seat {
+		want = 2 * int64(econ.RewardWin)
+	}
+	if coins != want {
+		t.Fatalf("player %d has %d coins after one played match and one settled from its replay, want %d", c.player, coins, want)
 	}
 }
 

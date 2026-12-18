@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,12 +25,15 @@ import (
 // 事实"这一步在本机也真的走到了。打完一局的录像是另一回事，由 `hosts/matchd` 的两条测试盖着。
 
 type fakeReconciler struct {
-	running []econ.RunningBattle
-	settles []econ.Outcome
-	aborts  []string
+	mismatches []econ.Mismatch
+	running    []econ.RunningBattle
+	settles    []econ.Outcome
+	aborts     []string
 }
 
-func (f *fakeReconciler) Reconcile(context.Context) ([]econ.Mismatch, error) { return nil, nil }
+func (f *fakeReconciler) Reconcile(context.Context) ([]econ.Mismatch, error) {
+	return f.mismatches, nil
+}
 
 func (f *fakeReconciler) RunningBattles(context.Context, time.Duration) ([]econ.RunningBattle, error) {
 	return f.running, nil
@@ -170,6 +176,90 @@ func TestReconcileAbortsBattlesWithoutAReplay(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "  NO REPLAY") {
 		t.Fatalf("the report lacks NO REPLAY:\n%s", out.String())
+	}
+}
+
+// `reconcileRun` 是一遍完整的对账：钱包和流水不符的先列出来，再是卡住的对局；回不符的钱包数和
+// 没解决的对局数 —— 命令行那一次拿它们定退出码，定时跑的那个循环拿它们定记不记 WARNING。
+func TestReconcileRunReportsBothHalves(t *testing.T) {
+	dir := t.TempDir()
+	hash := writeRecording(t, dir, "b-replayed")
+	r := &fakeReconciler{
+		mismatches: []econ.Mismatch{{Player: 7, Currency: econ.Coins, Balance: 10, LedgerSum: 40}},
+		running:    []econ.RunningBattle{{BattleID: "b-replayed", Players: []uint64{7}, StartedAt: time.Now().Add(-2 * time.Hour)}},
+	}
+	var out bytes.Buffer
+	mismatches, unresolved, err := reconcileRun(context.Background(), r, dir, time.Hour, false, testReplayOpener(t), &out)
+	if err != nil || mismatches != 1 || unresolved != 0 {
+		t.Fatalf("mismatches=%d unresolved=%d err=%v, want 1 / 0 / nil:\n%s", mismatches, unresolved, err, out.String())
+	}
+	for _, line := range []string{
+		"reconcile MISMATCH player=7 coins balance=10 ledger=40",
+		"reconcile RUNNING battle=b-replayed players=[7] started=2h0m0s ago",
+		"  SETTLED winner=-1 tick=0 hash=" + fmt.Sprintf("0x%016x", hash),
+		"reconcile 1 running battles: 1 settled, 0 aborted, 0 unresolved",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("the report lacks %q:\n%s", line, out.String())
+		}
+	}
+	if !strings.HasPrefix(out.String(), "reconcile MISMATCH") {
+		t.Errorf("the wallet mismatches must come first:\n%s", out.String())
+	}
+}
+
+// 定时跑：每 `every` 一轮；一轮出错只记一行、不停；有钱包不符或有没解决的对局记 WARNING，干净的一轮
+// 记一行普通的；ctx 结束就停。
+func TestReconcileLoopKeepsGoing(t *testing.T) {
+	var calls atomic.Int32
+	run := func(context.Context) (int, int, error) {
+		switch calls.Add(1) % 3 {
+		case 1:
+			return 0, 0, nil // 干净
+		case 2:
+			return 0, 0, errors.New("postgres is down") // 这一轮出错
+		default:
+			return 1, 2, nil // 有问题
+		}
+	}
+	var mu sync.Mutex
+	var logs []string
+	log := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reconcileLoop(ctx, 10*time.Millisecond, run, log)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for calls.Load() < 6 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if n := calls.Load(); n < 6 {
+		t.Fatalf("the loop ran %d rounds, want at least 6: a round that fails must not stop it", n)
+	}
+	n := calls.Load()
+	time.Sleep(50 * time.Millisecond)
+	if calls.Load() != n {
+		t.Fatalf("the loop kept running after its context was cancelled: %d -> %d", n, calls.Load())
+	}
+	mu.Lock()
+	seen := strings.Join(logs, "\n")
+	mu.Unlock()
+	for _, want := range []string{
+		"reconcile  0 wallet mismatches, 0 battles unresolved",
+		"WARNING  reconcile: postgres is down",
+		"WARNING  reconcile: 1 wallet mismatches, 2 battles unresolved",
+	} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("the log lacks %q:\n%s", want, seen)
+		}
 	}
 }
 

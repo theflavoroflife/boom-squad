@@ -13,6 +13,8 @@
 //	    带 -record-dir 时，卡住的对局有录像（<battle>.wrpl）就从录像里算出赢家、tick、
 //	    哈希重新结算（结算事务是幂等的）；带 -reconcile-abort 时，找过录像目录而没有录像的
 //	    标成 aborted（不发金币、不动等级分）
+//	apid -reconcile-every 10m [-record-dir D] [-reconcile-age 1h] [-reconcile-abort]
+//	    服务进程里每 10 分钟跑一遍同样的对账，报告记进日志；有问题的一轮记 WARNING
 //
 // battle 那两条是 OVERVIEW §17.9：开局时撮合器插一行 'running'（第 2 步），收场时
 // 房间报事实、这里结算（第 5 步）。§17.9 的房间 → 结算是一条 Redis Stream；这里是
@@ -145,6 +147,65 @@ func reconcileBattles(ctx context.Context, r reconciler, records string, age tim
 	return unresolved, nil
 }
 
+// reconcileRun 是一遍完整的对账：先钱包和流水不符的，再是卡住的对局。回不符的钱包数和没解决的
+// 对局数 —— 命令行那一次（`-reconcile`）拿它们定退出码，定时跑的那个循环拿它们定记不记 WARNING。
+func reconcileRun(ctx context.Context, r reconciler, records string, age time.Duration, abort bool,
+	open replayOpener, out io.Writer) (mismatches, unresolved int, err error) {
+	bad, err := r.Reconcile(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, m := range bad {
+		fmt.Fprintf(out, "reconcile MISMATCH player=%d %s balance=%d ledger=%d\n",
+			m.Player, m.Currency, m.Balance, m.LedgerSum)
+	}
+	unresolved, err = reconcileBattles(ctx, r, records, age, abort, open, out)
+	return len(bad), unresolved, err
+}
+
+// reconcileLoop 每 `every` 跑一遍对账，直到 ctx 结束（§17.9 第 6 步说的"每 10 分钟一次"）。
+// 一轮出错只记一行、不停 —— 下一轮再来；有钱包不符或有没解决的对局记 WARNING，干净的一轮记一行
+// 普通的。`run` 由调用方绑好报告写到哪。
+func reconcileLoop(ctx context.Context, every time.Duration,
+	run func(context.Context) (mismatches, unresolved int, err error), log func(string, ...any)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m, u, err := run(ctx)
+			switch {
+			case err != nil:
+				log("WARNING  reconcile: %v", err)
+			case m > 0 || u > 0:
+				log("WARNING  reconcile: %d wallet mismatches, %d battles unresolved", m, u)
+			default:
+				log("reconcile  %d wallet mismatches, %d battles unresolved", m, u)
+			}
+		}
+	}
+}
+
+// logLines 把对账报告一行一行写进服务日志（定时跑的那一轮没有 stdout 可写）：报告自己以
+// "reconcile" 开头的行原样记，细节行缩进记在它后面。
+type logLines struct{}
+
+func (logLines) Write(p []byte) (int, error) {
+	for line := range strings.SplitSeq(string(p), "\n") {
+		s := strings.TrimSpace(line)
+		switch {
+		case s == "":
+		case strings.HasPrefix(s, "reconcile"):
+			logf("%s", s)
+		default:
+			logf("reconcile   %s", s)
+		}
+	}
+	return len(p), nil
+}
+
 // settleReconciled 用录像里的三个事实走房间本来要走的那条路。回它是不是这一次结算的。
 func settleReconciled(ctx context.Context, r reconciler, battle string, facts core.BattleOutcome, out io.Writer) (bool, error) {
 	o := econ.Outcome{BattleID: battle, WinnerSeat: int(facts.Winner), EndTick: facts.Tick,
@@ -175,6 +236,8 @@ func main() {
 		"with -reconcile: matchd's -record-dir; a stuck battle with a <battle>.wrpl here is settled from it")
 	abort := flag.Bool("reconcile-abort", false,
 		"with -reconcile: a stuck battle with no recording under -record-dir is marked aborted (no rewards, MMR untouched) instead of only being reported")
+	reconcileEvery := flag.Duration("reconcile-every", 0,
+		"also run the reconciliation inside the server every this long (0 = never; e.g. 10m); uses -record-dir / -reconcile-age / -reconcile-abort")
 	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "the sim_ffi.wasm used to replay recordings during -reconcile")
 	serviceTok := flag.String("service-token", "",
 		"the service credential (gated -gen-service-token) matchd and roomd use for /v1/battle/*")
@@ -191,31 +254,24 @@ func main() {
 	defer pool.Close()
 	e := econ.New(pool)
 
-	if *reconcile {
-		bad, err := e.Reconcile(ctx)
-		if err != nil {
-			die("%v", err)
-		}
-		for _, m := range bad {
-			fmt.Printf("reconcile MISMATCH player=%d %s balance=%d ledger=%d\n",
-				m.Player, m.Currency, m.Balance, m.LedgerSum)
-		}
-		// §17.9 第 6 步：卡在 'running' 的对局，有录像的从录像重新结算，没录像的（开了
-		// -reconcile-abort 时）标 aborted。wasm 只在真有录像要放的时候才编译。
-		var mod *simhost.Module
-		open := replayOpener(func() (*simhost.Instance, error) {
-			if mod == nil {
-				if mod, err = simhost.Load(ctx, *wasmPath); err != nil {
-					return nil, err
-				}
+	// 对账（§17.9 第 6 步）：命令行那一次（-reconcile）和服务进程里定时跑的那个（-reconcile-every）
+	// 共用一个 opener —— wasm 只在真有录像要放的时候才编译。
+	var mod *simhost.Module
+	open := replayOpener(func() (*simhost.Instance, error) {
+		if mod == nil {
+			if mod, err = simhost.Load(ctx, *wasmPath); err != nil {
+				return nil, err
 			}
-			return mod.Instance(ctx, "reconcile")
-		})
-		unresolved, err := reconcileBattles(ctx, e, *recordDir, *reconcileAge, *abort, open, os.Stdout)
+		}
+		return mod.Instance(ctx, "reconcile")
+	})
+
+	if *reconcile {
+		mismatches, unresolved, err := reconcileRun(ctx, e, *recordDir, *reconcileAge, *abort, open, os.Stdout)
 		if err != nil {
 			die("%v", err)
 		}
-		if len(bad) > 0 || unresolved > 0 {
+		if mismatches > 0 || unresolved > 0 {
 			os.Exit(1)
 		}
 		fmt.Println("reconcile 0 mismatches  OK")
@@ -234,6 +290,12 @@ func main() {
 		if s.service, err = hex.DecodeString(strings.TrimSpace(string(raw))); err != nil {
 			die("-service-token: not hex")
 		}
+	}
+	if *reconcileEvery > 0 {
+		logf("reconcile every %s (record-dir %q, abort %v)", *reconcileEvery, *recordDir, *abort)
+		go reconcileLoop(ctx, *reconcileEvery, func(ctx context.Context) (int, int, error) {
+			return reconcileRun(ctx, e, *recordDir, *reconcileAge, *abort, open, logLines{})
+		}, logf)
 	}
 	s.routes(http.DefaultServeMux)
 	logf("listen   %s", *listen)
