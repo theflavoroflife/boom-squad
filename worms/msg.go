@@ -279,6 +279,17 @@ func DecodeHello(b []byte) (Hello, bool) {
 	}, zero
 }
 
+// HelloRoom 从一条 `Hello` 的载荷里读出房间号，给 `core.Battle` 分流用：`core`
+// 不知道 `Hello` 长什么样，只问"这是给哪个房间的"。第二个返回值 = 这 32 个字节
+// 是一条 Hello（padding 不是零的也算 —— 那是房间拒绝它的事，不是分流的事）。
+func HelloRoom(payload []byte) (room uint64, ok bool) {
+	if len(payload) != HelloBytes {
+		return 0, false
+	}
+	h, _ := DecodeHello(payload)
+	return h.Room, true
+}
+
 // WelcomeBytes 是 `02 Welcome` 的载荷长度。
 //
 //	 0 seat       u8
