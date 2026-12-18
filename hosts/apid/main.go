@@ -14,8 +14,9 @@
 // 房间报事实、这里结算（第 5 步）。§17.9 的房间 → 结算是一条 Redis Stream；这里是
 // roomd 直接 POST 并重试，结算的幂等闸门让重试安全 —— 那是替身。
 //
-// **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机不装 PG，所以这个
-// 服务今天只在 CI 里跑过它的测试。
+// **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机不装 PG，所以这个服务和真的
+// 经济库接在一起只在 CI 里跑过（`hosts/matchd/settle_test.go`）；HTTP 这一层（参数怎么解析、
+// 每种结果回什么码）用假的经济库在本机也跑（`main_test.go`）。
 package main
 
 import (
@@ -39,8 +40,22 @@ import (
 // whoFunc 是"这个会话是谁"。真实现问 gated；测试换成一个假的。
 type whoFunc func(ctx context.Context, session []byte) (uint64, int, error)
 
+// economy 是这个服务要经济库做的全部事情。真的实现只有 `*econ.Econ`（只有 PostgreSQL）；
+// 测试换成一个假的 —— HTTP 这一层（参数怎么解析、每种结果回什么码）要能在没有 PG 的
+// 开发机上跑。
+type economy interface {
+	Wallet(ctx context.Context, player uint64) (econ.Wallet, error)
+	Purchase(ctx context.Context, player uint64, skuID, idemKey string) (econ.Receipt, error)
+	GrantIAP(ctx context.Context, player uint64, gems int64, platformOrderID string) (econ.Wallet, error)
+	Cosmetics(ctx context.Context, player uint64) ([]string, error)
+	BuyCosmetic(ctx context.Context, player uint64, id, idemKey string) (econ.Wallet, error)
+	Profile(ctx context.Context, player uint64) (econ.Profile, error)
+	StartBattle(ctx context.Context, battleID string, players []uint64) error
+	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
+}
+
 type server struct {
-	econ        *econ.Econ
+	econ        economy
 	who         whoFunc
 	allowDevIAP bool
 	service     []byte // 服务凭据（和 gated / matchd 同一个文件）；nil = battle 接口关着
