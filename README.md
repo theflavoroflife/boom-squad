@@ -1587,7 +1587,10 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 正好一次 `/v1/battle/settle`（battle id 相同，赢家和 tick 是房间的，终局哈希和客户端独立算
 出来的一样）—— 本机和 CI 都跑，拆掉 roomd 的上报、matchd 的开局记录、或把哈希报错，它都红。
 `TestSettlementReachesTheDatabase` 换成真的 apid + PostgreSQL（gated 也连这个库），再去库里看
-那一行 'settled'、赢家的金币和一条流水 —— 只在 CI 跑（下面「开发机上没有 PG」）。
+那一行 'settled'、赢家的金币和一条流水 —— 只在 CI 跑（下面「开发机上没有 PG」）。重试那条
+路也量了（2026-12-18）：替身第一次回 503 时 roomd 隔 1 秒用同样的事实再报一次、回 4xx 时不
+重试（同在 `hosts/matchd/settle_test.go`）；六次都失败时间隔 1、2、4、8、16 秒、最后一次
+之后不再等（`hosts/roomd/settle_test.go`，等待换成只记时间的，一瞬间跑完）。
 **等级分和战绩**（`005_rating.sql`、`svc/econ/rating.go`）：结算事务里同时更新
 `player_rating`（Elo，K = 32，起始 1000）并给每个真人写一行 `player_battle_stats`。
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
