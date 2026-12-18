@@ -6,10 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `2427b50`（**默认网格上量绳索 +
-   应着**的交接，只改文档，2026-12-18，第 46 次运行：其余 6 个作业绿，Apple 那一列排了 15 分钟后被
-   runner 取消、矩阵作业被跳过 —— §6 第 24 条那种，不是代码的问题；重跑要用户点头，还没问，见 §3）；
-   它前面一刀是 `12ee2b9`（**结算重试的测试**的交接，和 `b9fa314` 同一次推送，2026-12-18，第 45 次
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `41c7a92`（**对账也找没结算的对局**的
+   交接，和 `aa13daa` 同一次推送，2026-12-18；第 47 次运行推送后排队 45 分钟以上，预计红在
+   `TestRunningBattles` —— SQL 少了引号，修在本地的 `2241a9a`，见 §3）；它前面一刀是 `2427b50`
+   （**默认网格上量绳索 + 应着**的交接，只改文档，第 46 次运行第 1 次尝试 Apple 作业被 runner 取消，
+   经用户同意重跑后 7 个作业全绿，见 §3）；再前面是 `12ee2b9`（**结算重试的测试**的交接，和
+   `b9fa314` 同一次推送，2026-12-18，第 45 次
    运行全绿，闸表作业 5 分 40 秒，见 §3）；再前面是 `2f0c93e`（**apid 的 HTTP 测试**的交接，和
    `98087db` 同一次推送，第 44 次运行
    全绿，闸表作业 5 分 22 秒），再前面是 `e3818f2`（**结算链路的端到端测试**的交接，和
@@ -28,8 +30,8 @@
    `d9f7552` 同一次推送，第 36 次运行全绿，闸表作业 5 分 11 秒），再前面是 `5080626`
    （**钟摆地形、按住方向键的四张加回来**，和 clippy 小修 `6ff6b65` 同一次推送，第 35 次运行全绿，
    闸表作业 5 分 21 秒，Apple 那一列排了 26 分钟队）、`84e3874`（**数一数只有荡才过得去的位置**，
-   第 34 次运行全绿，闸表作业 5 分 17 秒）；本地 `main` 比远端多这一刀（**对账也找没结算的对局**；
-   没有推送，见 §5）。
+   第 34 次运行全绿，闸表作业 5 分 17 秒）；本地 `main` 比远端多三刀（`2241a9a` 修 `RunningBattles`
+   的 SQL、`859edf1` **没录像的对局标 aborted**、这份交接；没有推送，见 §5）。
    golden 从 `55ca2ad` 起是 `0xfafc2545691994d2`（`M0_TICKS` 900 → 1000，见 §4）；`55ca2ad`
    （golden 剧本里加一次钢梁）是第 31 次运行全绿（闸表 5 分 07 秒）；再往前 `e15ab2a`
    （钢梁碰到水铺不下）是第 30 次运行全绿（闸表 4 分 49 秒），它上面还是 `0xa063c1d6cb693739`；
@@ -49,8 +51,8 @@
    先算对手的回击（默认开，同一天）、让它开火前也试一次甩绳。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
-   完整闸表。远端全绿到 `12ee2b9`（`2427b50` 那一轮 Apple 作业被 runner 取消、其余 6 个作业绿，
-   见 §3；中间 `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
+   完整闸表。远端全绿到 `2427b50`（第 46 次运行重跑后全绿；`41c7a92` 的第 47 次运行见 §3；中间
+   `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
 
 ## 1. 项目一句话
@@ -351,8 +353,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   没有全绿**（第 46 次运行，run id 50275098381）：Apple 那一列 10:21:16 开跑、排了 15 分钟后在
   10:36:18 被 runner 取消（`cancelled`，日志 blob 不存在 —— 它没在 runner 上跑过，§6 第 24 条），
   依赖它的矩阵作业被跳过；其余 6 个作业第 1 次尝试就是绿的（闸表作业 10:21:23→10:26:58Z，
-  5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。重跑失败作业要用户点头
-  （`bash target/hv/ci-rerun.sh 50275098381`），还没问。
+  5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
+  （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
+  11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-18，`41c7a92`（对账也找没结算的对局，和 `aa13daa` 同一次推送）的第 47 次运行**
+  （run id 50286017821）：推送后一直排队（11:40Z 时仍是 `queued`，§6 第 24 条那种 runner 紧张）。
+  **预计红在 `go test` 的 `TestRunningBattles`**：`econ.RunningBattles` 的 SQL 里 `status = running`
+  少了引号（PG 把 `running` 当列名），本机没有 PG 没跑出来；修在本地 `2241a9a`（没推送）。实际结果
+  记在下一条。
 - **2026-12-18，`12ee2b9`（结算重试的测试那一刀的交接，只改文档；和 `b9fa314` 同一次
   推送）在 GitHub Actions 上全绿**（7 个作业，第 45 次运行，第 1 次尝试就绿）：fmt + clippy
   09:55:22→09:55:44Z；闸表作业 09:55:23→10:01:03Z（**5 分 40 秒**），**42 条**全过；`go test`
@@ -1082,6 +1090,25 @@ want 2"；只有 5xx 才重试 → 端到端红 "never logged refused: 400 …"�
 'aborted'（schema 的 `status` 只许 running / settled，要加一条迁移）；对账没有定时跑、没有接进任何
 作业；`-reconcile-age` 没有和一局最长多久对照过；回放只验过 roomd 录的（带内容块）和默认内容那两种。
 
+**没录像的对局标 aborted**（2026-12-18，用户选的；OVERVIEW §17.9 第 6 步的后一半，说明见 `README.md`
+「经济 → 对账」）：`apid -reconcile -reconcile-abort` —— 找过录像目录（给了 `-record-dir`）而没有
+`<battle>.wrpl` 的卡住对局，标成 'aborted'（迁移 `006_battle_aborted.sql`：`battle_record.status` 的
+匿名 CHECK 换成三个值的，名字沿用 Postgres 起的 `battle_record_status_check`）。`econ.AbortBattle` 和
+`Settle` 同一个闸门（`WHERE status = 'running'`）：不发金币、不动等级分、不记战绩；结算过的不能再标、
+标过的不能再结算（晚到的上报得到 settled=false，apid 回 `already settled`）。没给 `-record-dir` 时
+不算"没有录像"，不标；录像在、放不出来的仍然交给人。汇总行多了 aborted 一项，标掉的算处理过了
+（不再让退出码是 1）。先写的测试（红在 `e.AbortBattle undefined` 和 `reconcileBattles` 的参数个数）：
+`svc/econ/battle_test.go` 的 `TestAbortedBattlePaysNothing`（PG：status / ended_at、两个真人的钱包和
+战绩都是空的、再结算 / 再标 / 标一个结算过的 / 标一个没开过的都是 false）、`hosts/apid/reconcile_test.go`
+的 `TestReconcileAbortsBattlesWithoutAReplay`（假的经济库：只标 `b-noreplay`、坏的录像仍然没解决、
+没给目录不标；"不去标"的变异红过一次）、端到端那条 `TestReconcileSettlesAStuckBattleFromItsReplay` 多了
+一段（带 `-reconcile-abort` 再对账：那一行变 aborted、金币不变、退 0、晚到的结果回 `already settled`；
+第三次两局都不在列表里）。另外 `TestRunningBattles` 走的时候把它拨到两小时前的那一行拨回来 ——
+几个包共用一个库，别的包的对账带着 abort 会把它标掉。本机 `go test ./...` 绿、`go vet`、gofmt。
+跳过的：迁移和标 aborted 的 PG 路径本机跑不了，第一次是推送后的那次 CI；对账定时跑还没做；
+aborted 的局没有通知玩家（没有通知系统）；`-reconcile-abort` 默认关着，要不要在对账作业里默认开是
+用户的决定。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1267,7 +1294,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   roomd 端到端结算链路没有测试~~ ✅ 2026-12-18 有了（`hosts/matchd/settle_test.go`，见 §5；
   真 apid + PG 那一条第 43 次运行在 CI 里过了，本机跑不了）。对账（2026-12-18）：PG 那三条
   （`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、`TestReconcileSettlesAStuckBattleFromItsReplay`）
-  只在 CI 跑，第一次是它推送后的那次 CI；没录像的对局标 `aborted`（要改 schema）、对账定时跑都还没做。
+  只在 CI 跑，第一次是它推送后的那次 CI；标 `aborted`（`TestAbortedBattlePaysNothing`、迁移 `006`）
+  同一天做了，PG 那一条同样只在 CI 跑；对账定时跑还没做。
 - bot（清单在 `README.md`「位置价值 → 待验证」）：同伤害排序还可以量其他权重和水位 452。
   两条闸
   （数淹死、抬高水面）和"墙后"那条闸的变异验证。~~`bot-seat --preludes` 在 CI runner 上的
@@ -1582,9 +1610,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
    分批推进以保持窗口响应。按录像选择历史模拟器版本仍需实现。
 
-- **对账的后续**（2026-12-18 对账找 running 对局做了，见 §5）：没录像的对局标 `aborted`（要改
-  schema：`status` 加一个值 + 一条迁移，所有人的 MMR 不动，OVERVIEW §17.9 第 6 步）；对账定时跑
-  （现在只有手动的 `apid -reconcile`）。
+- **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted` 都做了，见 §5）：对账定时跑
+  （现在只有手动的 `apid -reconcile`）；`-reconcile-abort` 要不要在对账作业里默认开是用户的决定；
+  aborted 的局怎么告诉玩家（没有通知系统）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
 - **窗口里买东西、换装饰物**（M6 的 UI）
 - **欠下的验证**：见 §5
