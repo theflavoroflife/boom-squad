@@ -47,6 +47,10 @@ type chain struct {
 	name    string // roomcli 登录用的名字（dev 平台）
 	player  uint64 // roomcli 登录拿到的 player id
 
+	// answer 非空时，替身第 n 次收到这个路径就回它给的（码，正文）；码是 0 或 answer 空的话
+	// 回 200 和默认的正文（"started" / "settled"）。
+	answer func(path string, n int) (int, string)
+
 	mu      sync.Mutex
 	starts  []map[string]string // 替身收到的每一次 /v1/battle/start
 	settles []map[string]string // 替身收到的每一次 /v1/battle/settle
@@ -148,7 +152,8 @@ func newChain(t *testing.T, db string) *chain {
 	return c
 }
 
-// fakeApid 是 apid 的替身：只收带服务凭据的 POST，把两次调用的参数原样记下来。
+// fakeApid 是 apid 的替身：只收带服务凭据的 POST，把两次调用的参数原样记下来，回 200
+// （`c.answer` 可以改掉每一次的回答：验 roomd 的重试那条闸用）。
 func (c *chain) fakeApid(t *testing.T) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,15 +167,27 @@ func (c *chain) fakeApid(t *testing.T) {
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		var calls *[]map[string]string
+		code, body := http.StatusOK, ""
 		switch r.URL.Path {
 		case "/v1/battle/start":
-			c.starts = append(c.starts, q)
-			fmt.Fprintln(w, "started")
+			calls, body = &c.starts, "started"
 		case "/v1/battle/settle":
-			c.settles = append(c.settles, q)
-			fmt.Fprintln(w, "settled")
+			calls, body = &c.settles, "settled"
 		default:
 			http.NotFound(w, r)
+			return
+		}
+		*calls = append(*calls, q)
+		if c.answer != nil {
+			if k, msg := c.answer(r.URL.Path, len(*calls)); k != 0 {
+				code, body = k, msg
+			}
+		}
+		if code == http.StatusOK {
+			fmt.Fprintln(w, body)
+		} else {
+			http.Error(w, body, code)
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -248,7 +265,24 @@ func (c *chain) awaitSettle(t *testing.T, n int) []map[string]string {
 			return settles
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("roomd never reported the outcome to apid:\n%s", c.log("matchd"))
+			t.Fatalf("apid received %d settles by now, want %d:\n%s", len(settles), n, c.log("matchd"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// awaitLog 等一个宿主的日志里出现匹配 `re` 的那一行（roomd 收场之后才上报，那一行由
+// matchd 转发，可能比替身收到调用晚一点），回那一行。
+func (c *chain) awaitLog(t *testing.T, name, re string) string {
+	t.Helper()
+	rx := regexp.MustCompile(re)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if line := rx.FindString(c.log(name)); line != "" {
+			return line
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never logged %q:\n%s", name, re, c.log(name))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -365,6 +399,47 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("player %d has %d battle_reward rows for %s, want 1", c.player, n, battle)
+	}
+}
+
+// roomd 结算失败会退避重试（"至少一次"的语义）：apid 暂时不应答（5xx）时隔 1 秒再报一次，
+// 报的是同样的三个事实。被 apid 拒了（4xx：凭据错、这一局没开过）不重试 —— 重试只会重复
+// 同一个错。六次都失败的那条路要等 31 秒，在 `hosts/roomd/settle_test.go` 里用假的等待量。
+func TestSettleRetriesWhenApidIsDown(t *testing.T) {
+	c := newChain(t, "")
+	c.answer = func(path string, n int) (int, string) {
+		if path == "/v1/battle/settle" && n == 1 {
+			return http.StatusServiceUnavailable, "try again"
+		}
+		return 0, ""
+	}
+	c.play(t)
+	settles := c.awaitSettle(t, 2)
+	if len(settles) != 2 {
+		t.Fatalf("apid recorded %d settles, want 2: %v", len(settles), settles)
+	}
+	if fmt.Sprint(settles[0]) != fmt.Sprint(settles[1]) {
+		t.Fatalf("the retry reported %v, the first attempt %v", settles[1], settles[0])
+	}
+	c.awaitLog(t, "matchd", `settle\s+\S+: attempt 1 failed: 503 Service Unavailable try again \(retrying in 1s\)`)
+	c.awaitLog(t, "matchd", `settle\s+\S+: settled \(winner seat -?\d+\)`)
+}
+
+func TestSettleDoesNotRetryARefusal(t *testing.T) {
+	c := newChain(t, "")
+	c.answer = func(path string, n int) (int, string) {
+		if path == "/v1/battle/settle" {
+			return http.StatusBadRequest, `econ: no battle "b1" was ever started`
+		}
+		return 0, ""
+	}
+	c.play(t)
+	c.awaitSettle(t, 1)
+	c.awaitLog(t, "matchd", `settle\s+\S+: refused: 400 Bad Request econ: no battle "b1" was ever started`)
+	// 第一次退避是 1 秒：等过它，替身不该再收到第二次。
+	time.Sleep(1500 * time.Millisecond)
+	if _, settles := c.calls(); len(settles) != 1 {
+		t.Fatalf("apid recorded %d settles after a refusal, want 1: %v", len(settles), settles)
 	}
 }
 

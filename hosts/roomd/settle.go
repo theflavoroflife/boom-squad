@@ -35,8 +35,15 @@ func settle(api, battle, serviceFile string, out core.BattleOutcome) {
 	}
 	url := fmt.Sprintf("%s/v1/battle/settle?battle=%s&winner=%d&tick=%d&hash=%#016x",
 		api, battle, out.Winner, out.Tick, out.Hash)
+	postOutcome(battle, url, cred, out, time.Sleep)
+}
+
+// postOutcome 是那最多 6 次尝试：间隔 1、2、4、8、16 秒，apid 回了 200 或 4xx 就停，
+// 最后一次失败之后不再等。`pause` 是等待（测试换成一个只记时间的）。回试了几次。
+func postOutcome(battle, url string, cred []byte, out core.BattleOutcome, pause func(time.Duration)) (attempts int) {
 	delay := time.Second
 	for attempt := 1; attempt <= 6; attempt++ {
+		attempts = attempt
 		req, err := http.NewRequest(http.MethodPost, url, nil)
 		if err != nil {
 			logf("settle   %s: %v", battle, err)
@@ -59,9 +66,15 @@ func settle(api, battle, serviceFile string, out core.BattleOutcome) {
 			}
 			err = fmt.Errorf("%s %s", resp.Status, msg)
 		}
+		if attempt == 6 {
+			// 最后一次：等了也没有下一次了，直接交给对账。
+			logf("settle   %s: attempt %d failed: %v (no attempts left)", battle, attempt, err)
+			break
+		}
 		logf("settle   %s: attempt %d failed: %v (retrying in %v)", battle, attempt, err, delay)
-		time.Sleep(delay)
+		pause(delay)
 		delay *= 2
 	}
 	logf("settle   %s: GAVE UP — battle_record stays 'running' for reconciliation", battle)
+	return attempts
 }
