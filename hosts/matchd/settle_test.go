@@ -144,8 +144,9 @@ func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 	} else {
 		c.api = "http://" + freePort(t)
 		c.apidBin = bin["apid"]
+		// 录像目录和 matchd 的同一个：对账（`-reconcile-every`）要在这里找 `<battle>.wrpl`。
 		c.start(t, "apid", bin["apid"], append([]string{"-db", db, "-gate", c.gated,
-			"-service-token", token, "-listen", host(c.api)}, apidArgs...)...)
+			"-service-token", token, "-listen", host(c.api), "-record-dir", c.records}, apidArgs...)...)
 		waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 	}
 
@@ -623,9 +624,10 @@ func TestReconcileLoopSettlesAndAbortsStuckBattles(t *testing.T) {
 	c.awaitLog(t, "apid", wantLine)
 	c.awaitLog(t, "apid", `battle=`+regexp.QuoteMeta(bare)+`[^\n]*\n[^\n]*ABORTED`)
 	for id, want := range map[string]string{stuck: "settled", bare: "aborted"} {
+		// aborted 的那一行没有赢家、没有 tick、没有哈希（没有结果可算）。
 		var status string
-		var w int
-		var tk int64
+		var w *int
+		var tk *int64
 		var h *string
 		if err := pool.QueryRow(ctx, `SELECT status, winner_seat, end_tick, final_hash FROM battle_record
 			WHERE battle_id = $1`, id).Scan(&status, &w, &tk, &h); err != nil {
@@ -634,8 +636,8 @@ func TestReconcileLoopSettlesAndAbortsStuckBattles(t *testing.T) {
 		if status != want {
 			t.Fatalf("battle_record for %s = %s, want %s", id, status, want)
 		}
-		if id == stuck && (w != winner || tk != int64(tick) || h == nil || *h != hash) {
-			t.Fatalf("battle_record for %s = winner=%d tick=%d hash=%v; want %d, %d, %s", stuck, w, tk, h, winner, tick, hash)
+		if id == stuck && (w == nil || *w != winner || tk == nil || *tk != int64(tick) || h == nil || *h != hash) {
+			t.Fatalf("battle_record for %s = winner=%v tick=%d hash=%v; want %d, %d, %s", stuck, w, tk, h, winner, tick, hash)
 		}
 	}
 	var coins int64

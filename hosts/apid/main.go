@@ -21,8 +21,9 @@
 // roomd 直接 POST 并重试，结算的幂等闸门让重试安全 —— 那是替身。对账是第 6 步：重试
 // 六次都被拒、或者房间连同机器一起没了的对局，由它兜底。
 //
-// **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机不装 PG，所以这个服务和真的
-// 经济库接在一起只在 CI 里跑过（`hosts/matchd/settle_test.go`）；HTTP 这一层（参数怎么解析、
+// **只连 PostgreSQL**（没有内存实现，见 `svc/econ`）。开发机上的库由 `scripts/pg-local.sh`
+// 起（便携版，2026-12-18 起），所以这个服务和真的经济库接在一起在 CI 里和本机都跑
+// （`hosts/matchd/settle_test.go`）；HTTP 这一层（参数怎么解析、
 // 每种结果回什么码）用假的经济库在本机也跑（`main_test.go`）。
 package main
 

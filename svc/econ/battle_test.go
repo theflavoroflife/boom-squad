@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+// battleName 是只属于这一次运行的对局名：同一个库再跑一遍（本机 `scripts/pg-local.sh`）时
+// 上一次的行还在，固定的名字会让 `StartBattle` 说"已经记过了"。
+func battleName(t *testing.T, label string) string {
+	t.Helper()
+	return fmt.Sprintf("%s-%s-%d", t.Name(), label, time.Now().UnixNano())
+}
+
 // TestRunningBattles 是 §17.9 第 6 步的第一半：开了、过了 `olderThan` 还停在 'running' 的对局。
 // 刚开的还在打，不算；结掉了的不算；按开局时间从早到晚。CI 里几个包共用一个库，别的测试
 // 可能也留着 'running' 的行，所以判的是"在不在列表里"，不是列表的长度。
@@ -14,7 +21,7 @@ func TestRunningBattles(t *testing.T) {
 	e, newPlayer := setup(t)
 	ctx := context.Background()
 	a, b := newPlayer(0), newPlayer(0)
-	old, fresh, done := t.Name()+"-old", t.Name()+"-fresh", t.Name()+"-done"
+	old, fresh, done := battleName(t, "old"), battleName(t, "fresh"), battleName(t, "done")
 	for id, players := range map[string][]uint64{old: {a, 0}, fresh: {b, 0}, done: {a, b}} {
 		if err := e.StartBattle(ctx, id, players); err != nil {
 			t.Fatal(err)
@@ -124,7 +131,7 @@ func TestAbortedBattlePaysNothing(t *testing.T) {
 	e, newPlayer := setup(t)
 	ctx := context.Background()
 	a, b, c, d := newPlayer(0), newPlayer(0), newPlayer(0), newPlayer(0)
-	aborted, done := t.Name()+"-aborted", t.Name()+"-done"
+	aborted, done := battleName(t, "aborted"), battleName(t, "done")
 	for id, players := range map[string][]uint64{aborted: {a, b}, done: {c, d}} {
 		if err := e.StartBattle(ctx, id, players); err != nil {
 			t.Fatal(err)

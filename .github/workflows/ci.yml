@@ -200,8 +200,8 @@ jobs:
   roomd:
     name: roomd gates (22 green + 20 that must be red)
     runs-on: ubuntu-latest
-    # 账号存储的 PostgreSQL（M5 第三刀）。开发机上不装 PG，所以 `pgStore`
-    # 那条路径唯一跑的地方是 CI。
+    # 账号存储的 PostgreSQL（M5 第三刀）。开发机上用 `scripts/pg-local.sh`
+    # 起一个便携版的 PG 跑同一条路径（2026-12-18 起）；这里是一个 postgres:17 的容器。
     services:
       postgres:
         image: postgres:17

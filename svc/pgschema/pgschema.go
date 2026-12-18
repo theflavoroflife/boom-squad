@@ -93,9 +93,10 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 
 // TestURL 是测试要连的那个库（`PG_TEST_URL`）。
 //
-// 没设的时候：`PG_REQUIRED=1` 就是一次失败，否则跳过并说明原因。开发机不装
-// PG（一个决定），所以 PG 路径唯一跑的地方是 CI，而一个在 CI 里也只是跳过的
-// 测试等于没有测试（`WORMS_REQUIRE_WASM` 的同一条机制）。
+// 没设的时候：`PG_REQUIRED=1` 就是一次失败，否则跳过并说明原因。CI 里是一个
+// postgres:17 的容器；开发机上 `scripts/pg-local.sh` 起一个便携版的 17（2026-12-18 起；
+// 之前开发机不装 PG，这条路径只在 CI 里跑）。一个在 CI 里也只是跳过的测试等于没有
+// 测试（`WORMS_REQUIRE_WASM` 的同一条机制），所以两边都设 PG_REQUIRED=1。
 func TestURL(t testing.TB) string {
 	t.Helper()
 	url := os.Getenv("PG_TEST_URL")
@@ -103,7 +104,7 @@ func TestURL(t testing.TB) string {
 		if os.Getenv("PG_REQUIRED") == "1" {
 			t.Fatal("PG_REQUIRED=1 but PG_TEST_URL is not set: the PostgreSQL path would go untested")
 		}
-		t.Skip("no PG_TEST_URL: this test needs PostgreSQL (it runs in CI)")
+		t.Skip("no PG_TEST_URL: this test needs PostgreSQL (CI, or scripts/pg-local.sh on the dev machine)")
 	}
 	return url
 }
