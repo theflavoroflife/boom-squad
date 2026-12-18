@@ -1,0 +1,417 @@
+package main
+
+// 结算链路的端到端测试（OVERVIEW §17.9 那条链路的替身版）：gated（账号模式、内存库）+
+// matchd（账号模式、`-api`）+ roomd + bot-seat + roomcli，五个真进程把一局打完，核对
+// 开局之前那一次 `/v1/battle/start` 和收场之后那一次 `/v1/battle/settle`。
+//
+// 开发机上没有 PostgreSQL，所以第一条里的 apid 是替身（`httptest`）：它和真的一样只收
+// 服务凭据，把两次调用的参数记下来。apid 自己的结算事务（发金币、记等级分、幂等）由
+// `svc/econ` 的测试盖着；第二条在设了 `PG_TEST_URL` 时把替身换成真的 apid，再去库里看
+// 那一行 'settled' 和钱包里的金币（CI 的闸表作业，`PG_REQUIRED=1`）。
+//
+// 这两条量的是**接线**：撮合器是不是在开房间之前先记了一行、两边带的服务凭据对不对、
+// 房间收场之后报上去的是不是它自己算出来的那三个数（赢家、tick、终局哈希）、那个哈希
+// 和客户端独立算出来的是不是同一个。
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
+	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
+)
+
+// chain 是一条起好的结算链路：gated、apid（替身或真的）、matchd 都在跑，地址在下面。
+type chain struct {
+	dir     string // 二进制、钥匙、日志
+	service string // 服务凭据（hex）；matchd、roomd、apid 三边同一个文件
+	gated   string // http://…
+	api     string
+	match   string
+	wasm    string
+	exe     string // 可执行文件的后缀（Windows 是 .exe）
+	name    string // roomcli 登录用的名字（dev 平台）
+	player  uint64 // roomcli 登录拿到的 player id
+
+	mu      sync.Mutex
+	starts  []map[string]string // 替身收到的每一次 /v1/battle/start
+	settles []map[string]string // 替身收到的每一次 /v1/battle/settle
+}
+
+// botSeatPath 是 release 的 `bot-seat`：CI 的闸表作业在 `go test` 之前编它，本机是
+// `scripts/dev-match.sh` / 闸表编的。
+func botSeatPath() string {
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	return filepath.Join(simhost.RepoRoot(), "target", "release", "bot-seat"+exe)
+}
+
+// newChain 编五个宿主、生成钥匙和服务凭据、起 gated / apid / matchd，等它们都应答。
+// `db` 非空时 apid 是真的（连这个库）；空的话是替身。
+func newChain(t *testing.T, db string) *chain {
+	t.Helper()
+	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
+		if _, err := os.Stat(p); err != nil {
+			msg := filepath.ToSlash(p) + " is missing; build it with: " +
+				"cargo build --release -p sim-ffi --target wasm32-unknown-unknown " +
+				"&& cargo build --release -p bot-seat"
+			if os.Getenv("WORMS_REQUIRE_WASM") != "" {
+				t.Fatal(msg)
+			}
+			t.Skip(msg)
+		}
+	}
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	names := []string{"gated", "matchd", "roomd", "roomcli"}
+	if db != "" {
+		names = append(names, "apid")
+	}
+	bin := map[string]string{}
+	for _, b := range names {
+		out := filepath.Join(dir, b+exe)
+		build := exec.Command("go", "build", "-o", out, "./hosts/"+b)
+		build.Dir = root
+		if msg, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("go build %s: %v\n%s", b, err, msg)
+		}
+		bin[b] = out
+	}
+	c := &chain{dir: dir, wasm: simhost.DefaultWasmPath(), exe: exe, name: "alice"}
+	// CI 里几个包的测试共用一个库，别的测试也可能登录过 "alice"：连 PG 时名字带上时间，
+	// 这个玩家的钱包就只会是这一局挣出来的。
+	if db != "" {
+		c.name = "alice-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+
+	// 钥匙和服务凭据都由 gated 生成（它不覆盖已有的文件，这里都是新文件）。
+	key := filepath.Join(dir, "gate.key")
+	token := filepath.Join(dir, "service.token")
+	for _, args := range [][]string{{"-genkey", key}, {"-gen-service-token", token}} {
+		if out, err := exec.Command(bin["gated"], args...).CombinedOutput(); err != nil {
+			t.Fatalf("gated %v: %v\n%s", args, err, out)
+		}
+	}
+	raw, err := os.ReadFile(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.service = strings.TrimSpace(string(raw))
+
+	// 真的 apid 时 gated 也连这个库：钱包那一行引用 player(id)，登录的人得在同一个库里。
+	store := "memory"
+	if db != "" {
+		store = db
+	}
+	c.gated = "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-db", store, "-allow-dev-signin",
+		"-service-token", token, "-key", key, "-listen", host(c.gated))
+	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
+
+	if db == "" {
+		c.fakeApid(t)
+	} else {
+		c.api = "http://" + freePort(t)
+		c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated,
+			"-service-token", token, "-listen", host(c.api))
+		waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
+	}
+
+	c.match = "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-gate", c.gated,
+		"-service-token", token, "-ticket-key", key+".pub", "-roomd", bin["roomd"],
+		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", portOf(freePort(t)),
+		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
+		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000",
+		"-bot-nodes", "900", "-api", c.api)
+	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
+	return c
+}
+
+// fakeApid 是 apid 的替身：只收带服务凭据的 POST，把两次调用的参数原样记下来。
+func (c *chain) fakeApid(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Service "+c.service {
+			http.Error(w, "a service credential is required", http.StatusUnauthorized)
+			return
+		}
+		q := map[string]string{}
+		for k := range r.URL.Query() {
+			q[k] = r.URL.Query().Get(k)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/battle/start":
+			c.starts = append(c.starts, q)
+			fmt.Fprintln(w, "started")
+		case "/v1/battle/settle":
+			c.settles = append(c.settles, q)
+			fmt.Fprintln(w, "settled")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c.api = srv.URL
+}
+
+// start 起一个宿主进程，日志写到 `dir/<name>.log`，测试结束时收掉。
+func (c *chain) start(t *testing.T, name, bin string, args ...string) {
+	t.Helper()
+	log, err := os.Create(filepath.Join(c.dir, name+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("cannot start %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = log.Close()
+	})
+}
+
+// play 让 roomcli 以 dev 平台登录（名字是 `c.name`）、排队、和补位的 bot 把一局打完。
+// 返回它最后那一行的几个数：席位、tick、终局哈希、赢家。
+func (c *chain) play(t *testing.T) (seat, tick, winner int, hash string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(c.dir, "roomcli"+c.exe),
+		"-wasm", c.wasm, "-match", c.match, "-gate", c.gated, "-signin", c.name, "-expect", "")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("roomcli: %v\n%s\n%s", err, out, c.log("matchd"))
+	}
+	text := string(out)
+	who := regexp.MustCompile(`signed in as "` + regexp.QuoteMeta(c.name) + `": player (\d+)`).
+		FindStringSubmatch(text)
+	if who == nil {
+		t.Fatalf("roomcli never signed in:\n%s", text)
+	}
+	if c.player, err = strconv.ParseUint(who[1], 10, 64); err != nil {
+		t.Fatal(err)
+	}
+	fin := regexp.MustCompile(`client\s+seat=(-?\d+) tick=(\d+) hash=(0x[0-9a-f]+) winner=(-?\d+) turns=\d+ rejects=(\d+)`).
+		FindStringSubmatch(text)
+	if fin == nil {
+		t.Fatalf("roomcli did not finish the match:\n%s\n%s", text, c.log("matchd"))
+	}
+	if fin[5] != "0" {
+		t.Fatalf("the server rejected %s of roomcli's messages:\n%s", fin[5], text)
+	}
+	seat, _ = strconv.Atoi(fin[1])
+	tick, _ = strconv.Atoi(fin[2])
+	winner, _ = strconv.Atoi(fin[4])
+	return seat, tick, winner, fin[3]
+}
+
+// calls 是替身到此刻收到的调用。
+func (c *chain) calls() (starts, settles []map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]map[string]string(nil), c.starts...), append([]map[string]string(nil), c.settles...)
+}
+
+// awaitSettle 等到有 `n` 次结算（roomd 失败会退避重试，所以可能多于一次）。
+func (c *chain) awaitSettle(t *testing.T, n int) []map[string]string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		_, settles := c.calls()
+		if len(settles) >= n {
+			return settles
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("roomd never reported the outcome to apid:\n%s", c.log("matchd"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// log 是一个宿主到目前为止的日志（失败时打印）。
+func (c *chain) log(name string) string {
+	b, _ := os.ReadFile(filepath.Join(c.dir, name+".log"))
+	return string(b)
+}
+
+// 结算是幂等的：roomd 重试第二次，apid 回 "already settled"，金币只发一次 —— 那是
+// `svc/econ` 的事。这里核对的是替身收到的那两次调用的**内容**。
+func TestMatchSettlesThroughApid(t *testing.T) {
+	c := newChain(t, "")
+	seat, tick, winner, hash := c.play(t)
+	settles := c.awaitSettle(t, 1)
+	starts, _ := c.calls()
+
+	if len(starts) != 1 {
+		t.Fatalf("apid recorded %d battle starts, want 1: %v", len(starts), starts)
+	}
+	// 席位 0 是排队的这个人，席位 1 是补位的 bot（0）。
+	if want := fmt.Sprintf("%d,0", c.player); starts[0]["players"] != want {
+		t.Fatalf("battle %s was started for players %q, want %q",
+			starts[0]["battle"], starts[0]["players"], want)
+	}
+	if len(settles) != 1 {
+		t.Fatalf("apid recorded %d settles, want 1: %v", len(settles), settles)
+	}
+	got := settles[0]
+	if got["battle"] != starts[0]["battle"] {
+		t.Fatalf("the room settled battle %q, but matchd started %q", got["battle"], starts[0]["battle"])
+	}
+	if got["winner"] != strconv.Itoa(winner) {
+		t.Fatalf("the room reported winner %q, the client saw %d", got["winner"], winner)
+	}
+	if got["tick"] == "0" || got["tick"] == "" {
+		t.Fatalf("the room reported end tick %q", got["tick"])
+	}
+	// roomd 报的是 `%#016x`；客户端独立跑的是同一份 sim，终局哈希必须一样。
+	if got["hash"] != hash {
+		t.Fatalf("the room reported final hash %s, the client computed %s", got["hash"], hash)
+	}
+	if got["tick"] != strconv.Itoa(tick) {
+		t.Fatalf("the room reported end tick %s, the client stopped at %d", got["tick"], tick)
+	}
+	if seat != 0 {
+		t.Fatalf("the only human got seat %d, want 0 (the bot fills seat 1)", seat)
+	}
+}
+
+// 真 apid + PostgreSQL：那一行 battle_record 从 'running' 变成 'settled'，赢家席位和终局
+// 哈希是房间报上来的，排队的这个人拿到一局的金币（赢 30、输 10），流水里正好一条。
+func TestSettlementReachesTheDatabase(t *testing.T) {
+	db := pgschema.TestURL(t)
+	c := newChain(t, db)
+	seat, _, winner, hash := c.play(t)
+
+	// 结算成功的那一行由 roomd 打、matchd 转发：`settle   <battle>: settled (winner seat N)`。
+	deadline := time.Now().Add(20 * time.Second)
+	var battle string
+	var reported int
+	for battle == "" {
+		m := regexp.MustCompile(`settle\s+(\S+): settled \(winner seat (-?\d+)\)`).FindStringSubmatch(c.log("matchd"))
+		if m != nil {
+			battle, reported = m[1], atoi(t, m[2])
+		} else if time.Now().After(deadline) {
+			t.Fatalf("roomd never settled through apid:\n%s", c.log("matchd"))
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if reported != winner {
+		t.Fatalf("roomd settled winner seat %d, the client saw %d", reported, winner)
+	}
+
+	ctx := context.Background()
+	pool, err := pgschema.Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var status string
+	var gotWinner int
+	var gotTick int64
+	var gotHash *string
+	err = pool.QueryRow(ctx, `SELECT status, winner_seat, end_tick, final_hash
+		FROM battle_record WHERE battle_id = $1`, battle).Scan(&status, &gotWinner, &gotTick, &gotHash)
+	if err != nil {
+		t.Fatalf("battle %s: %v", battle, err)
+	}
+	if status != "settled" || gotWinner != winner || gotTick == 0 || gotHash == nil || *gotHash != hash {
+		t.Fatalf("battle_record = %s winner=%d tick=%d hash=%v; want settled, winner %d, tick > 0, hash %s",
+			status, gotWinner, gotTick, gotHash, winner, hash)
+	}
+	want := econ.RewardWin
+	if winner != seat {
+		want = econ.RewardRest
+	}
+	var coins int64
+	if err := pool.QueryRow(ctx, `SELECT coins FROM player_currency WHERE player_id = $1`, c.player).
+		Scan(&coins); err != nil {
+		t.Fatalf("player %d has no wallet: %v", c.player, err)
+	}
+	if coins != want {
+		t.Fatalf("player %d has %d coins after a match it %s, want %d", c.player, coins,
+			map[bool]string{true: "won", false: "did not win"}[winner == seat], want)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM wallet_ledger
+		WHERE player_id = $1 AND reason = 'battle_reward' AND ref_id = $2`, c.player, battle).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("player %d has %d battle_reward rows for %s, want 1", c.player, n, battle)
+	}
+}
+
+func atoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	return addr
+}
+
+func host(addr string) string { return strings.TrimPrefix(addr, "http://") }
+
+func portOf(addr string) string {
+	_, port, _ := net.SplitHostPort(addr)
+	return port
+}
+
+// waitHTTP 等一个宿主应答，而且是用 `want` 应答（gated / apid 没有凭据是 401，matchd 的
+// queue 只收 POST 是 405）。
+func waitHTTP(t *testing.T, url string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		resp, err := http.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == want {
+				return
+			}
+			t.Fatalf("GET %s answered %s, want %d", url, resp.Status, want)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never answered", url)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
