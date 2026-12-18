@@ -604,10 +604,11 @@ cargo run --release -p bot --bin bot-match -- \
   GitHub 的 Linux runner，第 39 条）：两席最大决策耗时 48 / 47 ms，想完那一刻落后 23 tick。
   本机 release 一次决策 988 次推演是 38 ms，联机实测想完落后 17 个 tick。
 
-### 对手的应着（默认关）
+### 对手的应着（2026-12-18 起默认开）
 
 前两层只算"我这一炮值多少"，没算"动出去之后对手回我一发值多少"：站到没有遮挡的
-地方，打得到对面，对面也打得到我。`BotConfig { reply: true, .. }` 打开第三层：站着打的
+地方，打得到对面，对面也打得到我。`BotConfig.reply`（默认开，2026-12-18 起；`BotConfig
+{ reply: false, .. }` 关掉）是第三层：站着打的
 最好一个、和每个前奏在落点上最好的一个进决赛，每一个都替对手搜一遍回击，按
 **净收益 = 自己的伤害 − 对手的回击**重新比一次。净收益打平时选不动的那个。
 
@@ -672,10 +673,15 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 推演（release，本机约 0.1 秒）；算应着的那些回合平均再花 2,700–3,800 次（上限 9,504），
 一次约 0.2–0.3 秒。
 
-库里的默认值（`BotConfig::reply`）还是关着。联机那一侧有开关了（`bot-seat --reply`，闸表
-第 41 条，见下面「bot-seat」），**而且 2026-12-18 起托管 bot 默认开着**（用户定：粗网格上
-560 : 464 是正的；见下面「bot-seat」）—— 默认网格上净伤害只多 5–9%、一次决策的时间是两到
-三倍，所以库的默认值没有跟着改。GitHub 的 Linux runner 上联机 bot
+**2026-12-18 起库里的默认值（`BotConfig::reply`）也开着**（用户定，HANDOFF §8 第 2 条 (c)
+的最后一项）：默认预算从 1,984 涨到 11,488，正好是默认网格上开着应着的搜索上限
+（`tests/bot.rs::the_default_budget_covers_the_default_search`）。默认网格上净伤害只多
+5–9%、一次决策的时间是两到三倍；本机 release 一个手搭的局面上是 74 ms 对 43 ms ——
+赢不了站着打那一炮的决赛者不搜应着，所以多数回合用不到上限。`bot-match` 不带开关时跟着
+这个默认值（抬头那一行是 11,488 个候选），`--reply off` 关掉（闸：
+`bot_match_reply_off_drops_the_reply_pass`）。联机那一侧有开关（`bot-seat --reply`，闸表
+第 41 条，见下面「bot-seat」），**托管 bot 也默认开着**（粗网格上 560 : 464 是正的；见下面
+「bot-seat」）。GitHub 的 Linux runner 上联机 bot
 开着应着时一次决策最长 83 / 78 ms（闸表第 41 条，2026-12-14），和本机同一个量级。
 `bot-seat` 用的是粗网格，那张网格上量出来是 560 : 464；开着应着一次决策从 988 次推演涨到
 平均约 2,200 次。[详细数据](BOT-POSITION.md#对手应着复测)
@@ -1246,7 +1252,8 @@ cargo run --release -p bot --bin bot-match -- --fine --rope --foe-rope off --rep
 改成默认开，见上一段）：补位和接管的 bot 动之前也替对手搜一遍回击 —— 粗网格上量过是正的
 （`bot-match --reply --foe-reply off`，两边都开着前奏：560 : 464），代价是一次决策从 988 次
 推演涨到平均约 2,200 次、最长约 83 ms。关掉是 `roomd -bot-reply=false`、`matchd -bot-reply=false`、
-开发脚本的 `BOT_REPLY=0`；`bot-seat` 自己的 `--reply` 和库里的 `BotConfig::reply` 默认都还是关。
+开发脚本的 `BOT_REPLY=0`；`bot-seat` 自己的 `--reply` 还是默认关（由 `roomd` 递下来），
+库里的 `BotConfig::reply` 同一天也改成了默认开（见「对手的应着」）。
 `--nodes` 要么不给、要么盖得住 1,960（这张网格开着应着的搜索上限）—— 预算在前奏那一层
 就用完的话，应着一次都不会搜（第 28 条的 900 就是这种情况）。闸表里：第 28 条两个开关都
 不给，验的是**默认值都传到了补位的 bot**（welcome 那一行要是 `preludes=true reply=true`；改默认
@@ -1258,7 +1265,8 @@ cargo run --release -p bot --bin bot-match -- --fine --rope --foe-rope off --rep
 不再甩绳（绳索把虫子拉到一个没遮挡的地方，算上对手的回击之后赢不了站着打，这是对的行为），
 而且一次决策最长 116 ms、想完落后 53 tick（提前量是 60 tick；只开绳索是 68 ms、29 tick）。
 两个默认值都是 2026-12-18 用户定的（先应着、后前奏）；库里的 `BotConfig::reply` 和默认
-预算没有动。绳索 + 应着这个组合联机里没有闸（离线在默认网格上量过：126 : 130、128 : 128，在噪声里）。
+预算（11,488）同一天也改成了开（`bot-match` 不带开关时跟着它，`--reply off` 关掉）。
+绳索 + 应着这个组合联机里没有闸（离线在默认网格上量过：126 : 130、128 : 128，在噪声里）。
 `bot-seat --rope`（2026-12-14，默认关）让前奏里多一种"先甩一根绳"（「绳索（默认关）」）。
 它要和 `--preludes` 一起给，而且**只在回合里还剩 210 个 tick 以上的那些决策里搜**（以前是
 202）：被拉过去最多要 80 tick（`rope_len = 320` ÷ `rope_speed = 4`），荡 + 松手的牌最晚到第 36 个
