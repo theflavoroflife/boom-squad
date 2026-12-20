@@ -1,0 +1,73 @@
+// battle 的控制面：matchd → battle（OVERVIEW §6.5 的 `StartBattle`）。
+//
+// 一个 battle 进程开多个房间；开房的人（matchd）在一次调用里把开局契约（§6.4）交齐：
+// 房间号、席位数、tick 上限、种子、录像名、结算去向、每个席位的 bot 票。battle 从不回头
+// 问 match（§2 那条箭头）。
+//
+// 凭据：每一次调用的 metadata 里带 `authorization: Service <hex>`（和 HTTP 控制接口、
+// apid 收的是同一份）。不对就 `UNAUTHENTICATED`。
+//
+// 生成命令见 `scripts/gen-proto.sh`；生成结果在 `hosts/internal/battlepb/`（提交进仓库，
+// 所以 CI 不需要 protoc）。
+syntax = "proto3";
+
+package boom.squad.battle.v1;
+
+option go_package = "gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb;battlepb";
+
+service Battle {
+  // StartBattle 开一个房间：房间号开着时 `ALREADY_EXISTS`，正文有毛病 `INVALID_ARGUMENT`
+  // （比如"会把席位交给 bot、但那个席位没有 bot 票"）。回答里的地址是 battle 唯一的
+  // 游戏入口 —— 房间靠客户端 Hello 里的房间号分流，所以回答回来，房间就已经在了。
+  rpc StartBattle(StartBattleRequest) returns (StartBattleResponse);
+  // AbortBattle 收掉一个房间（对局作废，不结算）。没开着就回 aborted=false，不是错。
+  rpc AbortBattle(AbortBattleRequest) returns (AbortBattleResponse);
+  // ListRooms 是现在开着的房间号（对账、探活用）。
+  rpc ListRooms(ListRoomsRequest) returns (ListRoomsResponse);
+}
+
+// StartBattleRequest 是开局契约。
+message StartBattleRequest {
+  uint64 room = 1;
+  int32 seats = 2;
+  uint32 ticks = 3;
+  // 种子（hex）：空 = golden。map_seed 是地图种子。
+  string seed = 4;
+  string map_seed = 5;
+  // 录像的名字（battle 的 -record-dir 下的 `<record>.wrpl`）。空 = 用 battle_id；两个都空 = 不录。
+  string record = 6;
+  // battle_id / settle 一起给或一起不给：给了，battle 把这一局录成 `<battle_id>.wrpl`，
+  // 并在收场后把事实报给 settle 那个 apid。
+  string battle_id = 7;
+  string settle = 8;
+  // abandon_after："开局之后一个席位断开多久算被放弃"（Go 的时长写法，比如 "15s"）；
+  // 空或 "0" = 不判定。判定了就要求每个席位都有 bot。
+  string abandon_after = 9;
+  // 每个席位的 bot：票（hex，不认身份的房间里可以为空）和它是不是从开局就坐着。
+  repeated BotSeat bots = 10;
+}
+
+message BotSeat {
+  int32 seat = 1;
+  string ticket = 2;
+  bool fill = 3;
+}
+
+message StartBattleResponse {
+  // addr 是游戏端口的地址（host:port）：客户端和 bot 连它，Hello 里说房间号。
+  string addr = 1;
+}
+
+message AbortBattleRequest {
+  uint64 room = 1;
+}
+
+message AbortBattleResponse {
+  bool aborted = 1;
+}
+
+message ListRoomsRequest {}
+
+message ListRoomsResponse {
+  repeated uint64 rooms = 1;
+}

@@ -421,7 +421,9 @@ func (h *RoomHost) handle(ev inbound) {
 		h.all[ev.src] = struct{}{}
 		return
 	case evGone:
-		if ev.err != nil {
+		// 被我们自己收掉的（重连顶替、接不上快照）不再报"掉了"：那条日志会说在
+		// "seat N resumed" 之后，读起来像刚回来的人又走了。
+		if ev.err != nil && !ev.src.dead.Load() {
 			h.logf("room     %d: seat %d dropped: %v", h.spec.RoomID, ev.src.seat, ev.err)
 		}
 		ev.src.kill()
@@ -512,6 +514,23 @@ func (h *RoomHost) auth(sc *seatConn, payload []byte) {
 	sc.ticket = &t
 }
 
+// reclaims 说的是一条 Hello 要不要**顶掉**席位上还挂着的那条连接（`old`）。
+//
+// 只有一种情况：开局之后带着 `haveTick > 0` 的重连，而且认票的房间里新旧两张票是
+// 同一个账号的。重连的 Hello 常常比旧连接的 EOF 先到 —— 客户端一断开就拨号，而
+// 服务端要先从旧连接上读到 EOF、再把这件事排进自己的事件队列；两边谁先到是调度
+// 说了算。那一次 `SeatTaken` 只会让客户端重试一遍（它把这条拒绝当可重试的），但
+// 它是一次指向错了原因的拒绝。同一个账号的新连接直接坐下，旧的收掉。
+//
+// 不认票的房间没有身份可对：谁都能发一条 `haveTick = 1` 的 Hello，所以那里不顶，
+// 还是 `SeatTaken`（客户端照旧重试）。
+func (h *RoomHost) reclaims(old, sc *seatConn, haveTick uint32) bool {
+	if !h.started || haveTick == 0 || h.spec.TicketKey == nil {
+		return false
+	}
+	return old.ticket != nil && sc.ticket != nil && old.ticket.Account == sc.ticket.Account
+}
+
 func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 	seat, haveTick, reason := h.logic.Handshake(payload)
 	tickets := h.spec.TicketKey != nil
@@ -525,7 +544,7 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 			// 票是真的，但不是给这个房间的这个席位的。gate 决定谁坐哪里，
 			// 房间只负责不让人坐到别处去。
 			reason = wire.RejectTicketScope
-		case h.seats[seat] != nil:
+		case h.seats[seat] != nil && !h.reclaims(h.seats[seat], sc, haveTick):
 			reason = wire.RejectSeatTaken
 		case h.started && haveTick == 0:
 			// 开局之后拿着空手进来的，不是重连，是一个迟到的新客户端。
@@ -553,6 +572,13 @@ func (h *RoomHost) hello(sc *seatConn, payload []byte) {
 	}
 
 	sc.seat = seat
+	if old := h.seats[seat]; old != nil {
+		// 重连顶掉了旧连接（`reclaims`）：它到这里才被收掉。它自己的 EOF 稍后到了，
+		// `handle` 看见 `h.seats[seat]` 已经不是它，不会把新来的这位清出去。
+		h.logf("room     %d: seat %d came back from %s; its old connection is dropped",
+			h.spec.RoomID, seat, sc.c.Peer())
+		old.kill()
+	}
 	h.seats[seat] = sc
 	// 回来了（或者被接手了）：这个席位不再是"断开的"。没有这一行，
 	// 一个在宽限期里重连成功的人照样会被判放弃，而那时 bot 会撞上

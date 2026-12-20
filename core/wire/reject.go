@@ -56,7 +56,8 @@ const (
 	// 一个字段、老服务端照样接受、两边对那一位的理解不同，而没有任何
 	// 一次失败指向这件事。
 	RejectPadNotZero RejectReason = 10
-	// RejectSeatTaken 是这个席位已经有人（而且那条连接还活着）。
+	// RejectSeatTaken 是这个席位已经有人，而且来的不是同一个账号的重连（重连会顶掉
+	// 旧连接，见 `RoomHost.reclaims`）。
 	RejectSeatTaken RejectReason = 11
 	// RejectNoSuchRoom 是 `Hello.room` 不是这个进程开着的房间。
 	RejectNoSuchRoom RejectReason = 12

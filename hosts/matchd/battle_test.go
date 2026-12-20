@@ -1,8 +1,9 @@
 package main
 
-// matchd `-battle`：房间不在本机起 roomd 子进程，而是让一个 battled 开（OVERVIEW §6.5
-// 的 `StartBattle` 替身：一次带服务凭据的 HTTP POST）。一个人排队、bot 补位、这一局在
-// battled 里打完 —— 对排队的人来说两种开法没有区别（`/v1/queue` 的回答一个样）。
+// matchd `-battle`：房间不在本机起 roomd 子进程，而是让一个 battled 开 —— 两种传输：
+// `http://` 是控制接口的 POST（替身），`grpc://` 是 §6.5 的 `StartBattle`（正式形状）。
+// 一个人排队、bot 补位、这一局在 battled 里打完 —— 对排队的人来说没有区别
+// （`/v1/queue` 的回答一个样）。
 //
 // 这条链路里没有 roomd：matchd 的二进制依赖里不再有它，开房的是另一个进程。
 
@@ -24,6 +25,14 @@ import (
 )
 
 func TestMatchdOpensRoomsOnBattled(t *testing.T) {
+	matchOnBattled(t, "http")
+}
+
+func TestMatchdOpensRoomsOnBattledOverGRPC(t *testing.T) {
+	matchOnBattled(t, "grpc")
+}
+
+func matchOnBattled(t *testing.T, via string) {
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
 			msg := filepath.ToSlash(p) + " is missing; build it with: " +
@@ -66,13 +75,17 @@ func TestMatchdOpensRoomsOnBattled(t *testing.T) {
 	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
-	game, control := freePort(t), freePort(t)
-	c.start(t, "battled", bin["battled"], "-listen", game, "-control", control,
+	game, control, gport := freePort(t), freePort(t), freePort(t)
+	c.start(t, "battled", bin["battled"], "-listen", game, "-control", control, "-grpc", gport,
 		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
 	waitHTTP(t, "http://"+control+"/v1/rooms", http.StatusUnauthorized)
 
+	battle := "http://" + control
+	if via == "grpc" {
+		battle = "grpc://" + gport
+	}
 	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", "http://"+control, "-service-token", token,
+	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battle, "-service-token", token,
 		"-gate", gate, "-listen", host(match),
 		// 1 秒后补位、不接管、最多 20,000 tick（速率是 battled 的 -hz）。
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
@@ -104,6 +117,9 @@ func TestMatchdOpensRoomsOnBattled(t *testing.T) {
 	// 日志里有这一局、补位的那个 bot、和它自己算出来的收场。
 	ml := c.log("matchd")
 	if want := "room 1 on " + game + " (battled), seats [21 bot]"; !strings.Contains(ml, want) {
+		t.Errorf("matchd's log has no %q:\n%s", want, ml)
+	}
+	if want := "battle   opening rooms on " + battle; !strings.Contains(ml, want) {
 		t.Errorf("matchd's log has no %q:\n%s", want, ml)
 	}
 	bl := c.log("battled")

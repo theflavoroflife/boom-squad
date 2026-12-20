@@ -392,6 +392,8 @@ func signIn(gate, name string) (uint64, []byte, int) {
 func (cl *client) connect(version uint32, behavior uint64, haveTick uint32) {
 	// 重连时服务端可能还没收掉上一条连接（它要先看到 EOF），所以
 	// `SeatTaken` 在这条路径上是**可重试**的，不是失败。等不到才是失败。
+	// 认票的房间里同一个人的重连会顶掉旧连接（`RoomHost.reclaims`），走不到这里；
+	// 这条留给不认票的房间。
 	for attempt := range 20 {
 		if attempt > 0 {
 			time.Sleep(150 * time.Millisecond)

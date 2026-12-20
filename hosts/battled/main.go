@@ -121,6 +121,8 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:7850",
 		"the game port: clients connect here and say their room in Hello")
 	control := flag.String("control", "127.0.0.1:7851", "the control port (HTTP): where matchd opens rooms")
+	grpcAddr := flag.String("grpc", "",
+		"also serve the control plane over gRPC on this address (host:port): the formal StartBattle (proto/battle/v1); empty = HTTP only")
 	pubFile := flag.String("ticket-key", "", "the gate's public key file (hex, from `gated -genkey`)")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
@@ -218,6 +220,12 @@ func main() {
 	}()
 	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%s",
 		s.game, *control, *hz, s.pub != nil, s.record, s.botMode())
+	if *grpcAddr != "" {
+		// 占不住端口就在这里退出，不是一个不带 gRPC 的 battle 悄悄跑起来。
+		if _, err := s.listenGRPC(*grpcAddr); err != nil {
+			die("-grpc %s: %v", *grpcAddr, err)
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/room/start", s.start)
@@ -241,13 +249,18 @@ func (s *server) botMode() string {
 
 // isService 验 `Authorization: Service <hex>`：和 apid 收的是同一份凭据。
 func (s *server) isService(w http.ResponseWriter, r *http.Request) bool {
-	kind, v, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	b, err := hex.DecodeString(strings.TrimSpace(v))
-	if !ok || kind != "Service" || err != nil || subtle.ConstantTimeCompare(b, s.cred) != 1 {
+	if !s.serviceOK(r.Header.Get("Authorization")) {
 		http.Error(w, "a service credential is required", http.StatusUnauthorized)
 		return false
 	}
 	return true
+}
+
+// serviceOK 验一份 "Service <hex>"（HTTP 的头、gRPC 的 metadata 都是这一个形状）。
+func (s *server) serviceOK(authorization string) bool {
+	kind, v, ok := strings.Cut(authorization, " ")
+	b, err := hex.DecodeString(strings.TrimSpace(v))
+	return ok && kind == "Service" && err == nil && subtle.ConstantTimeCompare(b, s.cred) == 1
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -266,10 +279,25 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	addr, err := s.openRoom(req)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, core.ErrRoomExists) {
+			code = http.StatusConflict
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"addr": addr})
+}
+
+// openRoom 是开一个房间的全部（HTTP 和 gRPC 两条路都到这里）：查正文、起房间、
+// 让开局就坐着的 bot 坐下。回答是游戏端口的地址；房间号开着时回 `core.ErrRoomExists`，
+// 其余的错都是正文有毛病。
+func (s *server) openRoom(req startRequest) (string, error) {
 	p, err := s.prepare(req)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return "", err
 	}
 	spec := core.RoomSpec{RoomID: req.Room, Seats: req.Seats, Ticks: req.Ticks,
 		AllowTakeover: p.abandon > 0, AbandonAfter: p.abandon}
@@ -295,12 +323,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.battle.Start(s.ctx, sr); err != nil {
 		_ = os.RemoveAll(p.dir)
-		if errors.Is(err, core.ErrRoomExists) {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return "", err
 	}
 	for seat, fill := range p.fill {
 		// 开局就坐着的 bot（其余的票只在被放弃时才用）。不等它坐下：它走的是和
@@ -311,7 +334,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	logf("battle   room %d opened by matchd: seats=%d ticks=%d bots=%d record=%s settle=%v",
 		req.Room, req.Seats, req.Ticks, len(p.tickets), req.Record, req.Settle != "")
-	writeJSON(w, http.StatusOK, map[string]string{"addr": s.game})
+	return s.game, nil
 }
 
 // prepare 把正文中能错的都查一遍、能算的都算出来：种子、录像路径、abandon、bot 票。

@@ -60,7 +60,10 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -101,7 +104,9 @@ type launcher struct {
 	// battle 非空 = 房间由那个 battle 服务开（`-battle`，见 battle.go）；
 	// 空 = 一局一个 roomd 子进程。
 	battle string
-	dev    bool
+	// rpc 非空 = `-battle grpc://…`：开房走 gRPC 的 `StartBattle`；空 = HTTP 那条替身。
+	rpc battlepb.BattleClient
+	dev bool
 	// service 是服务凭据：账号模式下向 gated 要 **bot** 票用它，`-battle` 下向
 	// battle 证明"我是撮合器"也用它。nil = `-dev` 且不带 `-battle`：gated 谁问
 	// 就给谁签，matchd 直接报账号号码。
@@ -398,6 +403,10 @@ func main() {
 				die("%s is the battle's own flag when -battle is given (see battled)", name)
 			}
 		}
+		// 两种传输：`http://` 是控制接口的 POST（替身），`grpc://` 是 §6.5 的 `StartBattle`。
+		if !strings.HasPrefix(*battle, "http://") && !strings.HasPrefix(*battle, "grpc://") {
+			die("-battle must start with http:// or grpc://")
+		}
 		*battle = strings.TrimRight(*battle, "/")
 	} else {
 		for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
@@ -436,6 +445,14 @@ func main() {
 	}
 	if l.battle != "" {
 		logf("battle   opening rooms on %s", l.battle)
+		if addr, ok := strings.CutPrefix(l.battle, "grpc://"); ok {
+			// grpc.NewClient 不连：连不连得上在第一次 StartBattle 时才知道（有上限）。
+			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				die("-battle %s: %v", l.battle, err)
+			}
+			l.rpc = battlepb.NewBattleClient(conn)
+		}
 	}
 	if *rules != "" {
 		// 房间共用启动时校验过的原文，源文件修改只在 matchd 重启后生效。

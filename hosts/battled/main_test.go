@@ -44,6 +44,7 @@ type testBattle struct {
 	dir     string
 	game    string
 	control string
+	grpc    string
 	token   string
 	log     string
 }
@@ -77,7 +78,7 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	if _, err := rand.Read(key[:]); err != nil {
 		t.Fatal(err)
 	}
-	b := &testBattle{dir: dir, game: freeAddr(t), control: freeAddr(t),
+	b := &testBattle{dir: dir, game: freeAddr(t), control: freeAddr(t), grpc: freeAddr(t),
 		token: hex.EncodeToString(key[:]), log: filepath.Join(dir, "battled.log")}
 	tokenFile := filepath.Join(dir, "service.token")
 	if err := os.WriteFile(tokenFile, []byte(b.token+"\n"), 0o600); err != nil {
@@ -87,7 +88,9 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, append([]string{"-listen", b.game, "-control", b.control, "-service-token", tokenFile}, args...)...)
+	// gRPC 那一面每个测试里的 battled 都开着（-grpc）；HTTP 控制接口照样有。
+	cmd := exec.Command(bin, append([]string{"-listen", b.game, "-control", b.control, "-grpc", b.grpc,
+		"-service-token", tokenFile}, args...)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cannot start battled: %v", err)

@@ -266,6 +266,127 @@ func TestBattlePassesATicketThroughToTheRoom(t *testing.T) {
 	}
 }
 
+// ticketedJoin 开一条带票的连接：`Auth` + `Hello`（`haveTick > 0` = 重连），不等回答。
+func ticketedJoin(t *testing.T, b *core.Battle, priv ed25519.PrivateKey, sizes simhost.Sizes,
+	account uint64, haveTick uint32) wire.Conn {
+	t.Helper()
+	sc, cc := wire.Pipe()
+	b.Join(sc)
+	t.Cleanup(func() { _ = cc.Close() })
+	ticket := wire.SignTicket(priv, wire.Ticket{Account: account, Room: 7, Seat: 0, IssuedAt: time.Now().Unix(),
+		ExpiresAt: time.Now().Unix() + 300})
+	for _, f := range []wire.Frame{
+		{Channel: wire.ChanData, Type: wire.MsgAuth, Payload: ticket},
+		{Channel: wire.ChanData, Type: wire.MsgHello, Payload: Hello{SimVersion: SimVersion,
+			BehaviorHash: sizes.GoldenHash, Room: 7, Seat: 0, HaveTick: haveTick}.Encode()},
+	} {
+		if err := cc.Send(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cc
+}
+
+// 重连的 Hello 比旧连接的 EOF 先到：同一个人拿着同一个账号的票回来，不被自己那条
+// 还挂在表里的旧连接挡住 —— 旧的换掉，新的坐下。
+//
+// CI 第 54 次运行（2026-12-20）的 match-grace 就是这样红的：客户端断开后约 150 ms
+// 回来，服务端还没处理到旧连接的 EOF，回了一次 `SeatTaken`；客户端把它当可重试的，
+// 160 ms 后坐下了，但那一局多了 1 次拒绝。
+func TestARejoinAheadOfTheOldConnectionsEOFTakesTheSeat(t *testing.T) {
+	mod := testModule(t)
+	sizes := mod.Sizes()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := core.NewBattle(pub, HelloRoom, battleOpener(t, mod, sizes), t.Logf)
+	rooms := newOpenRooms(t)
+	defer rooms.close(t)
+	done := rooms.start(t, b, core.RoomSpec{RoomID: 7, Seats: 1, Ticks: 120}, nil)
+
+	old := ticketedJoin(t, b, priv, sizes, 42, 0)
+	if f, err := old.Recv(); err != nil || f.Type != wire.MsgWelcome {
+		t.Fatalf("the first connection got %v (%v), want Welcome", f.Type, err)
+	}
+	if err := old.Send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgReady}); err != nil {
+		t.Fatal(err)
+	}
+	// 开局之后的任何一帧：这一局在跑了，一条 `haveTick > 0` 的 Hello 才是重连。
+	if _, err := old.Recv(); err != nil {
+		t.Fatalf("the room sent nothing after Ready: %v", err)
+	}
+
+	// 旧连接**没有关**：服务端眼里 seat 0 还有人。
+	fresh := ticketedJoin(t, b, priv, sizes, 42, 1)
+	f, err := fresh.Recv()
+	if err != nil {
+		t.Fatalf("the battle closed the rejoin without a word: %v", err)
+	}
+	if f.Type != wire.MsgWelcome {
+		r, _ := wire.ParseReject(f.Payload)
+		t.Fatalf("a rejoin with the same ticket while the old connection lingers got %s (%s), want Welcome", f.Type, r)
+	}
+	// 旧的那条被换掉了：它这边看到的是连接关掉。
+	old.SetDeadlines(3*time.Second, 0)
+	for {
+		if _, err := old.Recv(); err != nil {
+			break
+		}
+	}
+	// 新的那条把这一局打完。
+	deadline := time.Now().Add(30 * time.Second)
+	fresh.SetDeadlines(30*time.Second, 0)
+	for {
+		f, err := fresh.Recv()
+		if err != nil {
+			t.Fatalf("the rejoined connection died before Bye: %v", err)
+		}
+		if f.Type == wire.MsgBye {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the rejoined connection never saw Bye")
+		}
+	}
+	waitRooms(t, done)
+}
+
+// 换掉的只是**同一个账号**的旧连接：别的账号拿着自己的票说"我回来坐 seat 0"，而
+// seat 0 有人 —— 还是 `SeatTaken`。
+func TestARejoinWithAnotherAccountsTicketIsStillRefused(t *testing.T) {
+	mod := testModule(t)
+	sizes := mod.Sizes()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := core.NewBattle(pub, HelloRoom, battleOpener(t, mod, sizes), t.Logf)
+	rooms := newOpenRooms(t)
+	defer rooms.close(t)
+	rooms.start(t, b, core.RoomSpec{RoomID: 7, Seats: 1, Ticks: 120}, nil)
+
+	old := ticketedJoin(t, b, priv, sizes, 42, 0)
+	if f, err := old.Recv(); err != nil || f.Type != wire.MsgWelcome {
+		t.Fatalf("the first connection got %v (%v), want Welcome", f.Type, err)
+	}
+	// 这一局要在跑：没开局的重连本来就不顶（`reclaims`），这条测的是账号那一条。
+	if err := old.Send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgReady}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Recv(); err != nil {
+		t.Fatalf("the room sent nothing after Ready: %v", err)
+	}
+	other := ticketedJoin(t, b, priv, sizes, 43, 1)
+	f, err := other.Recv()
+	if err != nil {
+		t.Fatalf("the battle closed the connection without a word: %v", err)
+	}
+	if r, _ := wire.ParseReject(f.Payload); f.Type != wire.MsgReject || r != wire.RejectSeatTaken {
+		t.Fatalf("account 43's rejoin for the seat account 42 holds got %s (%s), want Reject SeatTaken", f.Type, r)
+	}
+}
+
 // 一条连接在 Hello 之前说的废话，battle 没法替任何一个房间回，但它照样要说清楚
 // 为什么不收：和 `RoomHost` 在信封那一层拒绝的理由一致。
 func TestBattleRefusesAConnectionThatNeverSaysHello(t *testing.T) {

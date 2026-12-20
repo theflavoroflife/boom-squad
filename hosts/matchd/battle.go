@@ -4,14 +4,17 @@ package main
 //
 // 次序和 roomd 那条路一模一样（`launcher.open`）：先向 gated 要这一局的每一张票，
 // 要结算的话先向 apid 记一行 'running'，**然后**才开房。只有最后一步不同 ——
-// 不是拉一个子进程等它的端口，而是 `POST /v1/room/start` 一次：battled 收到就把
+// 不是拉一个子进程等它的端口，而是把开局契约交给 battled 一次：battled 收到就把
 // 房间挂进 `core.Battle`，回答里的地址是它唯一的游戏入口（房间靠 Hello 里的房间号
 // 分流），所以回答回来，房间就已经在了。
 //
-// 这就是 OVERVIEW §6.5 那次 gRPC `StartBattle` 的形状；传输是 HTTP，是替身。
+// 两种传输：`-battle grpc://host:port` 是 OVERVIEW §6.5 那次 gRPC `StartBattle`
+// （正式形状，`proto/battle/v1`）；`-battle http://…` 是控制接口的一次 POST（替身，
+// 闸表和 curl 调试还走它）。两条路交的是同一份契约。
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,6 +23,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb"
 )
 
 // startRequest 是 battled `POST /v1/room/start` 的正文（开局契约，§6.4）。
@@ -46,9 +54,11 @@ type botRequest struct {
 	Fill   bool   `json:"fill"`
 }
 
-// battleClient 给开房那一次请求一个上限：一个卡住的 battle 不该把排队的
-// 那个人永远挂在 `/v1/queue` 上。
-var battleClient = &http.Client{Timeout: 15 * time.Second}
+// battleTimeout 给开房那一次请求一个上限：一个卡住的 battle 不该把排队的
+// 那个人永远挂在 `/v1/queue` 上。HTTP 和 gRPC 两条路都是它。
+const battleTimeout = 15 * time.Second
+
+var battleClient = &http.Client{Timeout: battleTimeout}
 
 // openRemote 是 `-battle` 下的 `OpenFunc`。
 func (l *launcher) openRemote(room uint64, seats []Seat) ([]Assignment, error) {
@@ -82,9 +92,39 @@ func (l *launcher) openRemote(room uint64, seats []Seat) ([]Assignment, error) {
 	return out, nil
 }
 
-// postStart 是 `POST /v1/room/start`：带服务凭据，要回 200 和这一局的入口地址。
-// 409（房间号开着）、400（正文有毛病）都是开不了这一局的理由，原样报给撮合器。
+// postStart 把开局契约交给 battle：`-battle grpc://…` 走 gRPC 的 `StartBattle`（正式形状），
+// 否则 `POST /v1/room/start`（替身）。两条都要带服务凭据，都要回这一局的入口地址；
+// 房间号开着、正文有毛病都是开不了这一局的理由，原样报给撮合器。
 func (l *launcher) postStart(req startRequest) (string, error) {
+	if l.rpc != nil {
+		return l.rpcStart(req)
+	}
+	return l.httpStart(req)
+}
+
+// rpcStart 是 gRPC 的 `StartBattle`：和 HTTP 那次 POST 一样的上限（15 秒），凭据放 metadata。
+func (l *launcher) rpcStart(req startRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), battleTimeout)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+hex.EncodeToString(l.service))
+	in := &battlepb.StartBattleRequest{Room: req.Room, Seats: int32(req.Seats), Ticks: req.Ticks,
+		MapSeed: req.MapSeed, BattleId: req.BattleID, Settle: req.Settle, AbandonAfter: req.AbandonAfter}
+	for _, b := range req.Bots {
+		in.Bots = append(in.Bots, &battlepb.BotSeat{Seat: int32(b.Seat), Ticket: b.Ticket, Fill: b.Fill})
+	}
+	got, err := l.rpc.StartBattle(ctx, in)
+	if err != nil {
+		return "", fmt.Errorf("battle: start room %d: %s", req.Room, status.Convert(err).Message())
+	}
+	if got.Addr == "" {
+		return "", fmt.Errorf("battle: start room %d answered without an address", req.Room)
+	}
+	return got.Addr, nil
+}
+
+// httpStart 是 `POST /v1/room/start`：带服务凭据，要回 200 和这一局的入口地址。
+// 409（房间号开着）、400（正文有毛病）都是开不了这一局的理由，原样报给撮合器。
+func (l *launcher) httpStart(req startRequest) (string, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
