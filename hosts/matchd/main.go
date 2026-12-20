@@ -85,6 +85,15 @@ func botAccount(room uint64, seat int) uint64 {
 // 时效。和 `core.MatchHardLimit`（一局的绝对上限）同一个数。
 const BotTicketTTL = 60 * time.Minute
 
+// gateTimeout 是向 gated / apid 发的每一次请求（要票、问会话、记开局）最多等多久（测试会把它调短）。
+var gateTimeout = 5 * time.Second
+
+// gateDo 发一次带上限的请求。不用 `http.DefaultClient`：它没有超时 —— gated 收下请求不答的时候，
+// 开房的那个 goroutine 会卡到进程被杀，排队的人只能等自己的超时。
+func gateDo(req *http.Request) (*http.Response, error) {
+	return (&http.Client{Timeout: gateTimeout}).Do(req)
+}
+
 type launcher struct {
 	gate        string
 	ticketKey   string
@@ -301,7 +310,7 @@ func (l *launcher) startBattle(battle, players string) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Service "+hex.EncodeToString(l.service))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := gateDo(req)
 	if err != nil {
 		return fmt.Errorf("api: %w", err)
 	}
@@ -344,7 +353,7 @@ func ticket(url, auth string) ([]byte, error) {
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := gateDo(req)
 	if err != nil {
 		return nil, fmt.Errorf("gate: %w", err)
 	}
@@ -709,7 +718,7 @@ func whoami(gate string, session []byte) (uint64, int, error) {
 		return 0, http.StatusInternalServerError, err
 	}
 	req.Header.Set("Authorization", "Session "+hex.EncodeToString(session))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := gateDo(req)
 	if err != nil {
 		return 0, http.StatusBadGateway, fmt.Errorf("gate: %w", err)
 	}

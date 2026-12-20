@@ -1842,6 +1842,13 @@ CI 上看）、单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestSto
 跳过的：第二个 Ctrl-C 没有专门测试；`-queue` 共用一条队时的收场没试过；`-battle` 模式下 matchd 退出对 battled 里的局
 没有影响这件事没有单独测试。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
 
+**matchd 向 gated / apid 的请求带超时**（2026-12-21，`TestAGateThatNeverAnswersDoesNotHangTheMatcher`）：要票、问会话、
+记开局三类请求原来走 `http.DefaultClient`（没有超时）。先红（15 秒，三类请求各"still waiting on a gate that never answers"）
+后绿（0.3 秒）：都改走 `gateDo`（`&http.Client{Timeout: gateTimeout}`，5 秒，测试调到 100 毫秒）。gated 收下请求不答的时候
+原来会留下一个永远不回来的开房 goroutine；现在到点回错、排队的人拿 503。变异 `target/hv/mut-gate-timeout.py` 一条红
+（换回 `http.DefaultClient`，15 秒红在同一条原因）。整包本机 221.7 秒绿。跳过的：超时之后 gated 其实签出了票（两边状态对不上）没试过；
+真进程里 gated 卡死时排队的人拿到 503 这一段只有单元层面的证据，没有五个真进程的测试。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；

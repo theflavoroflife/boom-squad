@@ -1707,6 +1707,20 @@ matchd 以 0 退出、日志说 `1 room(s) aborted`、roomcli 的连接跟着断
 （被别的撮合器凑进去、结果还没送回来的那几个人在 matchd 退出时拿到的是连接断开）；`-battle` 模式下 matchd 退出对
 battled 里开着的局没影响这件事没有单独的测试。
 
+### matchd 向 gated / apid 的请求带超时（2026-12-21 起）
+
+要票（`ticket`）、问会话是谁（`whoami`）、记一行开局（`startBattle`）这三类请求都走 `gateDo`：每一次最多等 5 秒
+（`gateTimeout`，测试会把它调短）。原来用的是 `http.DefaultClient` —— 它没有超时，gated 收下请求不答的时候，
+开房的那个 goroutine 会一直卡着：排队的人等自己的超时（`-fill-after` 或者客户端的 deadline）拿到一个错，matchd 里
+却留下一个永远不回来的 goroutine 和一个登记着"正在开"的房间号。现在到点就是一个错，开房失败、排队的人拿到 503。
+`-battle` 那边的请求（`battle.go` 的 `battleClient`）从一开始就带 15 秒 / 探活 3 秒的上限，不在这里。
+
+验的是：`hosts/matchd/gate_test.go` 的 `TestAGateThatNeverAnswersDoesNotHangTheMatcher`（一个收下请求永远不答的
+HTTP 服务；三类请求各在 5 秒内拿到错；本机 0.3 秒）。变异 `target/hv/mut-gate-timeout.py` 一条红（换回
+`http.DefaultClient`：三类请求都"还在等一个不答的 gate"，15 秒）。
+**没验的**：超时之后 gated 其实把票签出来了（两边的状态对不上）没试过；真进程里 gated 卡死时排队的人拿到 503 这一段
+只有单元测试（`ticket` 回错 → `open` 回错 → 排队的人拿错），没有五个真进程的测试。
+
 ### 多房间的 battle：`core.Battle` + `battled`（2026-12-18 起，`battled` 和 `matchd -battle` 2026-12-20）
 
 §6.5 那个 battle 进程有了第一版：**一个进程、一个游戏端口、多个房间**。两块：
