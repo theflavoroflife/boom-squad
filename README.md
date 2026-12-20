@@ -1889,8 +1889,12 @@ curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.
 变异 5 条全红：收场后开房不拒、收场就把局叫停、不数开着的局、宽限永远不到、gRPC 那边映射成 `FailedPrecondition`。
 **中途抓到的**：第一版在收场一开始就关游戏端口和控制接口 —— 开局刚拉起的 bot 还没连上就再也连不上，局停在
 tick 0 直到宽限到、被叫停；而且控制接口一关，编排器看不到局在收、也没法叫停。改成两个端口都留到最后一个局
-收完。**没验的**：SIGTERM / 第二个 Ctrl-C 没在测试里发过（测试只走 `POST /v1/shutdown`）；收场中断线重连
-（resume）没有专门的测试；几个局同时收、结算慢过宽限没试过；`-race` 没跑。
+收完。**信号那一路**（2026-12-21 补的）：`TestSIGTERMDrainsBeforeItExits`（给真进程发 SIGTERM：开房 503、局打完、
+结算报出去、以 0 退出）和 `TestASecondSIGTERMExitsAtOnce`（宽限里第二个 SIGTERM 立刻把进程带走：退出状态是"死于
+SIGTERM"，局不结算）；席位用 roomcli 坐（`roomcliFiller`，不要 bot），Windows 上发不了信号所以那里跳过，本机 WSL 里绿。
+变异两条全红（`target/hv/mut-signal.py`）：信号那条 goroutine 永远等不到、第一个信号之后不 `stop()`。
+**没验的**：收场中断线重连（resume）没有专门的测试；几个局同时收、结算慢过宽限没试过；
+~~`-race` 没跑~~（✅ 本机全绿，CI 的闸表作业从第 69 次运行起对 `hosts/battled` 跑 `-race`）。
 
 ## 账号（M5 第三刀）
 
@@ -2069,7 +2073,7 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 `scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，
 只跑和它配对的那条测试，**必须变红**，再把源码还原；开头先在没改过的源码上跑一遍同样的测试
 （那一遍不绿，后面的红说明不了什么），每条之间把库清空（上一条留下的行不能让下一条莫名其妙地红，
-`Reconcile` 看的是全库）。十三条全红：E1 去掉条件 UPDATE 的 `AND 余额 + delta >= 0` →
+`Reconcile` 看的是全库）。十四条全红（十三条 + 后来补的 E8）：E1 去掉条件 UPDATE 的 `AND 余额 + delta >= 0` →
 `TestConcurrentPurchase` 红（49 路撞到表上的 `CHECK (gems >= 0)`，错误不是 `ErrInsufficient`——
 条件 UPDATE 没了，最后一道机制顶上来，测试分得清这两种红）；E2 / E3 去掉订单、收据的
 `ON CONFLICT DO NOTHING` → `TestDuplicateDelivery` 红（变成唯一约束错误，不是 `ErrDuplicate`）；
@@ -2078,7 +2082,8 @@ E4 不写流水 → `TestReconcileAfterWorkload` 红（9 个钱包的余额和�
 E6 bot 席位也发金币 → 外键错；E7 买过的还能买 → `TestBuyCosmetic` 红；A1 对账循环出错就停、
 A2 有不符不记 WARNING → `TestReconcileLoopKeepsGoing` 红；A3 没录像的不标 aborted、A4 放不出来
 的录像也拿去结算 → 各自的测试红；A5 `-allow-dev-iap` 不看、A6 没带幂等键的购买不拒 →
-`TestSessionEndpointsAnswers` 红。一条没红（全绿、模式没命中、改完编不过）脚本退 1 —— 这两条路也
+`TestSessionEndpointsAnswers` 红；E8 有 bot 的局也计分（`rate()` 里"只有全员真人"那一段去掉）→
+`TestSettleRates` 红在"a win against a bot moved MMR"（2026-12-21 补的，第 14 条）。一条没红（全绿、模式没命中、改完编不过）脚本退 1 —— 这两条路也
 试过（一个命中不了的模式、一个配错了对的测试，各退 1 一次）。写的时候踩到的：开发机上 git 检出的
 是 CRLF，perl 模式里的 `\n` 要写成 `\r?\n`，不然整份文件的行尾混了、`git diff` 成了整份文件；
 E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参数类型、每一条购买都报错 —— 红是红了，
@@ -2101,23 +2106,31 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
       2026-12-18 第 48 次运行在 CI 里过了（第 47 次红在 `RunningBattles` 的 SQL 少引号，已修）；同日起本机
       `scripts/pg-local.sh` 也跑
 - [ ] 对账定时跑：接线的端到端 `TestReconcileLoopSettlesAndAbortsStuckBattles` 要 PG（本机
-      `scripts/pg-local.sh` 绿；CI 第 50 次运行红在它的接线，已修，等下一次推送）；
+      `scripts/pg-local.sh` 绿；~~CI 第 50 次运行红在它的接线，已修，等下一次推送~~ ✅ 修好之后 CI 里一直绿，
+      第 70 / 72 / 73 / 75 次运行的闸表作业都经过了它）；
       `-reconcile-every` 没有在真跑的服务里开着看过（每轮的耗时、日志量都没量）；
       `-reconcile-age` 和一局最长多久的关系没量
 - [x] §20.10 的配对验证：~~拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`~~（✅ 2026-12-21
-      `scripts/econ-pairs.sh`，十三条全红，见上面；CI 的闸表作业从第 71 次运行起有这一步 —— 第 71 次红在它前面那一步，
-      没跑到，结果记在 HANDOFF）
+      `scripts/econ-pairs.sh`，十四条全红，见上面；CI 的闸表作业在 `-race` 之后多这一步：第 72 次运行是它第一次真跑
+      （13 条全红，14 秒），第 75 次运行 14 条全红、含 E8；GitLab 那边接上了但还没跑过）
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
 - [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：优雅收场 2026-12-21 有了（上面
-      「battled 优雅收场」；SIGTERM / 第二个 Ctrl-C 没在测试里发过）；~~`-race` 没在 `hosts/battled` 上跑过~~（✅ 2026-12-21 本机对 `core/... worms/... hosts/... svc/...` 全绿；
+      「battled 优雅收场」；~~SIGTERM / 第二个 Ctrl-C 没在测试里发过~~（✅ 同日 `TestSIGTERMDrainsBeforeItExits` /
+      `TestASecondSIGTERMExitsAtOnce`，信号真发给子进程、Windows 上跳过，本机 WSL 里绿，变异两条全红 `target/hv/mut-signal.py`））；
+      ~~`-race` 没在 `hosts/battled` 上跑过~~（✅ 2026-12-21 本机对 `core/... worms/... hosts/... svc/...` 全绿；
       CI 的闸表作业从同日起对 `worms` / `hosts/battled` / `hosts/internal/taskqueue` 跑 `-race`）；
-      控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；~~真 apid + PostgreSQL
+      ~~控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异~~（✅ 2026-12-21 三处变异各红一次
+      （`target/hv/mut-battled-control.py`）；顺带发现 `Abort` 叫停两次只算一次的闸门在那条控制测试里看不到 —— 叫停之后
+      房间几微秒就收场，拆掉闸门照样绿 —— 补了 `worms/battle_test.go` 的 `TestBattleAbortCountsOnce`，用卡住的时钟
+      按住那段窗口，拆掉闸门红在"a second Abort of room 7 said it aborted something"；它的第一版在 CI 第 74 次运行里
+      被 `-race` 抓到自己的一条竞争 —— 客户端 goroutine 没等就返回、sim 实例被 `t.Cleanup` 关掉时还在被读 —— 现在等它退出
+      再返回，第 75 次运行全绿）；~~真 apid + PostgreSQL
       的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本~~（✅ 2026-12-21
       `TestBattledSettlementReachesTheDatabase`，见上面「结算」）；
-- [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
-      存储，不经过它；CI 的闸表会经过）
+- [x] ~~迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
+      存储，不经过它；CI 的闸表会经过）~~（✅ CI 的闸表作业每次都经过它：第 70 / 72 / 73 / 75 次运行 43 条全过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
 - [ ] 装饰物：`TestBuyCosmetic` 要 PG（CI 和本机都跑）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
       之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过

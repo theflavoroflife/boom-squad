@@ -6,16 +6,25 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 收场时 gRPC 硬停的死锁 + 结算进库的链路
-   换成 battled 也有一份**：第 71 次运行红在 `TestGRPCStopGivesUpOnAnRPCThatNeverAnswers` —— 硬停兜底里的 `gs.Stop()` 和
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 的 SIGTERM / 第二个 SIGTERM 在真进程上各发一次
+   + 第 74 次运行 `-race` 抓到的竞争修掉**：`TestSIGTERMDrainsBeforeItExits` / `TestASecondSIGTERMExitsAtOnce`（`hosts/battled/main_test.go`；
+   信号真发给子进程，Windows 上跳过；席位用 roomcli 坐、不要 bot，所以本机 WSL 里也跑得了 —— WSL 的 Go 在 `~/sdk/go`），变异
+   `target/hv/mut-signal.py` 两条全红；第 74 次运行（`d831add`）红在 `TestBattleAbortCountsOnce` 自己的 DATA RACE —— 客户端 goroutine
+   没等就返回、它的 sim 实例被 `t.Cleanup` 关掉时还在被读，`f2eeca8` 等它退出再返回，第 75 次运行全绿（闸表 8 分 46 秒，
+   econ-pairs 14 条全红）。本刀（`34d0498`）的 CI 结果记在下一段交接里；2026-12-21，见 §5）。
+   它前面是 `d831add` / `b581c10`（**配对补 E8 + `TestBattleAbortCountsOnce`**：有 bot 的局也计分 → `TestSettleRates` 红在"a win against
+   a bot moved MMR"，第 75 次运行里它是第 14 条红；`Abort` 叫停两次只算一次的闸门原来在 battled 的控制测试里看不见 —— 拆掉照样绿 ——
+   用卡住的时钟按住窗口补了 worms 那条，见 §5）；再前面是 `1fbad85`（**econ-pairs 的清库换成 `scripts/pgreset.go`**（`go run`，
+   不依赖 `psql`；GitLab 的 `roomd:gates` 也接上了这一步），第 73 次运行全绿）；再前面是 `43ad565`（**battled 收场时 gRPC 硬停的死锁 +
+   结算进库的链路换成 battled 也有一份**：第 71 次运行红在 `TestGRPCStopGivesUpOnAnRPCThatNeverAnswers` —— 硬停兜底里的 `gs.Stop()` 和
    `GracefulStop` 要同一把锁，后者握着锁等处理函数回来，`Stop()` 就永远卡在拿锁上；现在硬停自己掐断记下来的每一条连接
    （`trackedListener`），不调 `Stop()`，确定性的红测试 `TestGRPCStopGivesUpAfterTheClientHungUp` 先红后绿，变异 4 条全红；
    `TestBattledSettlementReachesTheDatabase` 是 gated + apid + battled + matchd + roomcli 打完一局、battled 把事实报给 apid
-   进 PostgreSQL 的那条，三处变异各红一次；2026-12-21，见 §5。修法随这次推送在 CI 里验证，结果记在下一段交接里 ——
-   econ-pairs 那一步第 71 次没跑到，这次才是它在 CI 里第一次跑，假设 ubuntu runner 自带 `psql`）。
+   进 PostgreSQL 的那条，三处变异各红一次；第 72 次运行全绿，闸表作业 9 分 19 秒，econ-pairs 那一步第一次真跑（14 秒，13 条全红）；
+   2026-12-21，见 §5）。
    它前面是 `dda5474`（**§20.10 的配对验证 `scripts/econ-pairs.sh`**：把条件 UPDATE /
-   幂等闸门 / 写流水 / 结算闸门……一处一处拆掉，配对的测试必须变红，13 条全红；闸表作业在 `-race` 之后多一步，本机
-   `scripts/pg-local.sh pairs`，2026-12-21，见 §5；第 71 次运行红在它前面那一步（`-race`），所以它在 CI 里还没跑过）。
+   幂等闸门 / 写流水 / 结算闸门……一处一处拆掉，配对的测试必须变红，本机 13 条全红；闸表作业在 `-race` 之后多一步，本机
+   `scripts/pg-local.sh pairs`，2026-12-21，见 §5；第 71 次运行红在它前面那一步（`-race`），见 §3）。
    再前面是 `0d0a616`（**CI 的 Windows 列跑 C# 联机测试 + 闸表作业跑 `-race`** 的交接，和 `dd90923` 同一次推送：`ci.yml` 的
    `native x86_64-pc-windows-msvc` 在桥的冒烟之后多一步 `go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
    `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；第 69 次运行全绿，闸表作业 8 分 54 秒，`-race` 那一步 worms 9.2 / battled 20.3 / taskqueue 18.6 秒，见 §3）。
@@ -83,7 +92,9 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `0d0a616`（第 70 次运行；`cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `f2eeca8`（第 75 次运行；`1fbad85` 是第 73 次运行；`43ad565` 是第 72 次运行；`0d0a616` 是第 70 次运行；
+   第 74 次运行 `d831add` 红在 `worms` 一条新测试自己的 DATA RACE 上（`-race` 那一步，测试写法的毛病），下一刀修了、见 §3；
+   `cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -435,6 +446,21 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   全绿（Windows 列 19:51:47→19:56:04Z、fmt + clippy 18 秒、Linux 78 秒、Apple 110 秒、wasm 36 秒）。原因见 §5「battled
   收场时 gRPC 硬停的死锁」：硬停兜底里的 `gs.Stop()` 和 `GracefulStop` 抢同一把锁，谁先拿到看调度，所以本机和第 69 次
   运行都没撞上、Ubuntu 的 runner 撞上了；和这次推送的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`43ad565`（gRPC 硬停的死锁 + 结算进库的链路换成 battled 也有一份）在 GitHub Actions 上全绿**
+  （7 个作业，第 72 次运行，run id 50674335388，第 1 次尝试就绿）：闸表作业 20:13:15→20:22:34Z（9 分 19 秒）；`-race` 那一步
+  worms 9.2 / battled 20.6 / taskqueue 18.6 秒（死锁的修法在 CI 里第一次过）；**econ-pairs 那一步第一次真跑：14 秒，13 条全红**
+  （那一次清库还是 `psql`）；Windows 列 20:13:12→20:17:30Z、wasm 39 秒、fmt + clippy 21 秒、Linux 110 秒、Apple 121 秒。
+- **2026-12-20（UTC；本机已是 12-21），`1fbad85`（econ-pairs 的清库换成 `scripts/pgreset.go`；GitLab 的闸表作业也接上这一步）
+  在 GitHub Actions 上全绿**（7 个作业，第 73 次运行，run id 50674737239）：闸表作业 20:16:56→20:25:54Z，econ-pairs 用 Go 清库
+  之后 13 条全红。
+- **2026-12-20（UTC；本机已是 12-21），`d831add`（配对补 E8 + `TestBattleAbortCountsOnce`；和 `b581c10` 同一次推送）在 GitHub
+  Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
+  `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
+  客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`f2eeca8`（上面那条竞争的修法）在 GitHub Actions 上全绿**（7 个作业，第 75 次运行，
+  run id 50676112895）：闸表作业 20:30:01→20:38:47Z（8 分 46 秒）；`-race` 那一步 worms 8.4 / battled 18.1 / taskqueue 18.6 秒，
+  没有报告；**econ-pairs 14 条全红（13 秒），E8 红在"a win against a bot moved MMR"**；闸表 20:34:18→20:38:44Z；Windows 列
+  20:29:58→20:34:10Z、wasm 31 秒、fmt + clippy 21 秒、Linux 77 秒、Apple 114 秒。
 - **2026-12-20（UTC；本机已是 12-21），`6e6f25f`（`BeginAsync` 的交接，和 `55c2065` 同一次推送）在 GitHub Actions 上
   全绿**（7 个作业，第 67 次运行，run id 50667747834，第 1 次尝试就绿）：闸表作业 19:10:34→19:18:00Z（**7 分 26 秒**），**43 条**
   全过（23 绿 + 20 必须红；闸表本身到 19:17:58Z）；`go test` 那一步 `hosts/matchd` 130.9 秒、`hosts/internal/taskqueue` 17.5 秒、
@@ -1494,7 +1520,7 @@ resume）。房间的命挂在 `roomCtx` 上（不是信号 ctx），`live` 数�
 局停在 tick 0 被叫停"：开局刚拉起的 bot 还没连上就再也连不上；而且控制接口一关，编排器看不到局在收、也没法叫停，
 `POST /v1/shutdown` 之后紧跟着的 `POST /v1/room/start` 时而连不上（0）时而 503。改成两个端口都留到最后一个局收完，
 main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet ./...`、`go test ./hosts/battled ./hosts/matchd`
-全绿一次（battled 32.7 秒，多了三条收场的端到端；matchd 159.1 秒）。跳过的：SIGTERM / 第二个 Ctrl-C 没在测试里发过；收场中断线重连没有专门的测试；几个局
+全绿一次（battled 32.7 秒，多了三条收场的端到端；matchd 159.1 秒）。跳过的：~~SIGTERM / 第二个 Ctrl-C 没在测试里发过~~ ✅ 同日（`TestSIGTERMDrainsBeforeItExits` / `TestASecondSIGTERMExitsAtOnce`，见下面「测试自己的竞争 + 收场的信号那一路」）；收场中断线重连没有专门的测试；几个局
 同时收、结算慢过宽限没试过；`-race` 没跑；闸表没重跑（裁判是 CI）。
 **下一步**（按大小）：battle 按负载挑（`ListRooms` 看谁的房间少，`ListRooms` 2026-12-21 起在收场中也答）；然后是 §8
 里的 Unity 客户端 / Steam 客户端拿票。
@@ -1695,11 +1721,12 @@ WARNING / 没录像才标 aborted / 放不出来的录像不结算、`-allow-dev
 13 条全红、退 0，每条约 3–8 秒（换成 Go 清库之后又跑了一遍，13 条全红、退 0；连不上库的时候报 "cannot reset the
 database at …"、退 2）；脚本自己的两条失败路也试过 —— 命中不了的模式报 `MUTATION DID NOT APPLY`、把 E1 配给
 不看它的 `TestElo` 报 `all green`，各退 1。CI：闸表作业在 `-race` 那一步之后多一步（`ci.yml`）——
-第 71 次运行红在它前面那一步（见下一段），所以还没在 CI 里跑过，结果记在下一段交接里。踩到的：开发机
+第 72 次运行是它第一次真跑（14 秒，13 条全红；那一次清库还是 `psql`），第 73 次运行换成 Go 清库之后又绿，第 75 次运行
+14 条全红（13 秒，含后来补的 E8）。踩到的：开发机
 检出的是 CRLF，perl 模式里的 `\n` 要写 `\r?\n`（E2 第一版把 `\n` 吃了留下 `\r`，整份文件行尾混了）；E4 的替换
 `SELECT $1 … WHERE false` 要带 `::bigint` / `::text`，不然 pgx 推不出参数类型、每条购买都报错 —— 红了，但红的原因
-不对（第一版就是这样，看日志才发现）。跳过的：没有为 `AbortBattle`
-的闸门、`rate()` 的"只有真人局计分"配对（各自有测试看着，但没做变异）。
+不对（第一版就是这样，看日志才发现）。跳过的：~~没有为 `AbortBattle`
+的闸门、`rate()` 的"只有真人局计分"配对~~ ✅ 同日（E8 + `TestBattleAbortCountsOnce`，见下面「配对补两条」）。
 
 **battled 收场时 gRPC 硬停的死锁**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 71 次运行抓到的，见 §3）：
 上一段"硬停的竞态"里 5 秒兜底那一步原来是 `gs.Stop()`。读 grpc-go v1.74.2 的 `Server.stop()`：`GracefulStop` 把连接
@@ -1728,6 +1755,31 @@ matchd + roomcli 五个真进程打完一局（`buildHosts` 多编一个 apid；
 （`rpcStart` 里的 `Settle: req.Settle`），而这条测试走的是 HTTP 控制接口 —— 变异"没生效"（全绿），改到两条路共用的
 `openRemote` 才红。本机 `scripts/pg-local.sh ./hosts/matchd -run TestBattledSettlementReachesTheDatabase` 绿（14 秒）。跳过的：
 CI 还没跑（随这次推送）；gRPC 那条传输（`grpc://`）的结算进库没有单独的测试（开局契约是同一个结构体，变异在共用处）。
+
+**配对补两条 + 发现一个看不见的闸门**（2026-12-21，模型自己排的下一刀）：econ-pairs 多了 E8（`rate()` 里"只有全员真人
+的局计分"那一段去掉 → `TestSettleRates` 红在"a win against a bot moved MMR"，1016 → 1031；`svc/econ/rating.go` 进了
+被改文件的表）。battled 控制接口那三条"只见过绿"的机制做了变异（`target/hv/mut-battled-control.py`）：不带凭据不拒
+→ "want 401"、开着不回 409 → "want 409"、录像名不默认成对局号 → "the recording is missing"，各红一次。**顺带发现**：
+`core.Battle.Abort` 的闸门（叫停过的房间再叫停不算数）在 battled 的控制测试里是看不见的 —— 把 `|| r.aborted` 拆掉那条
+测试照样绿，因为叫停之后房间几微秒就收场、从列表里消失，第二次 `Abort` 看到的是"没有这个房间"。补了
+`worms/battle_test.go` 的 `TestBattleAbortCountsOnce`：用一个卡在第一个 tick 上的时钟（`heldDriver`，`Next` 第一次被调时
+先等放行，ctx 取消了也等）把"已经叫停、还没收场"的窗口按住 —— 第一次 `Abort` 回 true、第二次回 false，放行后房间收场、
+列表空（本机 0.04 秒绿）；拆掉闸门红在"a second Abort of room 7 said it aborted something"。跳过的：`Join` 分流、
+`drain` 那些还是只有见绿（`TestBattleRoutesByRoom` 等有断言，但没做变异）。CI：`b581c10` 和 `d831add` 一起是第 74 次运行，
+红在 `-race` 那一步 —— 这条新测试自己的 DATA RACE，见下面一段；修掉之后第 75 次运行全绿，E8 在 CI 里红在"a win against a bot moved MMR"。
+
+**测试自己的竞争 + 收场的信号那一路**（2026-12-21，CI 第 74 次运行抓到的；`worms/battle_test.go`、`hosts/battled/main_test.go`）：
+第 74 次运行 `-race` 报的是 `TestBattleAbortCountsOnce` 自己的毛病：`done` 只说明服务端那一半收场了，客户端的 loopback goroutine
+可能还在 wasm 里跑自己的一步，而测试一返回 `t.Cleanup` 就把它的 sim 实例关掉 —— `Instance.Close` 写 `in.mod`、`Instance.fn`
+同时读它（本机 `-race` 跑 40 次抓到 1 次，和 CI 是同一份报告）。改法是等客户端退出再返回（结果放进带缓冲的 channel；结果本身
+不是这条测试要看的 —— 叫停的房间不发 Bye，客户端报的是连接被关）；`-race` ×40 零报告，变异 `abort-twice-says-yes` 照样红。
+顺带把"SIGTERM / 第二个 Ctrl-C 没在测试里发过"补上：`TestSIGTERMDrainsBeforeItExits`（SIGTERM 之后开房 503、局打完、结算报出去、
+以 0 退出）、`TestASecondSIGTERMExitsAtOnce`（宽限里第二个 SIGTERM 立刻把进程带走：退出状态是"死于 SIGTERM"，局不结算），
+信号真发给子进程（Windows 上跳过），席位用 roomcli 坐（`roomcliFiller`，不查终局哈希，不要 bot）。**本机第一次有了 Linux 下的
+跑法**：WSL 里装了一份 Go（`~/sdk/go`，用户目录，不碰 Windows 那份；`GOMODCACHE` 指向 Windows 的模块缓存就不用再下载），
+两条绿（15.8 / 5.5 秒）；变异 `target/hv/mut-signal.py` 两条全红（信号那条 goroutine 永远等不到 → 第一条红在"日志里没有
+shutdown  signal"；第一个信号之后不 `stop()` → 第二条红在"第二个 SIGTERM 之后 10 秒还在收场"）。跳过的：第二个 Ctrl-C 发的
+是 SIGTERM 不是 SIGINT（同一个 `NotifyContext`，道理一样）；WSL 里没有 bot-seat，带 bot 的那些测试在那边是跳过的。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -2121,6 +2173,15 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    `scripts/roomd-gates.sh` 退出时删自己的临时目录，Windows 上 `roomd.exe` 偶尔还没退干净，
    删不掉就报这一句（2026-12-18 本机见到一次）。看的是它前面那行 `42 gates passed`；残留的
    `/tmp/tmp.XXXXXXXXXX` 里只剩一个 `roomd.exe`，确认没有 `roomd` 进程之后手动删掉。
+26. **测试里起的 goroutine 若用着 `t.Cleanup` 会关的东西（sim 实例），测试返回前要等它退出。**
+   `TestBattleAbortCountsOnce` 第一版 `go loopbackClient(...)` 没等：`done` 只说明服务端那一半收场了，客户端还在 wasm 里
+   跑自己的一步，`t.Cleanup` 就 `Instance.Close`（写 `in.mod`），`Instance.fn` 同时读它 —— `-race` 报 DATA RACE
+   （CI 第 74 次运行；本机 `-count=40` 才撞到 1 次，所以"本机没报"不算数）。结果放进带缓冲的 channel，返回前等它。
+27. **Windows 上给子进程发不了 SIGTERM；这类测试在本机用 WSL 跑。** WSL 里装了一份 Go（`~/sdk/go`，2026-12-21，用户目录，
+   不碰 Windows 那份）：`wsl -e bash -lc 'export PATH=$HOME/sdk/go/bin:$PATH GOFLAGS=-buildvcs=false
+   GOMODCACHE=/mnt/c/Users/xingyin/go/pkg/mod; cd /mnt/g/Game && go test ./hosts/battled -run …'`（模块缓存指向 Windows 的，
+   不用再下载；在 drvfs 上第一次编译要两三分钟）。那边没有 bot-seat（Rust 编的 Linux 二进制），`requireBots` 的测试在 WSL 里
+   跳过；变异脚本也是这么调的（`target/hv/mut-signal.py`）。
 
 ## 7. 和用户合作的方式
 
