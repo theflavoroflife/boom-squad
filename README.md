@@ -357,16 +357,25 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
   哪一段不一样）、把到期的意图发出去、Bye 收场。主线程从不在 `Recv` 上阻塞 —— Unity 的一帧里
   等不到的东西就是卡住的渲染。收帧线程死在 Bye 之前（服务端断了）时，下一次 `Pump` 在主线程上抛
   `WireException`；死在 Bye 之后是正常收场。意图由调用方交进来（`Pump` 带一个剧本，或
-  `SendIntent` 一条），`slot` 永远填 0。**重连（Snapshot 装回去）不在这一版里**，Snapshot 只校验、记一行。
+  `SendIntent` 一条），`slot` 永远填 0。掉线之后 **`Reconnect(haveTick)`**：掐掉旧连接、带着
+  have_tick 重新握手（`SeatTaken` 在这条路上可重试，最多 20 次）、收 Welcome 之后紧跟的
+  Snapshot 装回去（`SimMatch.LoadState`：先刷 scratch、字节数必须是 `sim_state_size`、装完
+  `Tick` 必须等于快照说的 tick）、清掉旧连接留下的帧、`Upto = tick - 1`，再把紧跟的 Confirm
+  读完才回主循环（`PickUpState`，和 roomcli 的 `pickUpState` 一样不回主循环：step 之前状态必须
+  已经装好），然后重新起收帧线程。剧本和已发到哪一条都留着；服务端早把这个席位记成 ready 了，
+  不再发 Ready。旧收帧线程随旧连接死掉时**不**记进 `readerError`（它读的那条连接已经不是当前的）。
 
 冒烟是 `unity/Tests/NetBridgeSmoke.cs`：登录、排队、拿 golden 剧本里属于自己席位的输入、
 和补位的 bot 在 battled 里打完一局，最后一行和 roomcli 同一个格式。它的主循环就是 Unity 主循环
 的缩影：`StartReceiving()` 之后每 16 ms（`-frame-ms`，默认 60 FPS）`Pump` 一次；连续 10 秒一条
-服务端消息都没处理到就红，不等测试超时。`hosts/matchd` 的
+服务端消息都没处理到就红，不等测试超时。`-rejoin-at T` 在本地 tick 走到 T 的那一帧调一次
+`Reconnect`。`hosts/matchd` 的
 `TestCSharpClientPlaysAMatchOnBattled` 用 Roslyn csc（vswhere 找，和桥的冒烟同一条路）把它
 编出来，对着账号模式的 gated + matchd + battled 跑一遍，核对 rejects=0、winner 0/1、
 7 个回合边界全比过、终局哈希和 battled 自己算的一样、battled 的日志里没有一条"客户端
-自报对不上"、也没有"少报"（`seat 0 reported`）。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，
+自报对不上"、也没有"少报"（`seat 0 reported`）；`TestCSharpClientRejoinsBattled` 带
+`-rejoin-at 300` 再跑一遍，另外要看到客户端的 `resume   loaded` 和 battled 的
+`seat 0 resumed at tick`。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，
 都跳过（`WORMS_REQUIRE_CSC=1` 时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它，目前只在本机跑：
 
 ```powershell
@@ -374,12 +383,21 @@ $env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -coun
 ```
 
 验了的：本机这一局 1688 tick、3.6 秒（每 16 ms 一帧），`hash=0x8e9484b6d8efe437` 和 battled 的收场一行
-一样；变异（`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
+一样；带一次重连（tick 312 掐断，服务端在 311 上拍的 531504 字节快照装回去）的那一局**终局和不断线的
+那一局一模一样**（1688 tick、同一个哈希、7 个边界全比过，服务端没点名少报）。变异
+（`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
 `slot` 填别人的席位 → `NotYourSeat`、排队不带会话 → 401、自报的 tick 错一位 → battled 记
 `not a turn boundary`、自报一条不发 → battled 记 `seat 0 reported 0 of 6`、winner 印错、
 `Pump` 不排空信箱 → 收帧线程报"连接断了"、`Pump` 不 step → 一个边界都没比、不起收帧线程 →
 10 秒看门狗，这 10 条红；不刷 scratch、不管 Bye 的 padding、批内消息倒序（`Pump` 整批处理完才
-step，批内顺序无关）三条按预期还是绿的。
+step，批内顺序无关）三条按预期还是绿的。重连那几条（跑 `TestCSharpClientRejoinsBattled`）：
+装完不把自己的 tick 对到快照上 → "stepped … but sim says" 红；重连的 Hello 不带 have_tick →
+`Reject NotReady` 红；重连后不 `PickUpState`、不把 `Upto` 退回 `tick - 1` → 按预期绿（按帧 `Pump`
+的形状下快照和 Confirm 经信箱进来也在 step 之前处理完）；**三条是时序的**：不装快照 —— 快照的 tick
+和客户端自己的 tick 对不上时红（`the snapshot says tick 308 but the State in it says 312`），
+恰好相同时绿（锁步之下两边状态本来就一样，不装也对）；旧收帧线程的异常照记 —— 四跑三红
+（它死在 `Reconnect` 换连接之前的那一瞬才是绿的）；不清旧连接留下的帧 —— 绿，要 bot 恰好在
+断线前那十几个 tick 里有输入、帧被装了两遍才红。
 
 没验的 / 中途抓到的：~~**服务端不数"少报的哈希"** —— 一个从不自报的客户端照样打完这一局，
 battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的）~~ ✅ 2026-12-21 补上了服务端
@@ -392,7 +410,8 @@ battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的�
 `Confirm.upto` 少解一位的客户端只是每个窗口慢一 tick，终局哈希一样，这条测试看不出
 （`confirm-upto-off-by-one` 绿）；内容表装错也看不出 —— 这一局服务端给的就是默认内容；
 Unity 编辑器里还没用过（没有 MonoBehaviour，没有场景和 UI；`Pump` 每帧一次的形状已经定了）；
-重连、两个 C# 客户端对打、Steam 票都还没做。
+~~重连~~（✅ 同日，见上面）；重连只在"服务端好好地在跑"的情况下验过（它中途死掉的那条路没有
+健康的办法验）；两个 C# 客户端对打、Steam 票都还没做。
 
 ## 投机与回滚
 
@@ -1620,7 +1639,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上），重连、MonoBehaviour / 场景 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
+**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了），MonoBehaviour / 场景 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 

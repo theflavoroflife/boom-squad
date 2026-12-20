@@ -6,8 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**Unity 主循环接法**：`RoomClient.StartReceiving()` 后台线程收帧 + 每帧 `Pump(script)`，主线程不再阻塞在 `Recv` 上，
-   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行的结果记在下一次交接里）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**C# 重连**：`RoomClient.Reconnect(haveTick)` 带着 have_tick 重新握手，把服务端的 Snapshot 装回去接着打，
+   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `03f91a1`（**Unity 主循环接法**的交接，和 `b8d9eec` 同一次推送，同一天；第 61 次运行全绿，闸表作业 7 分 31 秒，见 §3）；再前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行全绿，闸表作业 7 分 44 秒，见 §3）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -67,7 +67,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `e961001`（第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `03f91a1`（第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -383,6 +383,18 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-21，`03f91a1`（Unity 主循环接法的交接，和 `b8d9eec` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 61 次运行，run id 50658124805，第 1 次尝试就绿）：闸表作业 17:40:53→17:48:24Z（**7 分 31 秒**），**43 条**全过
+  （23 绿 + 20 必须红）；`go test` 那一步 `hosts/matchd` 132.2 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled`
+  18.3 秒、`hosts/botworker` 5.6 秒、`worms` 6.0 秒、`hosts/apid` 0.4 秒、`svc/econ` 0.3 秒、`hosts/gated` 0.1 秒、
+  `core/wire` 0.07 秒、`hosts/internal/roomutil` 0.013 秒；fmt + clippy 17:40:54→17:41:18Z、Linux 原生列 17:40:53→17:42:41、
+  Windows 17:40:50→17:43:33、wasm 17:40:54→17:41:29、Apple 17:40:50→17:42:28、矩阵作业 17:43:40→17:43:42 —— 第一个作业
+  17:40:50 开跑、最后一个 17:48:24 结束，整次约 7 分半。
+- **2026-12-20，`3af7545`（服务端数少报的哈希 + 第 43 条闸的交接，和 `40406d0` 同一次推送）在 GitHub Actions 上全绿**
+  （7 个作业，第 60 次运行，run id 50657401003，第 1 次尝试就绿）：闸表作业 17:33:54→17:41:38Z（**7 分 44 秒**，43 条闸表
+  第一次上 Ubuntu）；fmt + clippy 17:33:52→17:34:09Z、Linux 原生列 17:33:54→17:35:55、Windows 17:33:50→17:36:29、
+  wasm 17:33:53→17:34:24、Apple 17:33:50→17:35:36、矩阵作业 17:36:35→17:36:37 —— 第一个作业 17:33:50 开跑、最后一个
+  17:41:38 结束，整次约 7 分 48 秒。这一次闸表日志没有下载，逐条的数字没抄。
 - **2026-12-21，`e961001`（Unity 客户端联机第一版的交接，和 `3d8abb5` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 59 次运行，run id 50655500847，第 1 次尝试就绿）：闸表作业 17:16:26→17:24:03Z（**7 分 37 秒**），**42 条**全过
   （22 绿 + 20 必须红；C# 那条冒烟在 Ubuntu 上是跳过的）；`go test` 那一步 `hosts/matchd` 142.6 秒、`hosts/battled`
@@ -1434,10 +1446,10 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 「服务端数少报的哈希」）、`confirm-upto-off-by-one`（客户端每个窗口慢一 tick，
 终局哈希一样）。本机：gofmt、`go vet ./...`、`unity-bridge-smoke.ps1`（桥的冒烟还是 `0xfafc2545691994d2`）。
 跳过的：`hosts/matchd` 整包没重跑（只加了一个测试文件）；CI 不跑这条（Windows 列没有 Go / wasm / bot-seat）；
-内容表装错看不出（这一局服务端给的就是默认内容）；重连（Snapshot → `LoadState`）没做；两个 C# 客户端对打
+内容表装错看不出（这一局服务端给的就是默认内容）；~~重连（Snapshot → `LoadState`）没做~~（✅ 同日，见下面「C# 重连」）；两个 C# 客户端对打
 没做；Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
 （工具链在 `C:\Rust`：`PATH=/c/Rust/cargo/bin`、`CARGO_HOME=C:\Rust\cargo`、`RUSTUP_HOME=C:\Rust\rustup`）。
-**下一步**：~~服务端数少报的哈希~~（✅ 同日）；~~Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）~~（✅ 同日，见下一段）；重连那一半；两个 C# 客户端对打。
+**下一步**：~~服务端数少报的哈希~~（✅ 同日）；~~Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）~~（✅ 同日，见下一段）；~~重连那一半~~（✅ 同日，见「C# 重连」）；两个 C# 客户端对打。
 
 **服务端数少报的哈希 + 闸表第 43 条 `silent-client`**（2026-12-21，`worms/room.go`、`hosts/roomcli/main.go`、
 `scripts/roomd-gates.sh`、`.github/workflows/ci.yml`）：`judge` 原来只数"报了的"（一致或者分叉），一个从不自报的
@@ -1477,9 +1489,38 @@ Bye 之前断，这条路径没有健康的办法验）。**顺带发现**：`no
 这条变异从此是时序的，`Ready` 里那次预发仍然是保证。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、桥的冒烟
 不受影响（它不编 `RoomClient.cs`）。跳过的：Unity 编辑器里没有 MonoBehaviour / 场景 / UI（`Pump` 每帧一次的形状已定，
 接的时候 `Update` 里调 `Pump`、渲染读 `Match`）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
-两个 C# 客户端对打没做。**下一步**：C# 重连那一半（Snapshot → `LoadState`，要给 `SimMatch` 加 `StateBytes` /
-`LoadState`）；MonoBehaviour 壳（一个场景：连上、按帧 `Pump`、把 `RenderView` 画出来）；两个 C# 客户端对打；
+两个 C# 客户端对打没做。**下一步**：~~C# 重连那一半（Snapshot → `LoadState`）~~（✅ 同日，见下一段）；MonoBehaviour 壳（一个场景：连上、按帧 `Pump`、把 `RenderView` 画出来）；两个 C# 客户端对打；
 Steam 票。
+
+**C# 重连（Snapshot → `LoadState`）**（2026-12-21，`unity/Assets/BoomSquad/RoomClient.cs` / `SimMatch.cs`、
+`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：`RoomClient.Reconnect(haveTick)` 是 roomcli
+`rejoin` 的 C# 版：先把 `conn` 摘掉、关旧连接（旧收帧线程的 `Recv` 随之抛出；`ReadLoop` 记下自己读的是哪条
+连接，不是当前的那条就安静退出，**不**记进 `readerError` —— 那是我们掐的，不是故障），带着 have_tick 重新
+握手（`Connect(addr, haveTick)`：`SeatTaken` 在这条路上可重试，最多 20 次、间隔 150 ms；认票的房间里同一个人
+的重连服务端直接顶掉旧连接，走不到重试），Welcome 之后不重新开局（`resuming = true`），`PickUpState` 在主线程
+上直接读到 Snapshot + 紧跟的 Confirm 为止：`Handle(Snapshot)` → `Load`：刷 scratch、`SimMatch.LoadState`
+（新：字节数必须是 `sim_state_size`，`Marshal.Copy` 进 state 缓冲，`RefreshView`）、`Match.Tick` 必须等于快照
+说的 tick、`Tick = tick`、`Upto = tick - 1`、清掉旧连接留下的帧桶；Confirm 把许可推回来；最后重新起收帧线程。
+`SimMatch` 的 state 缓冲本来就是 C# 自己 `AllocHGlobal` 出来的，所以不需要新的 FFI 导出（Go 那边是直接读写
+线性内存）。剧本和 `sent` 都留着，不再发 Ready（服务端在 `hello` 里已经把席位记成 ready）。冒烟加
+`-rejoin-at T`（本地 tick 到 T 的那一帧调一次 `Reconnect`）；Go 测试抽成 `csharpSmoke(t, extra...)`，
+`TestCSharpClientRejoinsBattled` 带 `-rejoin-at 300` 跑，另外要看到客户端的 `resume   loaded` 和 battled 的
+`seat 0 resumed at tick`。先红：冒烟不认识 `-rejoin-at`（exit 2）→ 加了旗标红在 CS1061（`Reconnect` 不存在）；
+绿：tick 312 掐断、服务端在 311 上拍的 531504 字节装回去，终局 1688 tick、`hash=0x8e9484b6d8efe437`，和不断线
+的那一局一模一样，7 个边界全比过，服务端没点名少报。变异 8 条（`target/hv/mut-csharp.py`，跑重连那条测试）：
+装完不把 `Tick` 对到快照上 → "stepped … but sim says" 红；Hello 不带 have_tick → `Reject NotReady` 红；
+不 `PickUpState`、不把 `Upto` 退回 `tick - 1` → 按预期绿（按帧 `Pump` 的形状下，快照和 Confirm 经信箱进来也在
+step 之前处理完）；**三条是时序的**：不装快照（`resume-no-load`）—— 快照的 tick 和客户端自己的对不上时红
+（`the snapshot says tick 308 but the State in it says 312`），恰好相同时绿（锁步之下两边状态本来就一样，不装也
+对；一跑绿、两跑红）；旧收帧线程的异常照记（`resume-old-reader-error-kept`）—— 四跑三红，绿的那次是它死在
+`Reconnect` 换连接之前的那一瞬；不清旧连接留下的帧（`resume-no-frames-clear`）—— 绿，要 bot 恰好在断线前那
+十几个 tick 里有输入、帧被装了两遍才红。300 是试出来的：重连的空档实测 1–4 个 tick，这一局的边界没有落在那
+里的。顺带：`bad-behavior-hash` / `no-fill-scratch` 两条老变异的锚点跟着改了（`Hello` 那行现在带 `haveTick`、
+`FillScratch` 现在有两处），重跑还是红 / 预期绿。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、gofmt。
+跳过的：`hosts/matchd` 整包没重跑（只跑了 `TestCSharpClient*` 两条）；`SeatTaken` 重试那条路没走到（认票的
+房间直接顶掉旧连接）；不认票的房间里的重连没试；重连只在"服务端好好地在跑"时验过；`Reconnect` 里的
+`Thread.Sleep(150)` 在 Unity 主线程上会卡一帧（只在重试时发生，真要避免得把重连也挪到后台线程 —— 没做）；
+两个 C# 客户端对打没做；Unity 编辑器里没有 MonoBehaviour / 场景 / UI。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -1971,7 +2012,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；还差重连、MonoBehaviour / 场景 / UI）、
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；还差 MonoBehaviour / 场景 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，还差看机器忙不忙；battled 的优雅收场 2026-12-21 有了）。
