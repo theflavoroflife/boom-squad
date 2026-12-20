@@ -21,7 +21,7 @@ cargo test                  # Rust 工作区测试
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（42 条：22 绿 + 20 必须红），本机约 5 分钟
+./scripts/roomd-gates.sh    # 联机闸表（43 条：23 绿 + 20 必须红），本机约 5 分钟
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 ./scripts/pg-local.sh       # 要 PostgreSQL 的测试在本机跑（便携版 PG 17，第一次下载约 330 MB；见「账号」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
@@ -297,6 +297,12 @@ client   hash  0xe77e7b8f50af16a3  OK
 - `-hz 120` 只是让 1000 tick 的一局在 8.3 秒里跑完。**只有服务端有这个开关**
   —— 客户端没有时钟，它 step 到哪取决于收到的 `Confirm{upto}`。锁步的窗口
   按 **tick 数**算，墙上时间不进任何一条断言
+- 第 43 条 `silent-client`（2026-12-21 起）：`roomcli -no-hash-report` 照常打、
+  照常拿服务端的 `TurnHash` 和自己的比，但一条 `HashReport` 都不发。服务端收场时
+  得把少报的席位指名道姓 —— `room     1: seat 0 reported 0 of 7 turn boundaries`，
+  而报全了的席位 1 **不**出现。这条闸不是"必须红"：少报不是分叉（`bot-seat`
+  就不自报），`diverged` 照样是 0；要的是那一句日志。`judge` 只数报了的，
+  所以在这之前一个从不自报的席位在服务端那边不留任何痕迹
 
 `sim` 是一份代码、三个宿主（`sim-dev` / Go+wazero / Unity）。
 三个宿主本身有价值：没有任何宿主能偷偷变成 `sim` 的隐含依赖。
@@ -368,8 +374,10 @@ $env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -coun
 自报的 tick 错一位 → battled 记 `not a turn boundary`、winner 印错 → 测试红，这 6 条红；
 不刷 scratch、不管 Bye 的 padding 两条按预期还是绿的。
 
-没验的 / 中途抓到的：**服务端不数"少报的哈希"** —— 一个从不自报的客户端照样打完这一局，
-battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的，要补服务端那一半）；
+没验的 / 中途抓到的：~~**服务端不数"少报的哈希"** —— 一个从不自报的客户端照样打完这一局，
+battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的）~~ ✅ 2026-12-21 补上了服务端
+那一半：收场时 `Close` 把少报的席位指名道姓（`seat 0 reported 0 of 6 turn boundaries`），
+这条变异现在红，闸表多了第 43 条 `silent-client`（见上面「联机闸表」）；
 `Confirm.upto` 少解一位的客户端只是每个窗口慢一 tick，终局哈希一样，这条测试看不出
 （`confirm-upto-off-by-one` 绿）；内容表装错也看不出 —— 这一局服务端给的就是默认内容；
 Unity 编辑器里还没用过（`RoomClient` 的 `Recv` 是阻塞的，接进主循环要另起一条线程或
@@ -1601,7 +1609,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」），重连和接进 Unity 主循环还没有；服务端还不数"少报的哈希"（一个从不自报的客户端照样打完一局）。
+**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」），重连和接进 Unity 主循环还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 

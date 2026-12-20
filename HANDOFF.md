@@ -6,8 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**Unity 客户端联机（第一版）**：`unity/Assets/BoomSquad/RoomClient.cs` 那一族，C# 客户端登录、排队、握手、锁步、自报哈希，
-   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**：`worms.LockstepRoom` 收场时把少报的席位指名道姓，
+   `roomcli -no-hash-report`，2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -67,7 +67,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `a5d985b`（第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `e961001`（第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -154,7 +154,7 @@ go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务 / bot-seat 的任何东西：闸表（本机约 4–5 分钟，机器空着跑）
 cargo build --release -p roomnet -p bot-seat   # 闸表不自己编这两个
-bash scripts/roomd-gates.sh                    # 最后一行必须是 "42 gates passed"
+bash scripts/roomd-gates.sh                    # 最后一行必须是 "43 gates passed"
 
 # bot 的固定角度基线和手动平衡对照
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v          # 对固定角度的基线
@@ -383,6 +383,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-21，`e961001`（Unity 客户端联机第一版的交接，和 `3d8abb5` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 59 次运行，run id 50655500847，第 1 次尝试就绿）：闸表作业 17:16:26→17:24:03Z（**7 分 37 秒**），**42 条**全过
+  （22 绿 + 20 必须红；C# 那条冒烟在 Ubuntu 上是跳过的）；`go test` 那一步 `hosts/matchd` 142.6 秒、`hosts/battled`
+  22.7 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/botworker` 7.1 秒、`worms` 6.0 秒、`hosts/apid` 0.6 秒、
+  `hosts/gated` 0.1 秒、`svc/econ` 0.3 秒、`core/wire` 0.07 秒、`hosts/internal/roomutil` 0.011 秒；fmt + clippy 17:16:33→17:16:55Z、
+  Linux 原生列 17:16:26→17:18:30、Windows 17:16:21→17:18:42、wasm 17:16:25→17:17:00、Apple 17:16:22→17:18:14、矩阵作业
+  17:18:48→17:18:52 —— 第一个作业 17:16:21 开跑、最后一个 17:24:03 结束，整次约 7 分 42 秒。
 - **2026-12-21，`a5d985b`（battle 按负载挑的交接，和 `b2079d6` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 58 次运行，run id 50653610217，第 1 次尝试就绿）：闸表作业 16:58:53→17:06:05Z（**7 分 12 秒**），**42 条**全过
   （22 绿 + 20 必须红）；`go test` 那一步 `hosts/matchd` 130.8 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled`
@@ -1423,14 +1430,35 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 `hash=0x8e9484b6d8efe437`）。变异 10 条（`target/hv/mut-csharp.py`）：行为哈希错 → `Reject BehaviorSkew`、
 `slot` 填 1 → `NotYourSeat`、`Ready` 前不预发 → `BadStamp`、排队不带会话 → 401、自报 tick +1 → battled 记
 `not a turn boundary`、winner 印成 2 → 红（6 条红）；不刷 scratch、不管 Bye 的 padding → 按预期绿（2 条）；
-**两条没抓住**：`no-hash-report`（从不自报的客户端照样打完，服务端不数少报的哈希 —— 要补 `worms.LockstepRoom`
-那一半：收场时每个席位比过几个回合边界、少了就记一行）、`confirm-upto-off-by-one`（客户端每个窗口慢一 tick，
+**两条没抓住**：`no-hash-report`（从不自报的客户端照样打完，服务端不数少报的哈希 —— ✅ 同日下一刀补上了，见下面
+「服务端数少报的哈希」）、`confirm-upto-off-by-one`（客户端每个窗口慢一 tick，
 终局哈希一样）。本机：gofmt、`go vet ./...`、`unity-bridge-smoke.ps1`（桥的冒烟还是 `0xfafc2545691994d2`）。
 跳过的：`hosts/matchd` 整包没重跑（只加了一个测试文件）；CI 不跑这条（Windows 列没有 Go / wasm / bot-seat）；
 内容表装错看不出（这一局服务端给的就是默认内容）；重连（Snapshot → `LoadState`）没做；两个 C# 客户端对打
 没做；Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
 （工具链在 `C:\Rust`：`PATH=/c/Rust/cargo/bin`、`CARGO_HOME=C:\Rust\cargo`、`RUSTUP_HOME=C:\Rust\rustup`）。
-**下一步**：服务端数少报的哈希；Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）；重连那一半；两个 C# 客户端对打。
+**下一步**：~~服务端数少报的哈希~~（✅ 同日）；Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）；重连那一半；两个 C# 客户端对打。
+
+**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**（2026-12-21，`worms/room.go`、`hosts/roomcli/main.go`、
+`scripts/roomd-gates.sh`、`.github/workflows/ci.yml`）：`judge` 原来只数"报了的"（一致或者分叉），一个从不自报的
+席位在服务端那边不留任何痕迹。现在 `LockstepRoom` 多一本账 `judged []int`（每个席位判过几条自报，分叉的也算
+报过），`Close` 时 `underReported()` 把"该报的数"（终局那个 tick **之前**的回合边界数 —— `GameOver` 和 `TurnEnded`
+可以同 tick，那一条自报在 `Bye` 之后才到，`core` 收场后不再排空入站队列，必然丢）和它对着看，少报的席位每个
+一行：`room     1: seat 0 reported 0 of 7 turn boundaries`，报全了的席位不出现。**不进 `Diverged()`**：少报不是分叉，
+`bot-seat` 不自报，算进去每一局 bot 对战都红；它只是"这个席位没被验过"，也**不进结算**。`roomcli` 多一个
+`-no-hash-report`（照常打、照常拿服务端的 `TurnHash` 和自己的比，只是不往上发），闸表第 43 条用它：席位 0 退出 0
+且 `7 turns  OK`、席位 1 不被点名、服务端 `diverged=0 rejects=0` 且点名席位 0。先红的测试两条（`worms/room_test.go`）：
+`TestUnderReportedCountsBoundariesBeforeTheEnd`（包内摆字段：终局同 tick 的边界不算该报）、
+`TestCloseNamesTheSeatsThatNeverReported`（真实例跑 1000 tick，席位 0 每个边界报对、席位 1 不报，`Close` 后日志
+点名席位 1 `0 of N`、不点席位 0、`Diverged()==0`）。变异 5 条（`target/hv/mut-silent.py`，单测 + 单跑第 43 条
+`target/hv/silent-gate.sh`）：`judge` 不计数 → 两边红（闸红在"点名了席位 1"）；`Close` 不打日志 → 两边红；
+把少报算进 `diverged` → 两边红；`-no-hash-report` 开关失效 → 闸红；"该报的"把终局 tick 算进去 → 单测红、
+闸绿（golden 最后一个边界在 994 < 1000，闸看不出，所以单测存在）。C# 那条冒烟加了"battled 日志里没有
+`seat 0 reported`"：`no-hash-report` 变异现在红（`seat 0 reported 0 of 6 turn boundaries` —— C# 那一局的最后一个
+边界和终局同 tick，所以是 6 不是 7）。闸表从 42 条变 **43 条（23 绿 + 20 必须红）**，CI 作业名跟着改。
+本机：`go test ./worms/... ./core/...` 33 条绿、`go vet ./...`；整表 `bash scripts/roomd-gates.sh` **43 条全过**（23 绿 + 20 必须红，约 7 分半；第 39 条 1717 tick、第 41 条 1711 tick、第 42 条 2064 tick `ropes c0=2 c1=0`）。跳过的：`hosts/roomd` / `hosts/battled` 的整包
+没单独重跑（闸表跑了它们的二进制）；bot 对战的日志里现在每局多两行"席位 0 / 1 reported 0 of N"（bot 不自报，
+这是对的话，但没人读它）；一个中途重连的席位会按它缺席的那几个边界被点名（对的话，但没和"dropped"那行放在一起看）。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
