@@ -6,8 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是 `747360e`（**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**，2026-12-21；它的 CI 是第 55 次运行，
-   结果记在下一次交接里）。最近一次有结果的运行在 `762a80e` 上（**撮合队列放进 Redis** 的交接，和 `bc6e9a3` 同一次推送，2026-12-20；第 54 次运行
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**几个 battle 进程**：`matchd -battle` 地址表，2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `dc05711`
+   （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
+   全绿，闸表作业 7 分 46 秒，见 §3）；再前面是 `762a80e`（**撮合队列放进 Redis** 的交接，和 `bc6e9a3` 同一次推送，2026-12-20；第 54 次运行
    红了一条 —— `match-grace`，重连的 Hello 比旧连接的 EOF 先到，修在 `747360e`，见 §3 / §5）；它前面是 `52f32aa`（**bot 走 Redis Stream** 的交接，和 `14d8a10` 同一次推送，同一天；第 53 次运行
    全绿，闸表作业 6 分 52 秒，见 §3）；再前面是 `37f513c`（**多房间的 battle** 的交接，和 `887d15b` 同一次推送，
    同一天；第 52 次运行全绿，闸表作业 6 分 06 秒，见 §3）；再前面是 `8ba3f21`（**本机跑 PG 测试**的交接，和 `c271997` 同一次推送，2026-12-18；第 51 次运行
@@ -63,7 +64,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `52f32aa`（第 53 次运行；`762a80e` 的第 54 次运行红在 `match-grace` 一条，见 §3；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `dc05711`（第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -379,6 +380,16 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-21，`dc05711`（`StartBattle` 换成 gRPC + 重连顶掉旧连接的交接，和 `747360e` 同一次推送）在 GitHub
+  Actions 上全绿**（7 个作业，第 55 次运行，run id 50649236442，第 1 次尝试就绿）：闸表作业
+  16:17:59→16:25:45Z（**7 分 46 秒**），**42 条**全过（22 绿 + 20 必须红），其中 `match-grace` 是第 54 次运行
+  红的那条（"account 42 dropped at 162 and came back, nobody took the seat"）；`go test` 那一步 `hosts/matchd`
+  116.5 秒（两条 battled 端到端 + 55 秒的 Redis 队列端到端）、`hosts/internal/taskqueue` 17.5 秒、
+  `hosts/battled` 9.8 秒（多了 gRPC 那条）、`hosts/botworker` 6.0 秒、`worms` 6.0 秒（多了两条重连）、
+  `svc/econ` 0.7 秒、`hosts/apid` 0.5 秒、`hosts/gated` 0.1 秒、`core/wire` 0.1 秒、`hosts/internal/roomutil`
+  0.01 秒；fmt + clippy 16:18:00→16:18:20Z、Linux 原生列 16:17:59→16:19:13、Windows 16:17:56→16:20:43、
+  wasm 16:18:07→16:19:10、Apple 16:17:55→16:19:47、矩阵作业 16:20:52→16:20:55 —— 第一个作业 16:17:55 开跑、
+  最后一个 16:25:45 结束，整次约 8 分钟。
 - **2026-12-20，`762a80e`（撮合队列放进 Redis 的交接，和 `bc6e9a3` 同一次推送）在 GitHub Actions 上
   红了一条**（7 个作业，第 54 次运行，run id 50647097982）：闸表作业 15:58:13→16:05:05Z（6 分 52 秒），
   **41 过 1 红** —— `match-grace`：`diverged=0 rejects=1`，日志里 `room 1: Reject SeatTaken to seat -1`
@@ -648,7 +659,7 @@ bot 那几刀不碰 `sim`。
 3. **服务端的几处简化版**：多房间 battle 有了第一版（`core.Battle` + `hosts/battled`，2026-12-18 / 20，
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
    `StartBattle` 的 gRPC 形状 2026-12-21 也有了（`battled -grpc` + `matchd -battle grpc://…`），
-   但多个 battle 进程之间怎么分房间没做；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；走队列的 bot 和撮合队列只在 miniredis 上验过，真 Redis 没跑过。
+   几个 battle 进程到了"地址表 + 轮着开 + 连不上的跳过"（同一天），还没有按负载挑；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；走队列的 bot 和撮合队列只在 miniredis 上验过，真 Redis 没跑过。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
 6. **玩法内容**：现在 9 把武器（火箭、手雷、迫击炮、集束炸弹、空袭、传送、绳索、钢梁横放、
@@ -1329,7 +1340,17 @@ matchd 带了 `grpc://` 却走 HTTP。**中途抓到的**：第一版测试只�
 `TestARejoinAheadOfTheOldConnectionsEOFTakesTheSeat`（红在 `Reject (SeatTaken), want Welcome`）；守着的
 那条 `TestARejoinWithAnotherAccountsTicketIsStillRefused` 第一次变异**没红**（`target/hv/mut-rejoin.py`）——
 它没开局，拒掉重连的是"没开局不顶"而不是账号检查；补上 Ready + 等一帧之后变异才红（`got Welcome, want
-Reject SeatTaken`）。**下一步**（按大小）：几个 battle 进程（matchd 在多个 `-battle` 地址里挑）。
+Reject SeatTaken`）。
+
+**几个 battle 进程**（2026-12-21，`hosts/matchd/battle.go` `postStart`）：`-battle` 给一个逗号分隔的地址表
+（http / grpc 混着也行），房间从上一次答应的那个的后面开始轮着开；连不上的（HTTP 连不上、gRPC `Unavailable`）
+是 `battleDown`，记一行 `battle   <addr> did not answer`、跳到下一个；房间号开着、正文有毛病、超时都是答案，
+不换人。先红的测试 `TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne`（红在 matchd 不认识逗号表）；变异
+3 条全红（`target/hv/mut-battles.py`）：HTTP 连不上不跳、gRPC 连不上不跳、不轮着开。**中途抓到的**：第一版
+轮转按"试过的个数"往前数，跳过的那个也占一轮 —— 表头死了的时候前两局连着开在同一个 battle 上；测试红在
+"room 2 不在 A 上"，改成从答应的那个的后面开始。本机：gofmt、`go vet ./...`、`go test ./hosts/matchd ./hosts/battled` 全绿一次（matchd 161.0 秒，含三条 battled 端到端；battled 24.3 秒）。跳过的：按负载挑
+（谁的房间少）没做；battle 中途挂掉（开着局的那个）没有测试；`-race` 没跑；闸表没重跑（裁判是 CI）。
+**下一步**（按大小）：battle 按负载挑（`ListRooms` 看谁的房间少）；battled 的优雅收场（等所有局打完再退）。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -1822,7 +1843,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
-2026-12-21 有了；还差几个 battle 进程之间怎么分房间）。
+2026-12-21 有了；几个 battle 进程到了地址表 + 轮着开，还差按负载挑）。
 
 **早先记下的零散入口**：
 
