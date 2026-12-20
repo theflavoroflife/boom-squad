@@ -6,8 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `2702a85`（**对账定时跑**的交接，和 `4876434` 同一次推送，2026-12-18；第 50 次运行
-   红了一条 —— 定时跑那条端到端的接线里 apid 没带 `-record-dir`，已修，见 §3）；它前面是 `364046a`（记 CI 第 47、48 次运行和
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `8ba3f21`（**本机跑 PG 测试**的交接，和 `c271997` 同一次推送，2026-12-18；第 51 次运行
+   全绿，闸表作业 6 分 04 秒，见 §3）；它前面是 `2702a85`（**对账定时跑**的交接，和 `4876434` 同一次推送，
+   同一天；第 50 次运行红了一条 —— 定时跑那条端到端的接线里 apid 没带 `-record-dir`，修在 `c271997`，
+   第 51 次运行绿了，见 §3）；再前面是 `364046a`（记 CI 第 47、48 次运行和
    用户定 `-reconcile-abort` 默认关的交接，只改文档，同一天，第 49 次运行全绿，闸表作业
    6 分 04 秒，见 §3）；再前面是 `8de4418`（**没录像的对局标 aborted**
    的交接，和修 SQL 引号的 `2241a9a`、`859edf1` 同一次推送，同一天，第 48 次运行全绿，闸表作业
@@ -57,9 +59,9 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端全绿到
-   `364046a`（第 49 次运行；之后的 `2702a85` 第 50 次运行红了一条测试的接线，已修；中间 `41c7a92` 的
+   `8ba3f21`（第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
-   已修，见 §3；更早
+   都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
    时序问题，已修，见 §3）。
 
@@ -367,6 +369,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-18，`8ba3f21`（本机跑 PG 测试的交接，和对账定时跑的修复 `c271997` 同一次推送）在
+  GitHub Actions 上全绿**（7 个作业，第 51 次运行，run id 50297621243，第 1 次尝试就绿）：闸表作业
+  12:42:53→12:48:57Z（**6 分 04 秒**），**42 条**全过（22 绿 + 20 必须红），账号存储 = postgres；
+  `go test` 那一步 `hosts/matchd` 53.5 秒（第 50 次红在它身上的 `TestReconcileLoopSettlesAndAbortsStuckBattles`
+  这次绿了）、`worms` 1.1 秒、`hosts/apid` 0.7 秒、`svc/econ` 0.4 秒、`core/wire` 0.1 秒、`hosts/gated`
+  0.1 秒；fmt + clippy 12:42:53→12:43:13Z、Linux 原生列 12:42:53→12:44:53、Windows 12:42:48→12:45:23、
+  wasm 12:43:09→12:43:48、Apple 12:42:49→12:44:19、矩阵作业 12:45:31→12:45:34 —— 第一个作业
+  12:42:48 开跑、最后一个 12:48:57 结束，整次约 6 分钟。
 - **2026-12-18，`2702a85`（对账定时跑的交接，和 `4876434` 同一次推送）在 GitHub Actions 上红了一条**
   （第 50 次运行，run id 50293155211；推送后排队约 5 分钟）：闸表作业 12:15:11→12:17:09Z 红在 `go test`
   那一步，**只有一处**：`hosts/matchd` 的 `TestReconcileLoopSettlesAndAbortsStuckBattles` —— 它第一次在
@@ -599,8 +609,9 @@ bot 那几刀不碰 `sim`。
    开发窗口已有回放功能。
 2. **Steam 接入的另一半。** 服务端那一半做了，只在假 Steam API 上测过；客户端拿票
    （Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key。
-3. **服务端的几处简化版**：一局一个 `roomd` 进程（不是多房间 + gRPC `StartBattle`）；
-   bot 进程由 `roomd` 在本机 `exec`（不是 Redis Stream）；撮合队列在内存里
+3. **服务端的几处简化版**：多房间 battle 有了第一版（`core.Battle` + `hosts/battled`，2026-12-18 / 20，
+   §5 末尾），但 `StartBattle` 还是 HTTP 不是 gRPC、多个 battle 进程之间怎么分房间没做；
+   bot 进程由房间在本机 `exec`（不是 Redis Stream）；撮合队列在内存里
    （`matchd` 一重启就清空）。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
@@ -1182,6 +1193,35 @@ trust 认证。`test`（默认）先 `DROP SCHEMA public CASCADE`（和 CI 每�
 账号存储那两条 PG 变异（去掉 `ON CONFLICT`、去掉 `expires_at > $2`）还没有在它上面跑过；只接了
 Windows 这台开发机。
 
+**多房间的 battle**（2026-12-18 `core.Battle`，2026-12-20 `battled` + `matchd -battle`；模型自己排的
+下一刀 —— 把服务端的替身换成正式的形状；说明见
+`README.md`「撮合 → 多房间的 battle」）：`core.Battle`（`core/battle.go`）按客户端 `Hello` 里的房间号把连接
+分给同一个进程里的多个 `core.RoomHost`（不认识的房间回 `Reject(NoSuchRoom)`；`Start` / `Abort` / `Rooms`；
+`Hello` 前的 `Auth` 递给房间，别的帧当场拒），房间由宿主给的 `RoomOpener` 开，`Battle` 不知道 worms 的存在
+（`worms.HelloRoom` 是它唯一需要的解码器）。`hosts/battled` 用它：一个游戏端口、一个控制端口
+（`/v1/room/start`、`/v1/room/abort`、`/v1/rooms`，`Authorization: Service <hex>`），开房前把正文里能错的
+都查一遍（见 README），收场后结算。`matchd -battle URL` 让撮合器改走它（`-roomd` / `-bot-seat` /
+`-ticket-key` 不再要，`-service-token` 连 `-dev` 也要；`-rules` / `-record-dir` / `-wasm` 在这条路上被拒，
+它们是 battled 的参数）。roomd 的结算上报、bot 拉起、种子 / 录像目录、日志抽到 `hosts/internal/roomutil`，
+roomd 和 battled 共用（roomd 的行为不变；闸表重跑的情况见下面）。先写的测试：`worms/battle_test.go`
+五条（红在 `undefined: NewBattle`）、`hosts/battled/main_test.go` 三条、`hosts/matchd/battle_test.go`
+一条（红在 matchd 不认识 `-battle`）。**端到端那条第一次跑抓到一处**：battled 把每个有 bot 票的席位都当成
+"开局就坐着"，人拿着票进来撞 `SeatTaken` —— 修成只让 `fill` 的席位先坐；两处变异（battled 那个条件、
+matchd 的 `fill` 标记）各红一次。另一处是重构 `launcher.open` 时漏了给人票填地址（链路测试红在
+"the queue answer is incomplete: addr"），补上。本机：`go vet`、gofmt、`go test ./...` 全绿（matchd 51 秒、
+battled 9 秒、worms 4 秒）。**闸表在本机没有跑出一次全绿**（工作区上 6 次：第 1 次是 `Relay` 加时间戳的真 bug，修了；
+之后 5 次各红 9–23 条，都在 3way / spoof-seat / match-grace / custom-rules / rust-drop-frame 这类客户端要按节拍送输入的闸上，
+症状是整局慢下来、客户端晚几十毫秒到几秒、被 `BadStamp` 拒，服务端和客户端**同时**慢）。对照：同一台机器把这份改动
+`git stash` 掉、在 HEAD 上跑整表，42 条全过一次；同一条局（3way、spoof-seat）用 HEAD 和工作区的 roomd 交替各跑 8 局，
+HEAD 16/16、工作区 15/16 干净（唯一一局红的是整局拖到 17 秒的那局）；roomd 在这些闸上的代码两边相同（diff 只有 bot 和
+结算两条路）。判断是这台机器在整表负载下的节拍抖动，没找到和这份改动有关的证据 —— 裁判是 CI，推送后的下一次运行是
+这份改动的第一次整表。跳过的：battled 没有优雅收场（Ctrl-C 掐断正在打的局、
+不结算）；`-race` 只在 `worms/battle_test.go` 上跑过，没在 `hosts/battled` 上跑；控制接口的 401 / 409 /
+录像名默认成对局号这三条只见过绿，没做变异；真 apid + PostgreSQL 的结算链路还是走 roomd，没有走
+battled 的版本；`scripts/dev-match.sh` 没有改成可以走 battled。**下一步**（按大小）：bot 走 Redis Stream
+（`roomutil.Bots` 换成一个往队列里扔任务的实现，bot-worker 另起一个进程消费）、撮合队列放进 Redis、
+`StartBattle` 换成 gRPC。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1670,8 +1710,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    量一遍再说；(g) 手感数值（够得到 160 像素、长 31、厚 5、
    每队 3 根）是占位。
 
-**更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端三处简化版换成
-正式版。每一块都远大于上面任何一刀，要用户先定方向。
+**更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端剩下的几处简化版换成
+正式版（bot 走 Redis Stream、撮合队列放进 Redis、`StartBattle` 换成 gRPC；多房间 battle 的第一版
+2026-12-18 / 20 有了）。
 
 **早先记下的零散入口**：
 

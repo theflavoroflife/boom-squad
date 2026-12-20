@@ -208,7 +208,9 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
-| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、`exec roomd` 开房间 |
+| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled） |
+| `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST），收场后结算 |
+| `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、本机拉起 bot、种子 / 录像目录、日志 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
@@ -1450,7 +1452,7 @@ match）：
 
 | 谁 | 决定什么 |
 |---|---|
-| `matchd` | 谁和谁打、哪些席位是 bot（等不到人就填）、向 gated 要票、`exec roomd` 开房间 |
+| `matchd` | 谁和谁打、哪些席位是 bot（等不到人就填）、向 gated 要票、开房间（`exec roomd`，或者 `-battle` 让 battled 开） |
 | 房间（`core.RoomSpec.AbandonAfter`） | 一个开局之后断开的席位**被放弃了**（宽限内没回来） |
 | `roomd` 的 botworker | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐；托管：`--resume`） |
 
@@ -1464,9 +1466,9 @@ match）：
 都收到了该收的配置：第 28 条两个开关都不给、检查 900 节点预算和两个默认值都传到了子进程，
 第 29 条检查两个 `-bot-…=false` 也传到了。
 
-**还是替身的东西**（都写在代码注释里）：一局一个 `roomd` 进程（不是 §6.5 的
-多房间 battle + gRPC `StartBattle`）；botworker 是本机 `exec`（不是 Redis
-Stream）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
+**还是替身的东西**（都写在代码注释里）：多房间 battle 有了第一版（下面
+「多房间的 battle」），但 `StartBattle` 是 HTTP 不是 gRPC；botworker 是本机 `exec`
+（不是 Redis Stream）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
 golden 开局；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
 
@@ -1500,6 +1502,57 @@ bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 b
 一局跑满上限没有赢家，修过的版本 `rejects=0`、打完。那一局的旧 `lag max`
 读数是 **0**（它只在两次 step 之间取样）—— 所以现在 `bot-seat` 多打印一个
 "想完那一刻落后多少"。修完之后整表重跑一次全绿，④ 重跑一次只红 `match-dup`。
+
+### 多房间的 battle：`core.Battle` + `battled`（2026-12-18 起，`battled` 和 `matchd -battle` 2026-12-20）
+
+§6.5 那个 battle 进程有了第一版：**一个进程、一个游戏端口、多个房间**。两块：
+
+- `core.Battle`（`core/battle.go`）只做分流。每条新连接先偷看它的头几帧：`Hello` 里的
+  房间号决定它去哪个房间（`core.RoomHost`），不认识的房间号回 `Reject(NoSuchRoom)`；
+  `Hello` 之前的 `Auth` 原样递给房间；别的帧（控制帧、不是 `Hello` 的数据帧、长度不对的
+  `Hello`）当场拒掉。`Start` 开一个房间（同一个号开着就 `ErrRoomExists`），`Abort` 收掉一个，
+  房间结束自己从列表里撤掉。房间怎么开（sim 实例、剧本、录像）是宿主给的 `RoomOpener`，
+  `Battle` 不知道 worms 的存在。这几条由 `worms/battle_test.go` 验（五个测试；"不查房间号"、
+  "不递 `Auth`"、"重复开房不拒"、"`Abort` 不标记"、"房间结束不撤"、"`Hello` 前的废话不拒"
+  六处变异各红一次）。
+- `hosts/battled` 把它跑成一个服务：游戏端口（`-listen`，默认 7850）收客户端，控制端口
+  （`-control`，默认 7851）收 matchd 的三样 —— `POST /v1/room/start`（正文就是开局契约：
+  房间号、席位数、tick 上限、种子、录像名、`battle_id` + `settle`、`abandon_after`、每个席位
+  的 bot 票（hex）和它是不是开局就坐着）、`POST /v1/room/abort?room=N`、`GET /v1/rooms`。
+  三样都要 `Authorization: Service <hex>`（和 apid 收的是同一份凭据）。开房之前把正文里
+  能错的都查一遍：席位数、`battle_id` / `settle` 要一起给、要录像但没有 `-record-dir`、
+  认票的房间（`-ticket-key`）里一个没票的 bot、`abandon_after` 却有席位没有 bot 票 ——
+  一个"会把席位交给 bot、但那个席位没有 bot 票"的房间，那条策略在那个席位上是一条永远
+  不被执行的分支，而它要到一局打到一半时才会被发现。收场之后由 battled 结算、删掉那一局
+  的票文件；bot 还是本机 `exec`（`roomutil.Bots`），和 battled 同生共死。
+
+`matchd -battle http://127.0.0.1:7851` 让撮合器改走这条：`-roomd` / `-bot-seat` / `-ticket-key`
+不再要（房间不在本机），但 `-service-token` 连 `-dev` 也要 —— battle 只替拿得出凭据的撮合器
+开房。速率、wasm、规则文件、录像目录、bot 的搜索开关都是 battled 的启动参数；matchd 这边
+给了 `-rules` / `-record-dir` / `-wasm` 会被拒（安静忽略的话，一个以为设了录像目录的 matchd
+会在对账时找不到录像）。`-map-seed`、`-ticks`、`-abandon-after` 跟着每一局递过去；要结算
+（`-api`）时录像名就是对局号（对账在录像目录里找的就是 `<battle>.wrpl`，那个目录是
+battled 的 `-record-dir`）。
+
+```bash
+go build -o battled ./hosts/battled && cargo build --release -p bot-seat
+./battled -service-token service.token -ticket-key gate.key.pub \
+    -bot-seat target/release/bot-seat -record-dir target/records -hz 480 &
+go run ./hosts/matchd -dev -battle http://127.0.0.1:7851 -service-token service.token \
+    -gate http://127.0.0.1:7900 -fill-after 1s -abandon-after 0 &
+go run ./hosts/roomcli -match http://127.0.0.1:7950 -account 1 -expect ""
+```
+
+验的是：`hosts/battled/main_test.go`（一个进程开两个房间、拒不认识的房间号、收掉一个，
+没有凭据 401；两个 bot 打完一局，录像落在 `-record-dir`、结算报到替身 apid，报上去的哈希
+和那份录像放出来的同一个数）和 `hosts/matchd/battle_test.go`（`TestMatchdOpensRoomsOnBattled`：
+gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没有 roomd**）。后者第一次跑
+就红出一处：battled 把每个有 bot 票的席位都当成"开局就坐着"，人拿着票进来撞
+`SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
+"每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
+
+**还是替身的**：`StartBattle` 是 HTTP 不是 gRPC；botworker 是本机 `exec` 不是 Redis Stream；
+battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；多个 battle 进程之间怎么分房间没做。
 
 ## 账号（M5 第三刀）
 
@@ -1644,7 +1697,8 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 那一行 'settled'、赢家的金币和一条流水 —— 要 PG（CI，本机 `scripts/pg-local.sh`）。重试那条
 路也量了（2026-12-18）：替身第一次回 503 时 roomd 隔 1 秒用同样的事实再报一次、回 4xx 时不
 重试（同在 `hosts/matchd/settle_test.go`）；六次都失败时间隔 1、2、4、8、16 秒、最后一次
-之后不再等（`hosts/roomd/settle_test.go`，等待换成只记时间的，一瞬间跑完）。
+之后不再等（`hosts/internal/roomutil/settle_test.go`，等待换成只记时间的，一瞬间跑完；2026-12-18 写，
+2026-12-20 跟着结算上报一起从 roomd 抽到 `roomutil`，battled 用的是同一份）。
 录像本身也在验（2026-12-18）：`TestReplayYieldsTheRoomsFacts` 把 roomd 录下的那份 `.wrpl` 用
 `worms.ReplayOutcome` 在另一个实例上放一遍，三个事实和房间报给 apid 的相同（本机绿；"不看
 `GameOver` 事件"、"不核对头部哈希"两处变异各红一次）；`hosts/apid/reconcile_test.go` 用假的经济库
@@ -1687,6 +1741,11 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
+- [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：battled 没有优雅收场（Ctrl-C 掐断正在
+      打的局、不结算）；`-race` 只在 `worms/battle_test.go` 上跑过，没在 `hosts/battled` 上跑；
+      控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；真 apid + PostgreSQL
+      的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本；
+      **这份改动的闸表还没在 CI 上跑过**（本机的整表 12-18 那 6 次都抖，见 §5；推送后看第 52 次运行）
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
