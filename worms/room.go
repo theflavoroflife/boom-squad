@@ -154,6 +154,12 @@ type LockstepRoom struct {
 	outcome  core.BattleOutcome
 	diverged int
 
+	// judged 是每个席位**判过**的自报数（一致的 + 分叉的都算：一条分叉的
+	// 自报也算报过，它的问题记在 `diverged` 里）。收场时和 `underReported`
+	// 的"该报的数"对着看，少报的席位指名道姓 —— 一个从不自报的席位
+	// 否则在两边都不留痕：`judge` 只数报了的。
+	judged []int
+
 	// seatTaken 记哪个席位被占过。重连要能回到同一个席位，而
 	// `core` 只知道"这个席位现在有没有连接"。
 	seatTaken []bool
@@ -186,6 +192,7 @@ func NewLockstepRoom(in *simhost.Instance, cfg RoomConfig) (*LockstepRoom, error
 		confirmedUpto: -1,
 		marks:         map[uint32]turnMark{},
 		claims:        map[uint32][]claim{},
+		judged:        make([]int, cfg.Seats),
 		seatTaken:     make([]bool, cfg.Seats),
 		snapshotAt:    map[uint32]bool{},
 	}
@@ -607,6 +614,7 @@ func (r *LockstepRoom) Report(seat int, payload []byte) bool {
 
 // judge 比一条自报和服务端那份。
 func (r *LockstepRoom) judge(seat int, tick uint32, hash uint64, segs []uint64) bool {
+	r.judged[seat]++
 	mark := r.marks[tick]
 	if mark.hash == hash {
 		return true
@@ -651,15 +659,49 @@ func (r *LockstepRoom) nameDivergence(mine, theirs []uint64) string {
 // 不确定性的证据，是两边停在了不同的地方 —— 把它记成红的会让
 // `GameOver` 那条路径随机变红，而一条随机变红的闸等于没有闸。
 // `Close` 会把它们打出来，所以它们也不是无声的。
+//
+// **少报的也不计入。** 一个从不自报的席位不是分叉：`bot-seat` 不自报，
+// 算进来的话每一局 bot 对战都是红的。它是"这个席位没被验过"，由
+// `Close` 按席位打出来（见 `underReported`）。
 func (r *LockstepRoom) Diverged() int { return r.diverged }
 
+// underReported 列出比该报的少自报了的席位（从小到大），以及该报的数。
+//
+// "该报的"是终局那个 tick **之前**的回合边界数。`GameOver` 和 `TurnEnded`
+// 可以落在同一个 tick 上，而那一条自报是在 `Bye` 之后才到的 —— `core`
+// 收场后不再排空入站队列，它必然丢。把它算进来的话，一局恰好这样收场的
+// 对局会少报一个，而两边其实都对。
+func (r *LockstepRoom) underReported() (seats []int, expected int) {
+	for tick := range r.marks {
+		if tick < r.tick {
+			expected++
+		}
+	}
+	for seat, n := range r.judged {
+		if n < expected {
+			seats = append(seats, seat)
+		}
+	}
+	return seats, expected
+}
+
 // Close 放掉这一局的 wazero 实例。
+//
+// 收场前先把自报的账打出来：谁比该报的少报了几个回合边界。`judge` 只数
+// 报了的，所以一个从不自报的席位要到这里才留痕 —— 它照样打完、照样
+// `diverged=0`，而服务端对它那一份 sim 的全部了解是零。
 func (r *LockstepRoom) Close() error {
 	for tick, cs := range r.claims {
 		for _, c := range cs {
 			r.logf("room     %d: seat %d reported tick %d, which is past the end "+
 				"of this match (it ran %d tick(s) ahead)",
 				r.cfg.RoomID, c.seat, tick, tick-r.tick)
+		}
+	}
+	if seats, expected := r.underReported(); len(seats) > 0 {
+		for _, seat := range seats {
+			r.logf("room     %d: seat %d reported %d of %d turn boundaries",
+				r.cfg.RoomID, seat, r.judged[seat], expected)
 		}
 	}
 	return r.in.Close()

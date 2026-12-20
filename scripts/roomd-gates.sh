@@ -3,7 +3,7 @@
 # roomd-gates.sh —— M4 的闸表。
 #
 # 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 二十二条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 二十三条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -32,6 +32,9 @@
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
+#
+# 第 43 条是一个从不自报哈希的席位（`roomcli -no-hash-report`）：服务端收场时
+# 得把它指名道姓地说出来，而不是 `diverged=0` 地放过去。
 #
 # 第 27–31 条和第 40 条是撮合器（M5 第二刀）：`matchd` 排队、凑局、开房间，房间自己
 # 判定掉线的席位被放弃、交给 bot。
@@ -1873,6 +1876,53 @@ else
 fi
 [ $ro -eq 1 ] && ok bot-rope "$(field "$WORK/ro.srv" tick) ticks, winner=$(field "$WORK/ro.srv" winner), replayed to $RO_HASH, ropes$roped"
 
+# ── 43. silent-client ───────────────────────────────────────────
+#
+# 一个**从不自报**的席位：`roomcli -no-hash-report` 照常打 golden 那一局，照常拿
+# 服务端的 `TurnHash` 和自己的比（所以它自己那一头是绿的），但一条 `HashReport`
+# 都不往上发。服务端此前对这种席位毫无察觉 —— `judge` 只数报了的，它照样打完、
+# 照样 `diverged=0` 收场，而服务端对它那一份 sim 的全部了解是零（C# 那条冒烟的
+# `no-hash-report` 变异就是这么绿掉的）。从这一刀起 `Close` 把账打出来：席位 0 报了
+# 0 / 7；席位 1 一条不少，所以**不**被点名。
+#
+# 不断言 roomd 非零退出：少报不是分叉 —— `bot-seat` 不自报，算进 `diverged` 的话
+# 每一局 bot 对战都是红的。这条闸要的是那一句指名道姓的日志。
+
+port
+"$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$HZ" -expect golden \
+	>"$WORK/silent.srv" 2>&1 &
+srv=$!
+sleep 1
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 0 -no-hash-report \
+	>"$WORK/silent.c0" 2>&1 &
+c0=$!
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -addr "127.0.0.1:$P" -seat 1 \
+	>"$WORK/silent.c1" 2>&1
+c1code=$?
+wait $c0
+c0code=$?
+wait $srv
+srvcode=$?
+
+silent=1
+zero silent-client "$srvcode" "roomd" || silent=0
+want silent-client "$WORK/silent.srv" "hash  $GOLDEN  OK" \
+	"the match with a silent seat did not finish on sim_golden_hash()" || silent=0
+zero silent-client "$c0code" "seat 0 (-no-hash-report)" || silent=0
+zero silent-client "$c1code" "seat 1" || silent=0
+# 不自报的客户端自己那一头照样全绿：它拿服务端的 TurnHash 和自己的比过全部 TURNS 个边界。
+want silent-client "$WORK/silent.c0" "$TURNS turns  OK" \
+	"the silent client did not compare $TURNS turn boundaries" || silent=0
+want silent-client "$WORK/silent.srv" "seat 0 reported 0 of $TURNS turn boundaries" \
+	"the server did not name the seat that never reported" || silent=0
+if grep -qF -- "seat 1 reported" "$WORK/silent.srv"; then
+	no silent-client "the server named seat 1, which reported every boundary"
+	silent=0
+fi
+want silent-client "$WORK/silent.srv" "diverged=0 rejects=0" \
+	"a silent seat was counted as a divergence or a rejection" || silent=0
+[ $silent -eq 1 ] && ok silent-client "seat 0 never reported and the server said so; seat 1 was not named"
+
 # ── 收场 ────────────────────────────────────────────────────────
 
 echo
@@ -1880,4 +1930,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (22 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (23 green + 20 that had to be red)"

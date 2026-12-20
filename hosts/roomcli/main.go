@@ -136,8 +136,11 @@ type client struct {
 	rejoinAt   uint32
 	leaveAt    uint32
 	cmpAt      uint32
-	verbose    bool
-	logf       func(string, ...any)
+	// noHashReport 是 `-no-hash-report`：照常打、照常和服务端的 `TurnHash`
+	// 比，但一条 `HashReport` 都不往上发 —— 一个"服务端从没验过"的席位。
+	noHashReport bool
+	verbose      bool
+	logf         func(string, ...any)
 }
 
 func main() {
@@ -156,6 +159,8 @@ func main() {
 	spoofSeat := flag.Int("spoof-seat", -1, "put this seat number in an intent (-1 = off)")
 	dropFrame := flag.Int("drop-frame", 0, "drop the Nth authoritative frame received (0 = off)")
 	skipIntent := flag.Int("skip-intent", 0, "do not send the Nth of my own intents (0 = off)")
+	noHashReport := flag.Bool("no-hash-report", false,
+		"never send a HashReport: a seat the server never verifies (its own checks still run)")
 	rejoinAt := flag.Uint("rejoin-at", 0, "disconnect and rejoin at this local tick (0 = off)")
 	leaveAt := flag.Uint("leave-at", 0,
 		"disconnect at this local tick and exit 0, without coming back (0 = off)")
@@ -235,8 +240,9 @@ func main() {
 
 		dropFrame: *dropFrame, skipIntent: *skipIntent, spoofSeat: *spoofSeat,
 		stampBad: *stampTickFlag, rejoinAt: uint32(*rejoinAt), cmpAt: uint32(*cmpAt),
-		leaveAt: uint32(*leaveAt),
-		verbose: *verbose,
+		leaveAt:      uint32(*leaveAt),
+		noHashReport: *noHashReport,
+		verbose:      *verbose,
 		logf: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, "%s  seat %d  %s\n",
 				time.Now().Format("15:04:05.000"), *seat, fmt.Sprintf(format, args...))
@@ -700,8 +706,10 @@ func (cl *client) advance() {
 func (cl *client) turnBoundary(tick uint32) {
 	m := mark{hash: cl.in.Hash(), segs: cl.in.Segments()}
 	cl.myMarks[tick] = m
-	cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHashReport,
-		Payload: worms.EncodeHashReport(tick, m.hash, m.segs)})
+	if !cl.noHashReport {
+		cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHashReport,
+			Payload: worms.EncodeHashReport(tick, m.hash, m.segs)})
+	}
 	if cl.verbose {
 		cl.logf("turn     tick=%-5d hash=%#016x", tick, m.hash)
 	}

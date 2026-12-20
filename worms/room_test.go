@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -117,6 +118,39 @@ func TestDropPolicy(t *testing.T) {
 	if DropPolicy(wire.Frame{Channel: wire.ChanData, Type: wire.MsgIntent,
 		Payload: make([]byte, InputFrameBytes-1)}) {
 		t.Error("DropPolicy dropped a malformed Intent instead of letting it be rejected")
+	}
+}
+
+// TestUnderReportedCountsBoundariesBeforeTheEnd 盯住收场时那本"谁少报了"的账
+// 的两个数。
+//
+// 这也是一个包内测试：直接摆一个 `LockstepRoom` 的字段。账的两个数各有
+// 一个会写错的地方：
+//
+//	reported  只数**判过**的自报。一条分叉的自报也算报过 —— 它的问题在
+//	          `diverged` 里，不在这里。
+//	expected  只数终局那个 tick **之前**的回合边界。`GameOver` 和 `TurnEnded`
+//	          可以落在同一个 tick 上（`roomcli` 的 `advance` 里那段注释），
+//	          而那一条自报是在 `Bye` 之后才到的：`core` 收场后不再排空入站
+//	          队列，所以它必然丢。把它算进"该报的"，一局恰好这样收场的
+//	          对局会红在一句"少报了一个"上，而两边其实都对。
+func TestUnderReportedCountsBoundariesBeforeTheEnd(t *testing.T) {
+	r := &LockstepRoom{
+		cfg: RoomConfig{RoomID: 1, Seats: 3},
+		marks: map[uint32]turnMark{
+			169: {hash: 1}, 245: {hash: 2}, 994: {hash: 3},
+			1000: {hash: 4}, // 和终局同一个 tick
+		},
+		judged: []int{3, 0, 2},
+		tick:   1000,
+	}
+	seats, expected := r.underReported()
+	if expected != 3 {
+		t.Errorf("expected = %d, want 3 (the boundary on the final tick cannot be reported)", expected)
+	}
+	want := []int{1, 2}
+	if fmt.Sprint(seats) != fmt.Sprint(want) {
+		t.Errorf("underReported() = %v, want %v (seat 0 reported all three)", seats, want)
 	}
 }
 
@@ -435,5 +469,71 @@ func loopbackClient(c wire.Conn, in *simhost.Instance, sizes simhost.Sizes,
 				return res
 			}
 		}
+	}
+}
+
+// TestCloseNamesTheSeatsThatNeverReported 跑一局**有一个席位从不自报**的对战。
+//
+// ## 它补的是哪个洞
+//
+// `Report` / `judge` 只数"报了的"：报错的是分叉，报对的是一致。一个从
+// 头到尾不发的席位两边都不算 —— 它照样打完、照样收场、`diverged=0`，
+// 而服务端对它那一份 sim 的全部了解就是零。C# 那条冒烟的变异
+// （`no-hash-report`）就是绿的，原因正是这个。所以收场时要把账算出来：
+// 每个席位判过几条自报、这一局该有几条，少报的席位指名道姓。
+//
+// 它**不是**分叉（`Diverged` 不变）：bot 不自报（`bot-seat` 没有那条路），
+// 算进分叉的话每一局 bot 对战都是红的。它是一句"这个席位没被验过"。
+func TestCloseNamesTheSeatsThatNeverReported(t *testing.T) {
+	mod := testModule(t)
+	sizes := mod.Sizes()
+	in := testInstance(t, mod, "silent-server")
+	spec := GoldenSpec(sizes.GoldenSeed)
+	content, err := in.DefaultContent()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	var lines []string
+	logf := func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	r, err := NewLockstepRoom(in, RoomConfig{
+		RoomID: 1, Seats: 2, Spec: spec, MapSeed: sizes.GoldenMapSeed,
+		Ticks: 1000, Content: content, Logf: logf,
+	})
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if err := r.Open(core.RoomSpec{}); err != nil {
+		t.Fatalf("%v", err)
+	}
+	for !r.over && r.tick < 1000 {
+		if _, err := r.Step(); err != nil {
+			t.Fatalf("at tick %d: %v", r.tick, err)
+		}
+	}
+	turns := len(r.marks)
+	if turns < 2 {
+		t.Fatalf("a 1000-tick match with no input had only %d turn boundaries, want at least 2", turns)
+	}
+	// 席位 0 在每个边界上都报对了；席位 1 一言不发。
+	for tick, m := range r.marks {
+		if !r.Report(0, EncodeHashReport(tick, m.hash, m.segs)) {
+			t.Errorf("the server rejected seat 0's correct report for tick %d", tick)
+		}
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("%v", err)
+	}
+
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, fmt.Sprintf("room     1: seat 1 reported 0 of %d turn boundaries", turns)) {
+		t.Errorf("Close did not name the seat that never reported:\n%s", joined)
+	}
+	if strings.Contains(joined, "seat 0 reported") {
+		t.Errorf("Close named seat 0, which reported every boundary:\n%s", joined)
+	}
+	if n := r.Diverged(); n != 0 {
+		t.Errorf("a silent seat counted as %d divergence(s); it is not one (bots never report)", n)
 	}
 }

@@ -68,13 +68,16 @@ func TestCSharpClientPlaysAMatchOnBattled(t *testing.T) {
 	}
 	// 和 roomcli 那条测试同一个收场：battled 自己算出来的 winner / hash，和 C# 客户端的两个数一样。
 	c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", fin[4], fin[3]))
-	// 服务端那边的视角：C# 客户端自报的每一个回合边界都得对得上（报错 tick 的自报服务端会记一笔）。
-	// 一个**从不**自报的客户端这里看不出来 —— 服务端不数少报的，记在 HANDOFF §5。
+	// 服务端那边的视角：C# 客户端自报的每一个回合边界都得对得上（报错 tick 的自报服务端会记一笔），
+	// 而且**每一个都报了** —— 收场时服务端会把少报的席位指名道姓（席位 1 是 bot，不自报，所以只看席位 0）。
 	bl := c.log("battled")
 	for _, bad := range []string{"diverged at tick", "which is not a turn boundary here", "malformed hash report"} {
 		if strings.Contains(bl, bad) {
 			t.Errorf("battled's log says the C# client's hash reports are off:\n%s", bl)
 		}
+	}
+	if strings.Contains(bl, "seat 0 reported") {
+		t.Errorf("battled's log says the C# client under-reported its turn boundaries:\n%s", bl)
 	}
 }
 
