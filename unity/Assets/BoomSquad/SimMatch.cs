@@ -35,7 +35,13 @@ namespace BoomSquad
             return spec;
         }
 
-        public SimMatch(SimSpec spec, ulong mapSeed)
+        public SimMatch(SimSpec spec, ulong mapSeed) : this(spec, mapSeed, null) { }
+
+        // A networked match: the spec, the map seed and the content (weapon + rules tables) all come from
+        // the server's Welcome and go in untouched — the same order worms/simhost's Open uses
+        // (sim_init, sim_load_test_map, sim_content_set, sim_place_worms). `content` null loads the
+        // default tables instead (local play only).
+        public SimMatch(SimSpec spec, ulong mapSeed, byte[] content)
         {
             VerifyVersionAndSpec();
             VerifySize("InputFrame", Marshal.SizeOf<SimInput>(), SimNative.sim_input_frame_size());
@@ -73,7 +79,13 @@ namespace BoomSquad
                 view = new SimBuffer(viewSize);
                 Check("sim_init", SimNative.sim_init(state, ref spec));
                 Check("sim_load_test_map", SimNative.sim_load_test_map(state, mapSeed));
-                Check("sim_load_default_weapons", SimNative.sim_load_default_weapons(state));
+                if (content == null)
+                    Check("sim_load_default_weapons", SimNative.sim_load_default_weapons(state));
+                else
+                {
+                    VerifySize("Content", content.Length, SimNative.sim_content_size());
+                    Check("sim_content_set", SimNative.sim_content_set(state, content));
+                }
                 int placed = SimNative.sim_place_worms(state, ref spec);
                 if (placed <= 0)
                     throw new InvalidOperationException("sim_place_worms placed no worms (" + placed + ").");
@@ -89,6 +101,72 @@ namespace BoomSquad
         public bool IsOver => SimNative.sim_game_over(state) != 0;
         public bool AcceptsInput(byte slot) => SimNative.sim_accepts_input(state, slot) != 0;
         public ulong StateHash() => SimNative.sim_hash(state);
+
+        // The hash split by SEGMENT_BOUNDS, in sim order: a mismatch here names the diverged segment.
+        public ulong[] HashSegments()
+        {
+            var segments = new ulong[checked((int)SimNative.sim_segment_count())];
+            Check("sim_hash_segments", SimNative.sim_hash_segments(state, segments));
+            return segments;
+        }
+
+        // Overwrites scratch with reproducible garbage (same seed and splitmix64 as worms/simhost's
+        // FillScratch). The sim promises never to read scratch, so matching hashes over a dirty scratch
+        // on this side and a zeroed one on the server is a free check of that promise.
+        public void FillScratch()
+        {
+            int size = checked((int)SimNative.sim_scratch_size());
+            var bytes = new byte[size];
+            ulong s = 0xDEAD_BEEF_CAFE_F00D;
+            for (int i = 0; i < size; i++)
+            {
+                s += 0x9E3779B97F4A7C15;
+                ulong z = s;
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+                bytes[i] = unchecked((byte)(z >> 31));
+            }
+            Marshal.Copy(bytes, 0, scratch.DangerousGetHandle(), size);
+            GC.KeepAlive(scratch);
+        }
+
+        // The 24 spec bytes from a Welcome, decoded field by field and changed in no way.
+        // Keeps this file free of the wire code so the simulator bridge still compiles on its own.
+        public static SimSpec SpecFromBytes(byte[] b)
+        {
+            if (b == null || b.Length != 24)
+                throw new InvalidOperationException("A SimSpec is " + (b == null ? 0 : b.Length) + " bytes, want 24.");
+            SimSpec spec = default(SimSpec);
+            spec.Seed = BitConverter.ToUInt64(b, 0);
+            spec.Gravity = BitConverter.ToInt32(b, 8);
+            spec.WindMax = BitConverter.ToInt32(b, 12);
+            spec.TurnTicks = BitConverter.ToUInt32(b, 16);
+            spec.Teams = b[20];
+            spec.WormsPerTeam = b[21];
+            spec.WormHp = BitConverter.ToUInt16(b, 22);
+            return spec;
+        }
+
+        // Event kind of the last step at index (sim::EventKind; 8 TurnEnded, 9 GameOver).
+        public byte EventKind(int eventIndex)
+        {
+            CheckIndex(eventIndex, EventCount);
+            byte kind = Marshal.ReadByte(BufferAddress(events), EventHeaderSize + eventIndex * eventSize);
+            GC.KeepAlive(events);
+            return kind;
+        }
+
+        public static ulong GoldenHash() => SimNative.sim_golden_hash();
+
+        // The reference input script, as InputFrames. The caller filters by Slot (= seat = team).
+        public SimInput[] GoldenScript()
+        {
+            var script = new SimInput[checked((int)SimNative.sim_golden_script_len())];
+            uint written = SimNative.sim_golden_script(script, (uint)script.Length);
+            if (written != script.Length)
+                throw new InvalidOperationException("sim_golden_script wrote " + written + " of " + script.Length + " inputs.");
+            return script;
+        }
 
         // Only the first count frames are used. The caller may reuse the same array.
         public void Step(SimInput[] inputs, int count)

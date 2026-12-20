@@ -1,0 +1,344 @@
+using System;
+using System.Collections.Generic;
+
+namespace BoomSquad
+{
+    // 握手级拒绝（版本、席位、房间号、票）：这条连接从一开始就不该存在。对应 roomcli 的退出码 2。
+    public sealed class RoomRefusedException : Exception
+    {
+        public readonly RejectReason Reason;
+
+        public RoomRefusedException(RejectReason reason)
+            : base("the server refused the handshake: " + Wire.Name(reason))
+        {
+            Reason = reason;
+        }
+    }
+
+    public sealed class Mark
+    {
+        public ulong Hash;
+        public ulong[] Segs;
+    }
+
+    // 一个席位的锁步客户端（hosts/roomcli/main.go 的 run 那一段，给 Unity 用）。
+    //
+    // Connect：Auth（票）+ Hello → Welcome，按服务端给的契约和内容开局。
+    // Ready 之后：收 Confirm 就把权威帧按 tick 入日志、step 到 upto；每个 TurnEnded 自报哈希并和
+    // 服务端那份比（分段哈希能说出哪一段不一样）；Bye 收场。意图由调用方按 tick 交进来
+    // （`Pump` 一个剧本，或者 `SendIntent` 一条），`slot` 永远填 0 —— 席位归属由服务端盖。
+    //
+    // 重连（Snapshot 装回去）不在这一版里：Snapshot 收到只校验、记一行。
+    public sealed class RoomClient : IDisposable
+    {
+        // 一条"在 tick X 生效"的意图提前多少 tick 发出去：服务端的调度窗口只许 tick > confirmedUpto，
+        // 而那大约是服务端当前 tick + 11。60 tick 在 120 Hz 下是 500 ms 的传输余量。
+        public const int LeadTicks = 60;
+
+        readonly ulong room;
+        readonly byte seat;
+        readonly byte[] ticket;
+        readonly Action<string> log;
+        WireConn conn;
+
+        public SimMatch Match { get; private set; }
+        // 本地 tick：已经 step 了几次。
+        public uint Tick { get; private set; }
+        // 服务端许可 step 到的 tick（含）。
+        public long Upto { get; private set; }
+        public bool Over { get; private set; }
+        public bool Done { get; private set; }
+        public int ByeWinner { get; private set; }
+        public bool ByeTimeout { get; private set; }
+        public int IntentsSent { get; private set; }
+        public int ComparedTurns => compared.Count;
+        public int ServerTurns => serverMarks.Count;
+        public readonly List<string> Rejects = new List<string>();
+        public readonly List<string> Fails = new List<string>();
+
+        // 权威帧按 tick 分桶。
+        readonly Dictionary<uint, List<byte>> frames = new Dictionary<uint, List<byte>>();
+        readonly Dictionary<uint, Mark> serverMarks = new Dictionary<uint, Mark>();
+        readonly Dictionary<uint, Mark> myMarks = new Dictionary<uint, Mark>();
+        readonly HashSet<uint> compared = new HashSet<uint>();
+        int sent;
+
+        public RoomClient(ulong room, byte seat, byte[] ticket, Action<string> log)
+        {
+            this.room = room;
+            this.seat = seat;
+            this.ticket = ticket;
+            this.log = log;
+        }
+
+        // 连上去走完一次握手。握手级拒绝抛 RoomRefusedException；线格式坏了抛 WireException。
+        public void Connect(string addr)
+        {
+            conn = new WireConn(addr, TimeSpan.FromSeconds(5));
+            // 票在 Hello 之前，而且**不等回执**：一张坏票换来的那条 Reject 会作为对 Hello 的回答被下面读到。
+            if (ticket != null)
+                conn.Send(Wire.Data(MsgType.Auth, ticket));
+            // 版本和行为哈希都问本地那份 sim：它就是这一局要跑的那份代码。
+            conn.Send(Wire.Data(MsgType.Hello,
+                Wire.Hello(SimNative.sim_version(), SimNative.sim_golden_hash(), room, seat, 0)));
+            Frame f = conn.Recv();
+            switch (f.Type)
+            {
+                case MsgType.Welcome:
+                    Welcome w;
+                    if (!Wire.TryDecodeWelcome(f.Payload, out w))
+                        throw new WireException("the Welcome is " + f.Payload.Length + " bytes and does not decode");
+                    if (w.Seat != seat)
+                        throw new WireException("the server seated us at " + w.Seat + ", we asked for " + seat);
+                    Open(w);
+                    return;
+                case MsgType.Reject:
+                    throw new RoomRefusedException(Wire.ParseReject(f.Payload));
+                default:
+                    throw new WireException("the server answered Hello with " + Wire.Name(f.Type));
+            }
+        }
+
+        // 按服务端给的那 24 个字节和 320 个字节建局。客户端不自己拼 spec：差一个字节的症状就是整局不同步。
+        void Open(Welcome w)
+        {
+            Match = new SimMatch(SimMatch.SpecFromBytes(w.Spec), w.MapSeed, w.Content);
+            // scratch 刷成垃圾，而服务端那边是零：sim 保证从不读 scratch，所以两边 scratch 不同而哈希
+            // 相同是那条保证的一次真实检验。
+            Match.FillScratch();
+            Tick = w.StartTick;
+            Upto = -1;
+            if (log != null)
+                log("welcome  seat=" + w.Seat + " start_tick=" + w.StartTick + " map=0x" + w.MapSeed.ToString("x"));
+        }
+
+        // 开局前先把提前量够不上的那几条发掉，再说"我装完了"。
+        //
+        // 它们必须在 Ready 之前：服务端一旦开始 step，第一个窗口边界就把许可推到 11，而剧本的第一条
+        // 输入在 tick 1 上。
+        public void Ready(IList<SimInput> script)
+        {
+            Pump(script);
+            conn.Send(Wire.Data(MsgType.Ready, new byte[0]));
+        }
+
+        // 阻塞地跑到这一局结束（Bye）。收一条、step 到底、把到期的意图发出去，循环。
+        public void RunToEnd(IList<SimInput> script)
+        {
+            while (!Done)
+            {
+                Frame f = conn.Recv();
+                if (f.Channel != Channel.Data)
+                    throw new WireException("the server used channel " + (int)f.Channel + ", which this client does not speak");
+                Handle(f);
+                Advance();
+                Pump(script);
+            }
+        }
+
+        // 收一条服务端的消息。只该由客户端发的类型是错的：安静忽略的那天，一个把方向搞反了的服务端
+        // 会以为自己在工作。
+        public void Handle(Frame f)
+        {
+            switch (f.Type)
+            {
+                case MsgType.Confirm:
+                {
+                    uint upto;
+                    byte[] authoritative;
+                    if (!Wire.TryDecodeConfirm(f.Payload, out upto, out authoritative))
+                        throw new WireException("a Confirm from the server does not decode (" + f.Payload.Length + " bytes)");
+                    Absorb(authoritative);
+                    if (upto > Upto)
+                        Upto = upto;
+                    break;
+                }
+
+                case MsgType.TurnHash:
+                {
+                    uint tick;
+                    ulong hash;
+                    ulong[] segs;
+                    if (!Wire.TryDecodeHash(f.Payload, out tick, out hash, out segs))
+                        throw new WireException("a TurnHash from the server does not decode (" + f.Payload.Length + " bytes)");
+                    var theirs = new Mark { Hash = hash, Segs = segs };
+                    serverMarks[tick] = theirs;
+                    Mark mine;
+                    if (myMarks.TryGetValue(tick, out mine))
+                        Compare(tick, mine, theirs);
+                    break;
+                }
+
+                case MsgType.Snapshot:
+                {
+                    // 重连那一半不在这一版里：装回去（LoadState）是下一刀。这里只确认它解得开。
+                    uint tick;
+                    byte[] state;
+                    if (!Wire.TryDecodeSnapshot(f.Payload, out tick, out state))
+                        throw new WireException("a Snapshot from the server does not decode (" + f.Payload.Length + " bytes)");
+                    if (log != null)
+                        log("snapshot tick=" + tick + " (" + state.Length + " bytes, not loaded)");
+                    break;
+                }
+
+                case MsgType.Reject:
+                {
+                    RejectReason r = Wire.ParseReject(f.Payload);
+                    Rejects.Add(Wire.Name(r));
+                    if (log != null)
+                        log("Reject " + Wire.Name(r));
+                    if (Wire.Fatal(r))
+                        throw new RoomRefusedException(r);
+                    break;
+                }
+
+                case MsgType.Bye:
+                {
+                    bool timeout;
+                    int winner;
+                    if (!Wire.TryDecodeBye(f.Payload, out timeout, out winner))
+                        throw new WireException("a Bye from the server does not decode (" + f.Payload.Length + " bytes)");
+                    ByeWinner = winner;
+                    ByeTimeout = timeout;
+                    Done = true;
+                    if (log != null)
+                        log("bye      winner=" + winner + " timeout=" + timeout + " at tick " + Tick);
+                    break;
+                }
+
+                default:
+                    throw new WireException("the server sent " + Wire.Name(f.Type) + ", which only a client sends");
+            }
+        }
+
+        // 把一批权威帧按 tick 装进本地日志。
+        //
+        // 帧**可以带着超过 upto 的 tick**：upto 是一个许可，帧是一批事实。所以这里按帧自己的 tick 入桶。
+        void Absorb(byte[] authoritative)
+        {
+            for (int off = 0; off + Wire.InputFrameBytes <= authoritative.Length; off += Wire.InputFrameBytes)
+            {
+                uint t = Wire.U32(authoritative, off);
+                if (t < Tick)
+                    // 服务端许诺过"tick <= upto 的集合已经终局"，所以一帧落在已经 step 过的 tick 上
+                    // 意味着那个许诺被撕毁了。响亮地说。
+                    throw new WireException("an authoritative frame is stamped for tick " + t +
+                        ", which this client already stepped (it is at " + Tick + ")");
+                List<byte> bucket;
+                if (!frames.TryGetValue(t, out bucket))
+                {
+                    bucket = new List<byte>();
+                    frames[t] = bucket;
+                }
+                for (int i = 0; i < Wire.InputFrameBytes; i++)
+                    bucket.Add(authoritative[off + i]);
+            }
+        }
+
+        // 在许可范围内 step 到底 —— 或者到这一局结束为止。
+        //
+        // 许可可指到这一局结束之后：一局在 tick 上限之前被 GameOver 结束掉的时候，服务端早就许诺到了
+        // 更远的地方，之后不会再发一帧权威输入。所以这里靠**自己的**事件流认 GameOver 并停下。
+        public void Advance()
+        {
+            while (Tick <= Upto && !Over)
+            {
+                uint t = Tick;
+                List<byte> bucket;
+                frames.TryGetValue(t, out bucket);
+                SimInput[] inputs = Decode(bucket);
+                Match.Step(inputs, inputs.Length);
+                frames.Remove(t);
+                Tick = t + 1;
+                if (Match.Tick != Tick)
+                    throw new WireException("this client stepped " + Tick + " ticks but sim says " + Match.Tick);
+                // 自报哈希在刹车**之前**：GameOver 和 TurnEnded 可以落在同一个 tick 上，而少自报一个
+                // 边界的后果是收场时"服务端报了 N 个，只比了 N-1 个"。
+                for (int i = 0; i < Match.EventCount; i++)
+                    if (Match.EventKind(i) == Wire.EvTurnEnded)
+                        TurnBoundary(Tick);
+                for (int i = 0; i < Match.EventCount; i++)
+                    if (Match.EventKind(i) == Wire.EvGameOver)
+                        Over = true;
+            }
+        }
+
+        // 自报这个 tick 的哈希，并和服务端那份比。
+        void TurnBoundary(uint tick)
+        {
+            var mine = new Mark { Hash = Match.StateHash(), Segs = Match.HashSegments() };
+            myMarks[tick] = mine;
+            conn.Send(Wire.Data(MsgType.HashReport, Wire.HashReport(tick, mine.Hash, mine.Segs)));
+            Mark theirs;
+            if (serverMarks.TryGetValue(tick, out theirs))
+                Compare(tick, mine, theirs);
+        }
+
+        // 比一个回合边界，并在不符时说出**哪一段**不一样（一句"总哈希不等"只能说明散了）。
+        void Compare(uint tick, Mark mine, Mark theirs)
+        {
+            if (!compared.Add(tick))
+                return;
+            if (mine.Hash == theirs.Hash)
+                return;
+            Fails.Add("tick " + tick + ": my hash 0x" + mine.Hash.ToString("x16") +
+                " != the server's 0x" + theirs.Hash.ToString("x16"));
+            if (mine.Segs.Length != theirs.Segs.Length)
+            {
+                Fails.Add("tick " + tick + ": the server reported " + theirs.Segs.Length +
+                    " segments, this client has " + mine.Segs.Length);
+                return;
+            }
+            var bad = new List<string>();
+            for (int i = 0; i < mine.Segs.Length; i++)
+                if (mine.Segs[i] != theirs.Segs[i])
+                    bad.Add("segment " + i + " 0x" + mine.Segs[i].ToString("x16") + " vs 0x" + theirs.Segs[i].ToString("x16"));
+            if (bad.Count == 0)
+                Fails.Add("tick " + tick + ": the totals differ but every segment matches — SEGMENT_BOUNDS misses bytes");
+            else
+                Fails.Add("tick " + tick + " diverged segments: " + string.Join("  ", bad.ToArray()));
+        }
+
+        // 把剧本里到期的意图（tick <= 当前 tick + LeadTicks）发出去。
+        public void Pump(IList<SimInput> script)
+        {
+            if (script == null)
+                return;
+            while (sent < script.Count && script[sent].Tick <= Tick + LeadTicks)
+            {
+                SimInput f = script[sent];
+                sent++;
+                // `slot` 填 0：定序和席位归属是服务端的职责，客户端填非零值换来的是 Reject(NotYourSeat)。
+                f.Slot = 0;
+                SendIntent(ref f);
+            }
+        }
+
+        public void SendIntent(ref SimInput intent)
+        {
+            if (conn == null)
+                throw new InvalidOperationException("Connect before sending intents.");
+            conn.Send(Wire.Data(MsgType.Intent, Wire.Intent(ref intent)));
+            IntentsSent++;
+        }
+
+        static SimInput[] Decode(List<byte> bucket)
+        {
+            if (bucket == null || bucket.Count == 0)
+                return new SimInput[0];
+            byte[] raw = bucket.ToArray();
+            var inputs = new SimInput[raw.Length / Wire.InputFrameBytes];
+            for (int i = 0; i < inputs.Length; i++)
+                inputs[i] = Wire.DecodeInput(raw, i * Wire.InputFrameBytes);
+            return inputs;
+        }
+
+        public void Dispose()
+        {
+            if (conn != null)
+                conn.Dispose();
+            if (Match != null)
+                Match.Dispose();
+        }
+    }
+}
