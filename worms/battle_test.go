@@ -143,12 +143,13 @@ func TestBattleRoutesByRoom(t *testing.T) {
 			select {
 			case out = <-servers[room]:
 			case res = <-clients[room]:
+				// 客户端一失败就说出来：不然要等另一半（它可能在等一个永远不会来的席位）超时。
+				if res.err != nil {
+					t.Fatalf("room %d's client failed: %v", room, res.err)
+				}
 			case <-time.After(30 * time.Second):
 				t.Fatalf("room %d never finished", room)
 			}
-		}
-		if res.err != nil {
-			t.Fatalf("room %d's client failed: %v", room, res.err)
 		}
 		if res.tick != ticks || out.Tick != ticks {
 			t.Errorf("room %d: the server stopped at tick %d, its client at %d; want %d", room, out.Tick, res.tick, ticks)
