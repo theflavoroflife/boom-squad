@@ -272,11 +272,11 @@ jobs:
           WORMS_REQUIRE_WASM: "1"
           PG_REQUIRED: "1"
 
-      # 并发最多的三个包再在竞态检测器下跑一遍（本机 2026-12-21 对 `core/... worms/... hosts/... svc/...`
+      # 并发最多的四个包再在竞态检测器下跑一遍（本机 2026-12-21 对 `core/... worms/... hosts/... svc/...`
       # 全绿，见 HANDOFF §3）。`hosts/matchd` 在 -race 下要三四分钟，先不进 CI；它的端到端在 battled 那边
-      # 也有一份。
-      - name: go test -race (worms, battled, taskqueue)
-        run: go test -race -count=1 ./worms/ ./hosts/battled/ ./hosts/internal/taskqueue/
+      # 也有一份。`hosts/botworker` 2026-12-21 加进来（本机 -race 25.8 秒）。
+      - name: go test -race (worms, battled, taskqueue, botworker)
+        run: go test -race -count=1 ./worms/ ./hosts/battled/ ./hosts/internal/taskqueue/ ./hosts/botworker/
 
       # §20.10 的配对验证（OVERVIEW 末段："一个永远通过的测试和没有测试是一回事"）：把条件 UPDATE、
       # 幂等闸门、写流水、结算闸门、对账循环……各拆掉一处，和它配对的测试必须变红；一条没红这一步就红。

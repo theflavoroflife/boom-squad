@@ -1763,18 +1763,29 @@ go build -o botworker ./hosts/botworker && cargo build --release -p bot-seat
 （`TestBotsGoToTheQueueWhenThereIsNoBotSeat`：没带 `-bot-seat` 的 battled 把开局就坐的席位推进了流，
 只推了该坐的那一个；两边都不带的 400）、`hosts/botworker/main_test.go`（`TestBotsFromTheQueuePlayAMatch`：
 battled + botworker + miniredis，两个 bot 从队列里来、打完一局、结算报到替身 apid，队列里没剩下
-没认领的）。变异：botworker 起来之后不认领（红在"2 条还没认领"）、推进队列的任务丢了 `resume`
-（红在单元测试）；进程内那份第一版拿交出去的**时间**比先后 —— 同一拍里读出去的三条 `time.Now()`
+没认领的；`TestTicketedBotsFromTheQueuePlayAMatch`（2026-12-21）：battled 带 `-ticket-key`，测试自己签两张票
+（房间 7、席位 0 / 1、账号 1000 / 1001），票跟着任务正文走、botworker 落成文件，房间里坐下来的必须是票上的账号；
+`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（同日）：一个 botworker 的 `-bot-seat` 指向不存在的文件，
+两条任务它都拉不起、都不认领，再起一个好的，一个 claim-after 之后两条都换到它手里、这局照常打完）。变异：botworker
+起来之后不认领（红在"2 条还没认领"）、推进队列的任务丢了 `resume`（红在单元测试）、票在哪一步丢了（`target/hv/mut-ticket-queue.py`
+三条：battled 走队列那条路上把票换成空的、botworker 看到票不落文件、落了文件但是空的 → 房间回 NoTicket / NoTicket / BadTicket，
+这局永远打不完）；进程内那份第一版拿交出去的**时间**比先后 —— 同一拍里读出去的三条 `time.Now()`
 读数相同，重投的先后就乱了（Windows 的时钟一拍才走一次），改成按流里的位置，"按时间比"那个变异
-3 次全红。**真的 Redis**（2026-12-21）：五个用到 Redis 的测试包不再各自起 miniredis，而是走
+3 次全红。**拉不起 bot 的 worker 要让开**（2026-12-21，接手那条测试第一次跑就抓到的）：拉不起 bot 的 worker 不认领、
+马上回去读，下一轮 `XAUTOCLAIM` 拿到的就是同一条（流里最老的那条没认领的），而认领会把它的"闲置了多久"清零 ——
+别的 worker 永远看不到它闲置满 `claim-after`（两个 worker 的轮询周期一样，相位锁死，窗口只有几毫秒；本机另一个
+worker 86 秒才拿到，第一次跑 90 秒都没拿到）。现在它让开一个 `-claim-after` 再回去读（修完 8.5 秒换到手，5 次全绿）；
+变异 `target/hv/mut-handoff.py`：不让开 → 15 秒内没换手（红）、拉不起来也认领 → 任务没了、没人拿到（红）。
+**真的 Redis**（2026-12-21）：五个用到 Redis 的测试包不再各自起 miniredis，而是走
 `hosts/internal/testredis.Open` —— 本机没设 `REDIS_TEST_URL`，照旧是 miniredis（本机装的 Redis 是 3.0.504，没有
 Stream）；CI 的闸表作业（GitHub、GitLab 两份）带着一台 `redis:7-alpine` 容器并设了 `REDIS_TEST_URL`，测试就用它：
 每个包按测试程序的名字分一个 DB（0–15，`go test ./...` 并行跑几个包不会撞在一起），进去之前和测试结束之后都
 `FLUSHDB` 自己那个 DB（所以 `REDIS_TEST_URL` 指的必须是可以随便清空的）；连不上是红，不悄悄退回 miniredis。
 本机验的是那条路本身（`REDIS_TEST_URL` 指向一台常驻的 miniredis，五个包并行跑完、绿，之后 16 个 DB 都是空的）；
-真 Redis 上的结果记在 HANDOFF §3。**没验的**：带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
-botworker 挂在 bot 起来之前、另一个 botworker 接手那条只有队列层的测试，没有进程级的；
-`-race` 没跑。
+真 Redis 上的结果（第 77 次运行，五个包全绿）记在 HANDOFF §3。**没验的**：~~带 `-ticket-key` 的房间走队列（botworker 把 hex
+落成票文件那条）没有端到端~~ ✅ 2026-12-21（上面那条）；~~botworker 挂在 bot 起来之前、另一个 botworker 接手那条只有队列层的测试，
+没有进程级的~~ ✅ 同上（worker **进程**被杀的那种仍然只有队列层的：进程级的用的是"拉不起 bot"）；~~`-race` 没跑~~ ✅ 本机 25.8 秒；
+CI 的 `-race` 那一步从第 80 次运行起带上 `hosts/botworker`。
 
 ### 撮合队列放进 Redis：`matchd -queue redis://…`（2026-12-20 起）
 
@@ -1900,7 +1911,10 @@ tick 0 直到宽限到、被叫停；而且控制接口一关，编排器看不�
 结算报出去、以 0 退出）和 `TestASecondSIGTERMExitsAtOnce`（宽限里第二个 SIGTERM 立刻把进程带走：退出状态是"死于
 SIGTERM"，局不结算）；席位用 roomcli 坐（`roomcliFiller`，不要 bot），Windows 上发不了信号所以那里跳过，本机 WSL 里绿。
 变异两条全红（`target/hv/mut-signal.py`）：信号那条 goroutine 永远等不到、第一个信号之后不 `stop()`。
-**没验的**：收场中断线重连（resume）没有专门的测试；几个局同时收、结算慢过宽限没试过；
+**收场时重连**（2026-12-21，`TestAResumedClientIsLetBackInWhileBattledIsDraining`）：roomcli 带 `-rejoin-at 100`，在第 100 tick
+断开再重连，SIGTERM 赶在它前面；房间里要有"seat 0 resumed at tick"且在"shutdown  signal"之后，局照常打完、结算、以 0 退出
+（WSL 里 15.3 秒）。变异 `target/hv/mut-resume.py` 两条全红：收场一开始就关游戏端口、收场中来的新连接一律关掉。
+**没验的**：~~收场中断线重连（resume）没有专门的测试~~（✅ 上面那条）；几个局同时收、结算慢过宽限没试过；
 ~~`-race` 没跑~~（✅ 本机全绿，CI 的闸表作业从第 69 次运行起对 `hosts/battled` 跑 `-race`）。
 
 ## 账号（M5 第三刀）

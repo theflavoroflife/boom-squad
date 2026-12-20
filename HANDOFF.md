@@ -6,7 +6,18 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 的 SIGTERM / 第二个 SIGTERM 在真进程上各发一次
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这一刀（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
+   + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
+   是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
+   **它第一次跑就抓到一个真的毛病**：拉不起 bot 的 worker 每隔 claim-after 把同一条任务再认领一次（认领会清零"闲置了多久"），别的 worker 一直
+   拿不到（本机 86 秒才换手、第一次跑 90 秒都没换到）；现在它让开一个 claim-after 再回去读（修完 8.5 秒，变异 `target/hv/mut-handoff.py` 两条全红）；
+   `TestAResumedClientIsLetBackInWhileBattledIsDraining`（`7778d44`，roomcli `-rejoin-at`，WSL 里跑，变异 `target/hv/mut-resume.py` 两条全红）。
+   CI 第 77 / 78 / 79 次运行全绿（第 77 次是五个用 Redis 的包第一次跑在真的 `redis:7-alpine` 上），见 §3；CI 的 `-race` 那一步从第 80 次运行起
+   带上 `hosts/botworker`。2026-12-21，见 §5）。
+   它前面是 `72e74b1`（**要 Redis 的测试在 CI 里用一台真的 Redis**：`hosts/internal/testredis` + `REDIS_TEST_URL`，每个包按测试程序的名字
+   分一个 DB、进出都 `FLUSHDB`，连不上是红；GitHub / GitLab 的闸表作业带 redis 容器；第 77 次运行全绿）和 `dd7eb15`（**battle 分流的四条变异**
+   各红一次；"没开着的房间随手塞进开着的"那条是绿的 —— 房间自己会核对 Hello 的房间号，battle 这一层那道闸是双保险，从外面看不见）。
+   再前面是 `f8fbfa3` / `34d0498`（**battled 的 SIGTERM / 第二个 SIGTERM 在真进程上各发一次
    + 第 74 次运行 `-race` 抓到的竞争修掉**：`TestSIGTERMDrainsBeforeItExits` / `TestASecondSIGTERMExitsAtOnce`（`hosts/battled/main_test.go`；
    信号真发给子进程，Windows 上跳过；席位用 roomcli 坐、不要 bot，所以本机 WSL 里也跑得了 —— WSL 的 Go 在 `~/sdk/go`），变异
    `target/hv/mut-signal.py` 两条全红；第 74 次运行（`d831add`）红在 `TestBattleAbortCountsOnce` 自己的 DATA RACE —— 客户端 goroutine
@@ -92,7 +103,8 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `f2eeca8`（第 75 次运行；`1fbad85` 是第 73 次运行；`43ad565` 是第 72 次运行；`0d0a616` 是第 70 次运行；
+   `ae1f410`（第 79 次运行；`fffb549` 是第 78 次运行；`72e74b1` 是第 77 次运行；`f8fbfa3` 是第 76 次运行；`f2eeca8` 是第 75 次运行；
+   `1fbad85` 是第 73 次运行；`43ad565` 是第 72 次运行；`0d0a616` 是第 70 次运行；
    第 74 次运行 `d831add` 红在 `worms` 一条新测试自己的 DATA RACE 上（`-race` 那一步，测试写法的毛病），下一刀修了、见 §3；
    `cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
@@ -457,6 +469,22 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`ae1f410`（拉不起 bot 的 botworker 让开一个 claim-after + 进程级的接手测试）在 GitHub Actions 上全绿**
+  （7 个作业，第 79 次运行，run id 50680786012）：闸表作业 21:14:18→21:23:18Z（9 分 00 秒）；`go test` 那一步 matchd 141.5 / battled 32.3 / botworker 18.3
+  （三条队列测试，接手那条在 CI 上也在 15 秒内换到手）/ taskqueue 18.8 / worms 6.5 秒；`-race` 那一步 worms 8.3 / battled 29.4 / taskqueue 18.4 秒，没有报告；
+  econ-pairs 14 条全红；Windows 列 21:14:15→21:19:19Z、Apple 135 秒、wasm 36 秒、Linux 100 秒、fmt + clippy 22 秒。
+- **2026-12-20（UTC；本机已是 12-21），`fffb549`（带 `-ticket-key` 的房间走队列的端到端）在 GitHub Actions 上全绿**（7 个作业，第 78 次运行，
+  run id 50679554853）：闸表作业 21:03:01→21:12:12Z（9 分 11 秒）；`go test` 那一步 matchd 145.1 / battled 33.0 / botworker 11.9（多了一条）/ taskqueue 17.4 /
+  testredis 1.7 / worms 6.7 秒；`-race` 那一步 worms 8.7 / battled 31.1 / taskqueue 18.6 秒，没有报告；econ-pairs 14 条全红；Windows 列 21:02:57→21:07:26Z、
+  Apple 118 秒、wasm 35 秒、Linux 110 秒、fmt + clippy 18 秒。
+- **2026-12-20（UTC；本机已是 12-21），`72e74b1`（要 Redis 的测试在 CI 里用一台真的 Redis）在 GitHub Actions 上全绿**（7 个作业，第 77 次运行，
+  run id 50678621018）：闸表作业 20:54:07→21:03:03Z（8 分 56 秒）；**`go test` 那一步五个用 Redis 的包在真的 `redis:7-alpine` 上全绿** ——
+  matchd 143.0 / battled 32.0 / taskqueue 18.1 / botworker 5.6 / testredis 1.7 秒；`-race` 那一步 battled 29.9 / taskqueue 18.4 秒；econ-pairs 那一步绿；
+  Windows 列 20:54:03→20:58:10Z、Apple 118 秒、wasm 42 秒、Linux 76 秒、fmt + clippy 22 秒。
+- **2026-12-20（UTC；本机已是 12-21），`f8fbfa3`（第 72–75 次运行的交接，和 `34d0498` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，第 76 次运行，
+  run id 50677382153）：闸表作业 20:42:08→20:51:39Z（9 分 31 秒）；`go test` 那一步 matchd 154.9 / battled 37.0（多了两条信号的测试）/ botworker 7.3 /
+  taskqueue 17.5 / worms 7.1 秒；`-race` 那一步 worms 9.3 / battled 33.6 / taskqueue 18.6 秒，没有报告；econ-pairs 14 条全红；Windows 列 3 分 01 秒、
+  Apple 79 秒、wasm 32 秒、Linux 123 秒、fmt + clippy 21 秒。
 - **2026-12-20（UTC；本机已是 12-21），`f2eeca8`（上面那条竞争的修法）在 GitHub Actions 上全绿**（7 个作业，第 75 次运行，
   run id 50676112895）：闸表作业 20:30:01→20:38:47Z（8 分 46 秒）；`-race` 那一步 worms 8.4 / battled 18.1 / taskqueue 18.6 秒，
   没有报告；**econ-pairs 14 条全红（13 秒），E8 红在"a win against a bot moved MMR"**；闸表 20:34:18→20:38:44Z；Windows 列
@@ -814,7 +842,8 @@ bot 那几刀不碰 `sim`。
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
    `StartBattle` 的 gRPC 形状 2026-12-21 也有了（`battled -grpc` + `matchd -battle grpc://…`），
    几个 battle 进程到了"地址表 + 按负载挑（只数开着的房间）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
-   （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；走队列的 bot 和撮合队列只在 miniredis 上验过，真 Redis 没跑过。
+   （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；
+   走队列的 bot 和撮合队列 2026-12-21 起在 CI 里跑在一台真的 `redis:7-alpine` 上（`hosts/internal/testredis`，见 §5「真 Redis」）。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
 6. **玩法内容**：现在 9 把武器（火箭、手雷、迫击炮、集束炸弹、空袭、传送、绳索、钢梁横放、
@@ -1444,10 +1473,12 @@ botworker 这个程序；之后两次红都是测试自己的接线：控制端�
 （Windows 的时钟一拍才走一次），重投的先后就乱了（本机 `go test` 八次里红过一次 `got "two", want "one"`，
 缩短 claim-after 后稳定复现）；改成按流里的位置（`seq`），"按时间比"那个变异 3 次全红。本机：`go vet`、
 gofmt、`go test ./...` 全绿一次（matchd 81 秒、taskqueue 22 秒、battled 25 秒、botworker 11 秒、worms 5 秒）。
-跳过的：**真 Redis 没跑过**（本机 `redis-server` 是 3.0.504，没有 Stream；CI 里也没有 Redis 服务，
-只有 miniredis）；带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
-"botworker 挂在 bot 起来之前、另一个 botworker 接手"只有队列层的测试，没有进程级的；botworker 的
-Ctrl-C 收场没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 roomd）。**下一步**（按大小）：撮合队列
+跳过的：~~**真 Redis 没跑过**（本机 `redis-server` 是 3.0.504，没有 Stream；CI 里也没有 Redis 服务，
+只有 miniredis）~~ ✅ 2026-12-21 CI 带 redis 容器，见下面「真 Redis」；~~带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）
+没有端到端~~ ✅ 同日（`TestTicketedBotsFromTheQueuePlayAMatch`，见下面「bot 走队列的两条端到端」）；
+~~"botworker 挂在 bot 起来之前、另一个 botworker 接手"只有队列层的测试，没有进程级的~~ ✅ 同日（`TestAnotherWorkerTakesOver…`，
+用的是"拉不起 bot"；worker **进程**被杀的那种仍只有队列层的）；botworker 的
+Ctrl-C 收场没有测试；~~`-race` 没跑~~ ✅ 同日本机 25.8 秒、CI 从第 80 次运行起带上；闸表没重跑（这一刀没碰 roomd）。**下一步**（按大小）：撮合队列
 放进 Redis（见下一段）、`StartBattle` 换成 gRPC。CI 第 53 次运行全绿（§3）。
 
 **撮合队列放进 Redis**（2026-12-20；模型自己排的下一刀；说明见 `README.md`「撮合队列放进 Redis」）：
@@ -1465,8 +1496,8 @@ Ctrl-C 收场没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 r
 房间号不用共用计数器、凑一局不原子。**中途抓到的两个**：go-redis 的 `XRead` 零值 `Block` 是 0 = 永远等，
 第一版 `Tick` 卡死（整个包 10 分钟超时）—— 显式 `Block: -1`；没有会话的人（`-dev`）过一遍 Redis 回来是空的
 `[]byte` 不是 nil，开房那边以为他有会话、向 gated 要票没带账号（端到端第一次红在这里）。本机：gofmt、
-`go vet ./...`、`go test ./...` 全绿一次（matchd 149.6 秒，含 55 秒的端到端）。跳过的：**真 Redis
-没跑过**（只有 miniredis）；结果读漏、Redis 中途挂掉都没有测试；`-race` 没跑；闸表没重跑（这一刀没碰
+`go vet ./...`、`go test ./...` 全绿一次（matchd 149.6 秒，含 55 秒的端到端）。跳过的：~~**真 Redis
+没跑过**（只有 miniredis）~~ ✅ 2026-12-21 CI 带 redis 容器，见下面「真 Redis」；结果读漏、Redis 中途挂掉都没有测试；`-race` 没跑；闸表没重跑（这一刀没碰
 roomd）。CI 第 54 次运行（`762a80e`）闸表红在 `match-grace` 一条（§3），原因和修法见下面第二段。
 
 **`StartBattle` 换成 gRPC**（2026-12-21，`hosts/battled/grpc.go`、`proto/battle/v1/battle.proto`、
@@ -1780,6 +1811,43 @@ CI 还没跑（随这次推送）；gRPC 那条传输（`grpc://`）的结算进
 两条绿（15.8 / 5.5 秒）；变异 `target/hv/mut-signal.py` 两条全红（信号那条 goroutine 永远等不到 → 第一条红在"日志里没有
 shutdown  signal"；第一个信号之后不 `stop()` → 第二条红在"第二个 SIGTERM 之后 10 秒还在收场"）。跳过的：第二个 Ctrl-C 发的
 是 SIGTERM 不是 SIGINT（同一个 `NotifyContext`，道理一样）；WSL 里没有 bot-seat，带 bot 的那些测试在那边是跳过的。
+同日补上"收场时局里的人重连回来"（`7778d44`，`TestAResumedClientIsLetBackInWhileBattledIsDraining`）：roomcli 带 `-rejoin-at 100`，在第
+100 tick 断开再重连，SIGTERM 赶在它前面；房间里要有"seat 0 resumed at tick"且在"shutdown  signal"之后，局照常打完、结算、以 0 退出
+（WSL 15.3 秒）；变异 `target/hv/mut-resume.py` 两条全红（收场一开始就关游戏端口、收场中来的新连接一律关掉）。`beginShutdown` 的注释
+一直说"游戏端口照常开着，局里断线的人还能回来"，这一句现在有测试盯着了。还欠的：几个局同时收、结算慢过宽限。
+
+**battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
+`target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
+看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
+控制频道上的帧不按 BadChannel 拒 → `TestBattleRefusesAConnectionThatNeverSaysHello` 红在"want BadChannel"（载荷是空的，掉到下面
+当 Hello 去解析，报的是 BadLength）。**没抓住的一条**："没开着的房间就随手塞进一个开着的"是绿的 —— 房间自己也核对 Hello 的
+房间号、回 NoSuchRoom，battle 这一层"房间没开着"的那道闸是双保险，从外面看不见（留着，不删）。顺带把 `TestBattleRoutesByRoom`
+改成客户端一失败就报（原来要等另一半超时，37 秒才红；现在 5 秒）。
+
+**真 Redis**（2026-12-21，`72e74b1`；`hosts/internal/testredis`）：走队列的 bot 和撮合队列原来只在 miniredis 上验过。五个用到 Redis 的
+测试包（taskqueue、matchd 的两条队列测试、battled、botworker）不再各自 `miniredis.RunT`，而是 `testredis.Open(t)`：没设
+`REDIS_TEST_URL` 照旧一台 miniredis；设了就连那台真的 —— 按测试程序的名字分一个 DB（FNV-1a % 16；这五个包是 3 / 12 / 5 / 10，
+不撞，`go test ./...` 并行跑几个包不会互相踩），进去之前和测试结束之后都 `FLUSHDB` 自己那个 DB；连不上是红，不悄悄退回
+miniredis。`ci.yml` 的闸表作业多一个 `redis:7-alpine` 服务和 `REDIS_TEST_URL`；`.gitlab-ci.yml` 的 `roomd:gates` 同样。本机验的是
+那条路本身（`REDIS_TEST_URL` 指向一台常驻的 miniredis，五个包并行跑完、绿，之后 16 个 DB 都是空的；miniredis 不支持 `INFO keyspace`，
+用 `DBSIZE` 一个一个数）；`testredis` 自己的三条先红后绿。**CI 第 77 次运行**：五个包在真的 `redis:7-alpine` 上全绿
+（`go test` 那一步 matchd 143.0 / battled 32.0 / taskqueue 18.1 / botworker 5.6 / testredis 1.7 秒），见 §3。
+
+**bot 走队列的两条端到端 + 拉不起 bot 的 worker 要让开**（2026-12-21，`fffb549` / `ae1f410`；`hosts/botworker/main_test.go`、
+`hosts/botworker/main.go`）：三条队列测试共用 `queueEnv`（起 battled、替身 apid、队列；worker 由每条测试自己起，所以"先起一个坏的、
+等它失败、再起一个好的"也写得出来）。(1) `TestTicketedBotsFromTheQueuePlayAMatch`：battled 带 `-ticket-key`，测试自己签两张票
+（账号 1000 / 1001），开局请求的 bots 里带 hex 票；看的是结算、battled 日志里"seat N joined from … as account 100N"、房间里没有
+任何 Reject、队列里没剩任务。变异 `target/hv/mut-ticket-queue.py` 三条全红：battled 在走队列那条路上把票换成空的 → NoTicket；
+botworker 看到票不落文件 → NoTicket；落了文件但是空的 → BadTicket。(2) `TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`：
+一个 botworker 的 `-bot-seat` 指向不存在的文件，两条任务它都拉不起、都不认领；再起一个好的，这局照常打完。**第一次跑就红了 90 秒**：
+好的那个只拿到席位 1 的任务，席位 0 的任务一直在拉不起 bot 的那个手里 —— 它每轮 `XAUTOCLAIM` 都从流里最老的一条看起（`Start: "0-0"`、
+`Count: 1`），认领又把"闲置了多久"清零，别的 worker 永远看不到它闲置满 claim-after；两个 worker 的轮询周期一样（200 毫秒的
+`XREADGROUP` 阻塞 + 一次 `XAUTOCLAIM`），相位锁死，好的那个的窗口只有几毫秒。修法：拉不起 bot 的 worker 之后让开一个 claim-after
+（`sleep(ctx, w.retryAfter)`）再回去读，别人就有一整个轮询周期的机会先拿到。修完 5 次全绿、每次 8.5 秒；测试改成断言"第二个
+worker 15 秒内把两条都接过去"（不让开那个变异在本机是 86 秒才换到手 —— 只断言"最终"的话它是绿的）。变异
+`target/hv/mut-handoff.py` 两条全红：不让开 → 15 秒内没换手；拉不起来也认领 → 任务没了。本机 `-race` 25.8 秒绿，CI 的 `-race`
+那一步从第 80 次运行起带上 `hosts/botworker`。跳过的：worker **进程**被杀在"读了任务、还没认领"之间的那种只有队列层的测试
+（进程级的用的是"拉不起 bot"，走的是同一条"不认领"的路）；这几条没在 WSL 里跑（那边没有 bot-seat）。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -2182,6 +2250,13 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    GOMODCACHE=/mnt/c/Users/xingyin/go/pkg/mod; cd /mnt/g/Game && go test ./hosts/battled -run …'`（模块缓存指向 Windows 的，
    不用再下载；在 drvfs 上第一次编译要两三分钟）。那边没有 bot-seat（Rust 编的 Linux 二进制），`requireBots` 的测试在 WSL 里
    跳过；变异脚本也是这么调的（`target/hv/mut-signal.py`）。
+28. **`XAUTOCLAIM` 的消费者失败了要让开，不然它会一直把同一条任务再认领。** 认领会把那条任务的"闲置了多久"清零，
+    别的 worker 就看不到它闲置满 claim-after；两个 worker 的轮询周期一样时相位锁死，窗口只有几毫秒（2026-12-21，
+    `hosts/botworker`，本机 86 秒才换手、第一次跑 90 秒都没换到）。拉不起 bot 的 worker 之后让开一个 claim-after
+    再回去读。写这类"换手"的测试要断言**多久之内**换到手，不能只断言"最终"：不让开的那个变异在本机是绿的（86 秒，
+    在 90 秒的期限之内）。
+29. **变异"绿了但慢了很多"也是抓到了，前提是测试量了时间。** 同上：`waitUntilWithin` 给等待带上自己的期限；
+    `target/hv/mut-handoff.py` 第一次跑 `no-back-off` 那条报的是 GREEN 85.9 秒 —— 看一眼耗时才发现它是红的。
 
 ## 7. 和用户合作的方式
 
