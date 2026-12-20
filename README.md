@@ -210,7 +210,9 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
 | `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled） |
 | `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST），收场后结算 |
-| `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、本机拉起 bot、种子 / 录像目录、日志 |
+| `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
+| `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
+| `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、拉起 bot（本机 `Bots` / 进队列 `QueuedBots`）、种子 / 录像目录、日志 |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
@@ -1454,7 +1456,7 @@ match）：
 |---|---|
 | `matchd` | 谁和谁打、哪些席位是 bot（等不到人就填）、向 gated 要票、开房间（`exec roomd`，或者 `-battle` 让 battled 开） |
 | 房间（`core.RoomSpec.AbandonAfter`） | 一个开局之后断开的席位**被放弃了**（宽限内没回来） |
-| `roomd` 的 botworker | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐；托管：`--resume`） |
+| bot 从哪来（`roomd` / `battled -bot-seat` 本机 `exec`，或者 `battled -bot-queue` 推进队列、`hosts/botworker` 消费） | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐；托管：`--resume`） |
 
 撮合器在开局之后一句话都不说：bot 要用的票是开局契约的一部分（§6.4），
 开局时一次性给齐，房间不需要回头要任何东西。bot 的账号是
@@ -1467,8 +1469,8 @@ match）：
 第 29 条检查两个 `-bot-…=false` 也传到了。
 
 **还是替身的东西**（都写在代码注释里）：多房间 battle 有了第一版（下面
-「多房间的 battle」），但 `StartBattle` 是 HTTP 不是 gRPC；botworker 是本机 `exec`
-（不是 Redis Stream）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
+「多房间的 battle」），但 `StartBattle` 是 HTTP 不是 gRPC；bot 走 Redis Stream 有了（`battled -bot-queue` + `hosts/botworker`，
+2026-12-20，下面「bot 走队列」；roomd 自己开房时 bot 还是本机 `exec`）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
 golden 开局；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
 
@@ -1524,7 +1526,8 @@ bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 b
   认票的房间（`-ticket-key`）里一个没票的 bot、`abandon_after` 却有席位没有 bot 票 ——
   一个"会把席位交给 bot、但那个席位没有 bot 票"的房间，那条策略在那个席位上是一条永远
   不被执行的分支，而它要到一局打到一半时才会被发现。收场之后由 battled 结算、删掉那一局
-  的票文件；bot 还是本机 `exec`（`roomutil.Bots`），和 battled 同生共死。
+  的票文件；bot 有两条路 —— 本机 `exec`（`-bot-seat`，`roomutil.Bots`，和 battled 同生共死）
+  或者推进队列（`-bot-queue`，下面「bot 走队列」）。
 
 `matchd -battle http://127.0.0.1:7851` 让撮合器改走这条：`-roomd` / `-bot-seat` / `-ticket-key`
 不再要（房间不在本机），但 `-service-token` 连 `-dev` 也要 —— battle 只替拿得出凭据的撮合器
@@ -1551,8 +1554,49 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：`StartBattle` 是 HTTP 不是 gRPC；botworker 是本机 `exec` 不是 Redis Stream；
-battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；多个 battle 进程之间怎么分房间没做。
+**还是替身的**：`StartBattle` 是 HTTP 不是 gRPC；battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；多个 battle 进程之间怎么分房间没做。
+
+### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
+
+§6.5 / ARCHITECTURE.md「消息队列选型」那条 `battle → botworker`：battle 不自己拉 bot，往一条
+Redis Stream 里扔"席位 N 要一个 bot"，另一组机器上的 botworker 消费。`hosts/internal/taskqueue`
+是队列的两个形状 —— `Redis`（Stream + consumer group：`XADD … MAXLEN ~ 10000`，满了丢最老的
+—— 丢一个 bot 任务 = 遣一回合没人动，远好于 Redis 被撑爆；`XREADGROUP` 读、`XACK` 认领、
+过了 claim-after 没认领的由 `XAUTOCLAIM` 换个人拿到，所以是 at-least-once）和进程内的 `Memory`
+（测试和单机用，形状一样）。任务正文是 `roomutil.BotTask`（JSON：房间地址、房间号、席位、票的
+hex、`resume`、搜索开关），落到 `bot-seat` 的参数两边共用（`BotTask.Args`）。
+
+- `battled -bot-queue redis://host:port`：带了这个，房间要 bot 就推进队列（`roomutil.QueuedBots`），
+  票跟着正文走、不落文件；没带 `-bot-seat` 也能开有 bot 的房间。两个都不带的 battled 开不了
+  有 bot 的房间（400）。
+- `hosts/botworker -queue redis://host:port -bot-seat target/release/bot-seat`：从组里拿任务，
+  在**这台机器上**拉起 `bot-seat`，**起来之后**才 `XACK`（起来之前挂掉的那一份过了
+  `-claim-after`（默认 30 秒）换一个 botworker 拿到）。bot 中途死了不是它的事：房间看到
+  "席位断开了"，`abandon_after` 到了再要一个。`-max-bots`（默认 32）限这台机器同时跑几个；
+  看不懂的任务认领掉，不然会被永远重投。Ctrl-C：不再拿任务，等正在跑的 bot 最多
+  `-stop-within`，然后杀掉。
+
+```bash
+go build -o botworker ./hosts/botworker && cargo build --release -p bot-seat
+./battled -service-token service.token -record-dir target/records -hz 480 \
+    -bot-queue redis://127.0.0.1:6379 &
+./botworker -queue redis://127.0.0.1:6379 -bot-seat target/release/bot-seat &
+```
+
+验的是：`hosts/internal/taskqueue/taskqueue_test.go`（两条实现各跑一遍：按序到达、读过不等于
+认领、没认领的过一阵换个人拿到、重投按流里的顺序、满了丢最老的、`ctx` 结束就回；Redis 那份
+跑在进程内的 miniredis 上）、`hosts/internal/roomutil/botqueue_test.go`（推进去的是一条
+字段齐全的 `BotTask`；`Args` 和本机那份拼出来的一样）、`hosts/battled/main_test.go`
+（`TestBotsGoToTheQueueWhenThereIsNoBotSeat`：没带 `-bot-seat` 的 battled 把开局就坐的席位推进了流，
+只推了该坐的那一个；两边都不带的 400）、`hosts/botworker/main_test.go`（`TestBotsFromTheQueuePlayAMatch`：
+battled + botworker + miniredis，两个 bot 从队列里来、打完一局、结算报到替身 apid，队列里没剩下
+没认领的）。变异：botworker 起来之后不认领（红在"2 条还没认领"）、推进队列的任务丢了 `resume`
+（红在单元测试）；进程内那份第一版拿交出去的**时间**比先后 —— 同一拍里读出去的三条 `time.Now()`
+读数相同，重投的先后就乱了（Windows 的时钟一拍才走一次），改成按流里的位置，"按时间比"那个变异
+3 次全红。**没验的**：真 Redis 没跑过（本机的是 3.0.504，没有 Stream；CI 里也没有 Redis 服务，
+只有 miniredis）；带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
+botworker 挂在 bot 起来之前、另一个 botworker 接手那条只有队列层的测试，没有进程级的；
+`-race` 没跑。
 
 ## 账号（M5 第三刀）
 
