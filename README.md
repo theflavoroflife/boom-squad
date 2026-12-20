@@ -1785,6 +1785,14 @@ curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.
 `room 7 ended` 之后）和 `TestBattledAbortsRoomsThatOutliveTheShutdownGrace`（`-shutdown-grace 1s`：退出码 0、
 没有结算、日志说 `room(s) aborted`）；`hosts/battled/grpc_test.go` 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC`
 （收场中 `StartBattle` 是 `Unavailable`，`ListRooms` / `AbortBattle` 照常，最后一局收掉进程以 0 退出）。
+**CI 第 62 次运行（2026-12-20）抓到一条竞态**：那条测试的 `AbortBattle` 叫停的是最后一个局，局的 `OnDone`
+让 `drain` 立刻返回，`gs.Stop()` 抢在回包写出去之前掐了连接 —— 客户端拿到 `Unavailable EOF`（Ubuntu 上
+跑得快才撞得上，本机 61 次都没撞过）。现在 gRPC 那边是 `GracefulStop`：不再接新连接，等手上的请求答完
+再关，5 秒还没答完才硬停（和控制接口那边的 `Shutdown` + 5 秒同一个意思）。验的是
+`TestGRPCStopLetsAnInFlightRPCFinish`（处理函数卡住不回时 `stopGRPC` 不许返回，放行后客户端拿到 `[7]`、
+`stopGRPC` 才返回；硬停那一版红在"stop returned while an RPC was still being handled"）和
+`TestGRPCStopGivesUpOnAnRPCThatNeverAnswers`（处理函数永远不回时按时硬停，客户端那边是一次失败；硬停之后
+不等 `GracefulStop` 的那个 goroutine —— 它卡在 `handlersWG.Wait()` 上，`Stop()` 解不开）。
 变异 5 条全红：收场后开房不拒、收场就把局叫停、不数开着的局、宽限永远不到、gRPC 那边映射成 `FailedPrecondition`。
 **中途抓到的**：第一版在收场一开始就关游戏端口和控制接口 —— 开局刚拉起的 bot 还没连上就再也连不上，局停在
 tick 0 直到宽限到、被叫停；而且控制接口一关，编排器看不到局在收、也没法叫停。改成两个端口都留到最后一个局

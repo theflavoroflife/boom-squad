@@ -6,8 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**C# 重连**：`RoomClient.Reconnect(haveTick)` 带着 have_tick 重新握手，把服务端的 Snapshot 装回去接着打，
-   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `03f91a1`（**Unity 主循环接法**的交接，和 `b8d9eec` 同一次推送，同一天；第 61 次运行全绿，闸表作业 7 分 31 秒，见 §3）；再前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行全绿，闸表作业 7 分 44 秒，见 §3）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 收场时 gRPC 硬停的竞态**：CI 第 62 次运行抓到的，`gs.Stop()` → `GracefulStop` + 5 秒兜底，
+   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `796cf54`（**C# 重连**的交接，和 `1d9b1dc` 同一次推送，同一天；第 62 次运行红在上面那条竞态上，见 §3，和那一刀的改动无关）；再前面是 `03f91a1`（**Unity 主循环接法**的交接，和 `b8d9eec` 同一次推送，同一天；第 61 次运行全绿，闸表作业 7 分 31 秒，见 §3）；再前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行全绿，闸表作业 7 分 44 秒，见 §3）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -67,7 +67,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `03f91a1`（第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `03f91a1`（第 61 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，已修、见 §3；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -383,6 +383,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-20，`796cf54`（C# 重连那一半的交接，和 `1d9b1dc` 同一次推送）在 GitHub Actions 上没有全绿**（第 62 次运行，
+  run id 50659780737）：闸表作业红在 `go test` 那一步，`hosts/battled` 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC`：
+  `AbortBattle room 7 while draining: rpc error: code = Unavailable desc = error reading from server: EOF aborted=false, want aborted`
+  （17:57:44Z，作业 17:56:33→17:59:54Z 就停了）。其余 6 个作业绿。**和这次推送的改动无关**（它只改了 C# 文件、
+  `csharp_test.go` 和文档；C# 那两条在 Ubuntu 上是跳过的）：那条测试的 `AbortBattle` 叫停的是最后一个局，局的 `OnDone`
+  让 `drain` 立刻返回，`gs.Stop()` 抢在回包写出去之前掐了连接 —— 一条真竞态，Ubuntu 上跑得快才撞得上。修法见 §5
+  「battled 收场时 gRPC 硬停的竞态」（`GracefulStop` + 5 秒兜底，一条确定性的红测试）；没有重跑 CI（重跑要用户点头），
+  修好之后随下一次推送再跑。
 - **2026-12-21，`03f91a1`（Unity 主循环接法的交接，和 `b8d9eec` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 61 次运行，run id 50658124805，第 1 次尝试就绿）：闸表作业 17:40:53→17:48:24Z（**7 分 31 秒**），**43 条**全过
   （23 绿 + 20 必须红）；`go test` 那一步 `hosts/matchd` 132.2 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled`
@@ -1521,6 +1529,23 @@ step 之前处理完）；**三条是时序的**：不装快照（`resume-no-loa
 房间直接顶掉旧连接）；不认票的房间里的重连没试；重连只在"服务端好好地在跑"时验过；`Reconnect` 里的
 `Thread.Sleep(150)` 在 Unity 主线程上会卡一帧（只在重试时发生，真要避免得把重连也挪到后台线程 —— 没做）；
 两个 C# 客户端对打没做；Unity 编辑器里没有 MonoBehaviour / 场景 / UI。
+
+**battled 收场时 gRPC 硬停的竞态**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 62 次运行抓到的，
+见 §3）：收场的最后一步原来是 `gs.Stop()`。`TestABattleThatIsDrainingRefusesStartBattleOverGRPC` 里那条
+`AbortBattle` 叫停的是最后一个局：局的 `OnDone` 让 `live` 数到零、`drain()` 返回，`Stop()` 立刻掐掉所有连接 ——
+而那条 RPC 的处理函数还没把 `aborted=true` 写出去，客户端拿到 `Unavailable EOF`。本机（Windows）从来没撞上，
+Ubuntu 的 runner 快就撞上了。现在 `stopGRPC`：`GracefulStop`（不再接新连接，等手上的请求答完再关）放在
+goroutine 里，5 秒还没完就 `Stop()` 兜底 —— 和控制接口那边的 `Shutdown` + 5 秒是同一个意思；三个 RPC 都是
+一元调用，没有流会把它卡住。先红的测试是 `TestGRPCStopLetsAnInFlightRPCFinish`：一个 `ListRooms` 的处理函数
+卡住不回（`heldListRooms`），`stopGRPC` 不许在它回话之前返回，放行后客户端要拿到 `[7]`、`stopGRPC` 才返回。
+硬停那一版红在"stopGRPC returned while an RPC was still being handled"，改完绿；那两条收场的测试各跑 20 遍绿。
+兜底那条路也有测试：`TestGRPCStopGivesUpOnAnRPCThatNeverAnswers`（处理函数永远不回，`stopGRPCWithin(gs, 200ms)`
+要按时返回，客户端那边要是一次失败）。**中途抓到的**：第一版兜底写成 `gs.Stop(); <-done` —— 测试直接挂死：
+grpc-go 的 `GracefulStop` 最后卡在 `handlersWG.Wait()` 上（等处理函数自己回来），`Stop()` 解不开它；所以硬停之后
+**不等**那个 goroutine（进程马上就退了）。变异 3 条（`target/hv/mut-grpcstop.py`）全红：`GracefulStop` 换成
+硬停 → "still being handled"；兜底里去掉 `Stop()` → 客户端"still hanging"；兜底后等 `<-done` → "did not give up"。
+本机：`go test ./hosts/battled ./hosts/matchd ./hosts/roomd`、`go vet`、gofmt。跳过的：没有重跑 CI（要用户点头），
+修法随下一次推送验证；`-race` 没跑。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
