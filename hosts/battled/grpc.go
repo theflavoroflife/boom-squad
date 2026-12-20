@@ -64,8 +64,12 @@ func (b battleServer) StartBattle(ctx context.Context, in *battlepb.StartBattleR
 	}
 	addr, err := b.s.openRoom(req)
 	if err != nil {
-		if errors.Is(err, core.ErrRoomExists) {
+		switch {
+		case errors.Is(err, core.ErrRoomExists):
 			return nil, status.Error(codes.AlreadyExists, err.Error())
+		case errors.Is(err, errDraining):
+			// 收场中的 battle 和连不上的 battle 在 matchd 那边是一个待遇（换下一个）。
+			return nil, status.Error(codes.Unavailable, err.Error())
 		}
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}

@@ -47,6 +47,8 @@ type testBattle struct {
 	grpc    string
 	token   string
 	log     string
+	// exited 在进程退出时收到它的退出状态（nil = 0）。测试结束时还没退就被 Kill。
+	exited chan error
 }
 
 func freeAddr(t *testing.T) string {
@@ -79,7 +81,7 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 		t.Fatal(err)
 	}
 	b := &testBattle{dir: dir, game: freeAddr(t), control: freeAddr(t), grpc: freeAddr(t),
-		token: hex.EncodeToString(key[:]), log: filepath.Join(dir, "battled.log")}
+		token: hex.EncodeToString(key[:]), log: filepath.Join(dir, "battled.log"), exited: make(chan error, 1)}
 	tokenFile := filepath.Join(dir, "service.token")
 	if err := os.WriteFile(tokenFile, []byte(b.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -95,9 +97,9 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cannot start battled: %v", err)
 	}
+	go func() { b.exited <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		_ = log.Close()
 	})
 	deadline := time.Now().Add(15 * time.Second)
@@ -392,5 +394,136 @@ func TestAMatchOfBotsIsRecordedAndSettled(t *testing.T) {
 	}
 	if tick, _ := strconv.ParseUint(q.Get("tick"), 10, 32); out.Tick != uint32(tick) {
 		t.Fatalf("the recording replays to tick %d, battled settled %s", out.Tick, q.Get("tick"))
+	}
+}
+
+// requireBots：这一条要 wasm 和 bot-seat，缺就跳过（`WORMS_REQUIRE_WASM` 下改成正着红）。
+func requireBots(t *testing.T) {
+	t.Helper()
+	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
+		if _, err := os.Stat(p); err != nil {
+			msg := filepath.ToSlash(p) + " is missing; build it with: " +
+				"cargo build --release -p sim-ffi --target wasm32-unknown-unknown " +
+				"&& cargo build --release -p bot-seat"
+			if os.Getenv("WORMS_REQUIRE_WASM") != "" {
+				t.Fatal(msg)
+			}
+			t.Skip(msg)
+		}
+	}
+}
+
+// awaitLog 等 battled 的日志里出现 `want`（最多 15 秒）。
+func awaitLog(t *testing.T, b *testBattle, want string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(b.output(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("battled's log never said %q:\n%s", want, b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// settlingApid 是一个替身 apid：只数结算来了几次。
+func settlingApid(t *testing.T) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n++
+		mu.Unlock()
+		_, _ = io.WriteString(w, "settled")
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// awaitSeated 等到房间 `room` 的 `seats` 个席位都在日志里坐下了。
+func awaitSeated(t *testing.T, b *testBattle, room uint64, seats int) {
+	t.Helper()
+	for seat := range seats {
+		awaitLog(t, b, fmt.Sprintf("room     %d: seat %d joined", room, seat))
+	}
+}
+
+// 优雅收场：`POST /v1/shutdown` 之后不再开新房间（503），开着的局打完、结算报出去，
+// 进程才以 0 退出。
+func TestBattledDrainsBeforeItExits(t *testing.T) {
+	requireBots(t)
+	apid, settles := settlingApid(t)
+	// 宽限给得比这一局可能的最长时长（20000 / 480 ≈ 42 秒）还长：这条测的是"等局打完"。
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-bot-seat", botSeatPath(), "-hz", "480",
+		"-shutdown-grace", "120s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":2,"ticks":20000,"battle_id":"b1","settle":%q,
+		"bots":[{"seat":0,"fill":true},{"seat":1,"fill":true}]}`, apid.URL))
+	awaitSeated(t, b, 7, 2)
+
+	if code, out := b.call(t, http.MethodPost, "/v1/shutdown", "", true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s\n%s", code, out, b.output())
+	}
+	if code, _ := b.call(t, http.MethodPost, "/v1/room/start", `{"room":8,"seats":1,"ticks":60}`, true); code != http.StatusServiceUnavailable {
+		t.Fatalf("a start after the shutdown request got %d, want 503\n%s", code, b.output())
+	}
+	// 这一局还在打：两秒之内不许退。
+	select {
+	case err := <-b.exited:
+		t.Fatalf("battled exited (%v) while room 7 was still running:\n%s", err, b.output())
+	case <-time.After(2 * time.Second):
+	}
+	// 结算报出去了，然后进程以 0 退出；日志里最后一条 shutdown 在 "room 7 ended" 之后。
+	deadline := time.Now().Add(120 * time.Second)
+	for settles() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("battled never settled b1:\n%s", b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("battled did not exit after its last room settled:\n%s", b.output())
+	}
+	out := b.output()
+	ended, last := strings.Index(out, "room 7 ended"), strings.LastIndex(out, "shutdown")
+	if ended < 0 || last < 0 || last < ended {
+		t.Fatalf("the last shutdown line does not come after the room ended:\n%s", out)
+	}
+}
+
+// 宽限到了还没打完的局被叫停（不结算），进程照样以 0 退出。
+func TestBattledAbortsRoomsThatOutliveTheShutdownGrace(t *testing.T) {
+	requireBots(t)
+	apid, settles := settlingApid(t)
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-bot-seat", botSeatPath(), "-hz", "480",
+		"-shutdown-grace", "1s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":2,"ticks":20000,"battle_id":"b1","settle":%q,
+		"bots":[{"seat":0,"fill":true},{"seat":1,"fill":true}]}`, apid.URL))
+	awaitSeated(t, b, 7, 2)
+
+	if code, out := b.call(t, http.MethodPost, "/v1/shutdown", "", true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s\n%s", code, out, b.output())
+	}
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("battled did not exit after the grace ran out:\n%s", b.output())
+	}
+	if n := settles(); n != 0 {
+		t.Fatalf("a room aborted at shutdown was settled %d time(s):\n%s", n, b.output())
+	}
+	if out := b.output(); !strings.Contains(out, "room(s) aborted") {
+		t.Fatalf("battled's log does not say the room was aborted at shutdown:\n%s", out)
 	}
 }

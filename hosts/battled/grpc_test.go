@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -96,4 +97,36 @@ func TestTheControlPlaneSpeaksGRPC(t *testing.T) {
 		t.Fatalf("AbortBattle room 7: %v aborted=%v, want aborted", err, ab.GetAborted())
 	}
 	b.rpcRooms(t, c, ctx)
+}
+
+// 收场中的 battle 在 gRPC 这边也一样：StartBattle 是 Unavailable（matchd 当它连不上，换
+// 下一个），ListRooms / AbortBattle 照常；最后一个局收掉，进程以 0 退出。
+func TestABattleThatIsDrainingRefusesStartBattleOverGRPC(t *testing.T) {
+	b := newTestBattle(t)
+	c := b.client(t)
+	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Service "+b.token)
+	if _, err := c.StartBattle(ctx, &battlepb.StartBattleRequest{Room: 7, Seats: 1, Ticks: 300}); err != nil {
+		t.Fatalf("StartBattle: %v\n%s", err, b.output())
+	}
+	if code, out := b.call(t, http.MethodPost, "/v1/shutdown", "", true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s\n%s", code, out, b.output())
+	}
+	if _, err := c.StartBattle(ctx, &battlepb.StartBattleRequest{Room: 8, Seats: 1, Ticks: 300}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("StartBattle on a draining battle gave %v, want Unavailable\n%s", err, b.output())
+	}
+	if got, err := c.ListRooms(ctx, &battlepb.ListRoomsRequest{}); err != nil || fmt.Sprint(got.Rooms) != "[7]" {
+		t.Fatalf("ListRooms on a draining battle: %v %v, want [7]", err, got.GetRooms())
+	}
+	ab, err := c.AbortBattle(ctx, &battlepb.AbortBattleRequest{Room: 7})
+	if err != nil || !ab.Aborted {
+		t.Fatalf("AbortBattle room 7 while draining: %v aborted=%v, want aborted", err, ab.GetAborted())
+	}
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("battled did not exit after its last room was aborted:\n%s", b.output())
+	}
 }

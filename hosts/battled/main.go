@@ -16,10 +16,13 @@
 // `-bot-queue redis://…` 把任务推进 Redis Stream、由 `hosts/botworker` 在别处跑
 // （§6.5 的形状）。收场之后的事实报给 apid（`roomutil.Settle`）。
 //
-// ## 还没有的
+// ## 优雅收场
 //
-// 优雅收场：Ctrl-C 会掐断正在打的局（ctx 取消，`OnDone` 拿到一个错误，不结算）。
-// 等所有局打完再退、以及 battle 进程之间怎么分房间，是上线前的事。
+// Ctrl-C / SIGTERM 和 `POST /v1/shutdown`（带服务凭据）走同一条路：从那一刻起不再开房间
+// （HTTP 503 / gRPC `Unavailable`），控制接口和游戏端口照常答 —— 编排器还能看开着的局、
+// 叫停某一局，局里断线的人还能回来。开着的局打完、结算报出去，进程才以 0 退出。最多等
+// `-shutdown-grace`（默认 30 秒），到点还没打完的局被叫停（不结算），然后照样以 0 退出。
+// 宽限里等不及再按一次 Ctrl-C 就是直接退。
 //
 // ## 跑法
 //
@@ -29,6 +32,8 @@
 //	curl -s -H "Authorization: Service $(cat service.token)" \
 //	    -d '{"room":7,"seats":2,"ticks":36000,"record":"b1","battle_id":"b1"}' \
 //	    http://127.0.0.1:7851/v1/room/start
+//	curl -s -X POST -H "Authorization: Service $(cat service.token)" \
+//	    http://127.0.0.1:7851/v1/shutdown
 package main
 
 import (
@@ -39,12 +44,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -111,10 +119,24 @@ type server struct {
 	cred    []byte          // 服务凭据：验 matchd 的请求，也拿去报结算
 	work    string
 	game    string // 游戏端口的地址（bot 连它）
-	ctx     context.Context
-	battle  *core.Battle
-	logf    func(string, ...any)
+	// 优雅收场（shutdown）：draining 之后不再开房；drainStarted 在收场开始时关上（main 等它）；
+	// live 数着还没收场的房间；roomCtx 是房间的命 —— 宽限到了才取消。listener 等局收完才关。
+	draining     atomic.Bool
+	drainStarted chan struct{}
+	live         sync.WaitGroup
+	roomCtx      context.Context
+	roomCancel   context.CancelFunc
+	grace        time.Duration
+	gameLn       net.Listener
+	stopRPC      func()
+	control      *http.Server
+	shutdownWhy  string
+	battle       *core.Battle
+	logf         func(string, ...any)
 }
+
+// errDraining：收场开始了，这个 battle 不再开新房间（HTTP 503 / gRPC Unavailable）。
+var errDraining = errors.New("this battle is shutting down and no longer opens rooms")
 
 func main() {
 	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "path to sim_ffi.wasm")
@@ -143,6 +165,9 @@ func main() {
 	serviceTok := flag.String("service-token", "",
 		"the service credential file: matchd must present it to open a room, and battled "+
 			"presents it to apid when a match settles")
+	shutdownGrace := flag.Duration("shutdown-grace", 30*time.Second,
+		"after a shutdown (Ctrl-C, SIGTERM, POST /v1/shutdown): how long open rooms may keep playing "+
+			"before they are aborted")
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
@@ -167,9 +192,13 @@ func main() {
 	if imp := mod.Imports(); len(imp) != 0 {
 		die("sim_ffi.wasm imports %d function(s): %s — it must import nothing", len(imp), strings.Join(imp, " "))
 	}
-	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, ctx: ctx,
-		opts: roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
-		logf: logf}
+	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, grace: *shutdownGrace,
+		drainStarted: make(chan struct{}),
+		opts:         roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
+		logf:         logf}
+	// 房间的命不挂在信号上：Ctrl-C 来了先走优雅收场（下面的 goroutine），宽限到了才取消它。
+	s.roomCtx, s.roomCancel = context.WithCancel(context.Background())
+	defer s.roomCancel()
 	if *botQueue != "" {
 		// 队列那一侧不碰网络：连不上 Redis 在第一次推任务时报。
 		opts, err := redis.ParseURL(*botQueue)
@@ -209,6 +238,7 @@ func main() {
 		die("%v", err)
 	}
 	s.game = ln.Addr().String()
+	s.gameLn = ln
 	go func() {
 		for {
 			raw, err := ln.Accept()
@@ -222,18 +252,80 @@ func main() {
 		s.game, *control, *hz, s.pub != nil, s.record, s.botMode())
 	if *grpcAddr != "" {
 		// 占不住端口就在这里退出，不是一个不带 gRPC 的 battle 悄悄跑起来。
-		if _, err := s.listenGRPC(*grpcAddr); err != nil {
+		stop, err := s.listenGRPC(*grpcAddr)
+		if err != nil {
 			die("-grpc %s: %v", *grpcAddr, err)
 		}
+		s.stopRPC = stop
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/room/start", s.start)
 	mux.HandleFunc("/v1/room/abort", s.abort)
 	mux.HandleFunc("/v1/rooms", s.rooms)
-	if err := http.ListenAndServe(*control, mux); err != nil {
+	mux.HandleFunc("/v1/shutdown", s.shutdownRequest)
+	ctl, err := net.Listen("tcp", *control)
+	if err != nil {
 		die("%v", err)
 	}
+	s.control = &http.Server{Handler: mux}
+	// 信号和 `POST /v1/shutdown` 走同一条收场。stop() 让第二个 Ctrl-C 回到默认行为：宽限里
+	// 等不及的话再按一次就直接退。
+	go func() {
+		<-ctx.Done()
+		stop()
+		s.beginShutdown("signal")
+	}()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.control.Serve(ctl) }()
+	select {
+	case err := <-serveErr:
+		die("%v", err) // 控制接口自己倒了（没被关过就是这个错）：没有它 battle 没法被指挥。
+	case <-s.drainStarted:
+		// 收场开始了：控制接口照常答（开房 503，ListRooms / Abort 还能用），等局收完。
+		s.drain()
+		if s.stopRPC != nil {
+			s.stopRPC()
+		}
+		// 关 listener、等手上的请求答完；控制接口的请求都是一问一答，不用等太久。
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.control.Shutdown(shutdownCtx)
+		<-serveErr
+		return // defer 会收掉 sim 模块和工作目录，然后进程以 0 退出。
+	}
+}
+
+// beginShutdown 是收场的第一步（信号和 `POST /v1/shutdown` 都到这）：从现在起不开新房间。
+// 控制接口和游戏端口都照常开着 —— 编排器还能看开着的局、叫停某一局，局里断线的人还能
+// 回来（resume）。等局收完是 `drain` 的事，listener 在那里关。
+func (s *server) beginShutdown(why string) {
+	if s.draining.Swap(true) {
+		return // 已经在收场了。
+	}
+	s.shutdownWhy = why
+	logf("shutdown  %s: no new rooms; %d room(s) still running, grace %s", why, len(s.battle.Rooms()), s.grace)
+	close(s.drainStarted)
+}
+
+// drain 等开着的局收场，最多一个宽限；到点就把它们叫停。叫停的局也会走到 OnDone，
+// 所以 live 一定会数到零。最后一个局收完才关游戏端口。
+func (s *server) drain() {
+	done := make(chan struct{})
+	go func() {
+		s.live.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(s.grace):
+		n := len(s.battle.Rooms())
+		s.roomCancel()
+		<-done
+		logf("shutdown  grace (%s) ran out; %d room(s) aborted", s.grace, n)
+	}
+	_ = s.gameLn.Close()
+	logf("shutdown  bye (%s): every room is closed", s.shutdownWhy)
 }
 
 // botMode 是日志里"bot 从哪来"：本机 exec、队列，或者这个 battle 不跑 bot。
@@ -269,7 +361,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// start 开一个房间：`POST /v1/room/start`。房间号开着时 409；正文有毛病 400。
+// start 开一个房间：`POST /v1/room/start`。房间号开着时 409；收场开始了 503；正文有毛病 400。
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	if !s.isService(w, r) {
 		return
@@ -282,8 +374,11 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	addr, err := s.openRoom(req)
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, core.ErrRoomExists) {
+		switch {
+		case errors.Is(err, core.ErrRoomExists):
 			code = http.StatusConflict
+		case errors.Is(err, errDraining):
+			code = http.StatusServiceUnavailable
 		}
 		http.Error(w, err.Error(), code)
 		return
@@ -291,10 +386,23 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"addr": addr})
 }
 
+// shutdownRequest 是 `POST /v1/shutdown`：编排器（或者手）让这个 battle 收场 —— 和 Ctrl-C
+// 走同一条路。回 200 和还开着的局数；控制接口之后照常答，直到进程退出。
+func (s *server) shutdownRequest(w http.ResponseWriter, r *http.Request) {
+	if !s.isService(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"draining": true, "rooms": len(s.battle.Rooms())})
+	s.beginShutdown("POST /v1/shutdown")
+}
+
 // openRoom 是开一个房间的全部（HTTP 和 gRPC 两条路都到这里）：查正文、起房间、
 // 让开局就坐着的 bot 坐下。回答是游戏端口的地址；房间号开着时回 `core.ErrRoomExists`，
-// 其余的错都是正文有毛病。
+// 收场开始了回 `errDraining`，其余的错都是正文有毛病。
 func (s *server) openRoom(req startRequest) (string, error) {
+	if s.draining.Load() {
+		return "", errDraining
+	}
 	p, err := s.prepare(req)
 	if err != nil {
 		return "", err
@@ -302,6 +410,7 @@ func (s *server) openRoom(req startRequest) (string, error) {
 	spec := core.RoomSpec{RoomID: req.Room, Seats: req.Seats, Ticks: req.Ticks,
 		AllowTakeover: p.abandon > 0, AbandonAfter: p.abandon}
 	sr := core.StartRequest{Spec: spec, Arg: p, OnDone: func(out core.BattleOutcome, err error) {
+		defer s.live.Done()
 		switch {
 		case err != nil:
 			// 被叫停、被闸收掉、录像落盘失败：没有可以结算的事实。
@@ -321,7 +430,16 @@ func (s *server) openRoom(req startRequest) (string, error) {
 		}
 		sr.OnAbandoned = func(seat int) { workers.Spawn(seat, true) }
 	}
-	if err := s.battle.Start(s.ctx, sr); err != nil {
+	// live 在 Start 之前加一：收场的 drain 不许在"房间已经在跑、还没人数它"的缝里退出。
+	s.live.Add(1)
+	if s.draining.Load() {
+		// 查过 draining 之后、数上来之前收场开始了：这个房间不开，drain 不用等它。
+		s.live.Done()
+		_ = os.RemoveAll(p.dir)
+		return "", errDraining
+	}
+	if err := s.battle.Start(s.roomCtx, sr); err != nil {
+		s.live.Done()
 		_ = os.RemoveAll(p.dir)
 		return "", err
 	}
