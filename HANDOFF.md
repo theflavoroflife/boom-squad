@@ -1946,8 +1946,14 @@ roomcli 没加 `-matches`；索引好不好用在几千局之前看不出差别�
 20,000 tick（480 Hz 下 42 秒）才以 winner −1 收场 —— 所以多了一个 `newChainTicks(t, db, ticks, …)`（`newChain` 就是它取 20,000），
 这条测试把上限调到 1,200（2.5 秒），之后 8.9 秒绿（链路起来 5.6 秒，4 局打完再 3.2 秒）；整包本机 227 秒绿。变异 `target/hv/mut-rooms.py`
 三条全红：端口不发号（几个房间挤同一个端口 → roomcli 失败）、局号不带房间号（同一秒开的局同名 → "two rooms were started as
-battle"；第三条先写成编译不过的样子，改成 `i*0` 才算数）、开房只给第一个人席位（第二个人拿到一张空票）。跳过的：`-battle` 模式
-（房间在 battled 进程里）下几局同时开没有这样的测试；`-race` 没跑。
+battle"；第三条先写成编译不过的样子，改成 `i*0` 才算数）、开房只给第一个人席位（第二个人拿到一张空票）。
+同日稍后补上正式形状的那一条（`TestMatchdRunsSeveralRoomsAtOnceOnBattled`，`6fb263f` 之后的一个提交）：gated（账号模式、
+内存库）+ 替身 apid + 一个真的 battled + `matchd -battle http://…`，核对的是同一套（`playAll` / `checkRooms` 两条测试共用；
+收场那一行在 battled 的日志里），再加两条：battled 的日志里"room N opened by matchd"正好 `rooms` 条、都结算之后它的
+`GET /v1/rooms` 空了。本机 10.7 秒绿。变异 `target/hv/mut-rooms-battled.py` 三条全红：开局请求都报 1 号房（battled 回 409）、
+不带服务凭据（401）、battled 只结算 1 号房（"apid received 1 settles by now, want 4" —— 原因正则先写成了 `checkRooms` 里
+后面那句话，实际红在 `awaitSettle`）。跳过的：gRPC 那条路（`-battle grpc://`）下几局同时开没有测（只有一局的
+`TestMatchdOpensRoomsOnBattledOverGRPC`）；`-race` 没跑。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；

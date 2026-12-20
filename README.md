@@ -2155,6 +2155,9 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 每局报上来的赢家 / tick / 哈希和那一局里两个客户端看到的一致、几个房间的输出同时转发进 matchd 的日志时收场那一行
 还是完整的、房间都以 `exit 0` 关掉（本机 8.9 秒；两个真人按 golden 脚本打的那一局不会自己结束，所以这条把 `-ticks`
 调到 1,200）。变异 `target/hv/mut-rooms.py` 三条全红（端口不发号、局号不带房间号、开房只给第一个人席位）。
+`TestMatchdRunsSeveralRoomsAtOnceOnBattled` 是同一件事换成正式的形状（一个真的 battled + `matchd -battle http://…`）：
+同一套核对，再加"battled 开了正好那么多房间、都结算之后它的房间表空了"（本机 10.7 秒）；变异
+`target/hv/mut-rooms-battled.py` 三条全红（开局请求都报 1 号房、不带服务凭据、battled 只结算 1 号房）。
 录像本身也在验（2026-12-18）：`TestReplayYieldsTheRoomsFacts` 把 roomd 录下的那份 `.wrpl` 用
 `worms.ReplayOutcome` 在另一个实例上放一遍，三个事实和房间报给 apid 的相同（本机绿；"不看
 `GameOver` 事件"、"不核对头部哈希"两处变异各红一次）；`hosts/apid/reconcile_test.go` 用假的经济库
