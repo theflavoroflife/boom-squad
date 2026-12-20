@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -427,6 +428,35 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 		t.Fatalf("roomd settled winner seat %d, the client saw %d", reported, winner)
 	}
 	settledInDatabase(t, db, battle, c.player, seat, winner, hash)
+
+	// 打完这一局，玩家自己问战绩（`GET /v1/matches`，带会话）：第一行就是这一局，结果对他来说是对的。
+	// 再登录一次拿一个新会话（roomcli 那个会话没有留在 chain 里）。
+	resp, err := http.Post(c.gated+"/v1/signin?platform=dev&id="+url.QueryEscape(c.name), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	m := regexp.MustCompile(`(?m)^session ([0-9a-f]+)$`).FindStringSubmatch(string(body))
+	if resp.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("signing in as %q again: %s %q", c.name, resp.Status, body)
+	}
+	req, _ := http.NewRequest(http.MethodGet, c.api+"/v1/matches?limit=5", nil)
+	req.Header.Set("Authorization", "Session "+m[1])
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	result := "loss"
+	if winner == seat {
+		result = "win"
+	}
+	want := fmt.Sprintf("battle %s settled %s %d ", battle, result, seat)
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), want) {
+		t.Fatalf("GET /v1/matches after the match: %s %q, want it to start with %q", resp.Status, body, want)
+	}
 }
 
 // 同一条链路换成 battled（`matchd -battle`，房间在另一个进程里打）：开局的记录还是 matchd 报给 apid，

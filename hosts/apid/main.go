@@ -62,6 +62,7 @@ type economy interface {
 	Cosmetics(ctx context.Context, player uint64) ([]string, error)
 	BuyCosmetic(ctx context.Context, player uint64, id, idemKey string) (econ.Wallet, error)
 	Profile(ctx context.Context, player uint64) (econ.Profile, error)
+	Matches(ctx context.Context, player uint64, limit int) ([]econ.MatchRecord, error)
 	StartBattle(ctx context.Context, battleID string, players []uint64) error
 	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
 }
@@ -311,6 +312,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
 	mux.HandleFunc("/v1/cosmetics", s.cosmetics)
 	mux.HandleFunc("/v1/profile", s.profile)
+	mux.HandleFunc("/v1/matches", s.matches)
 	mux.HandleFunc("/v1/cosmetic/buy", s.buyCosmetic)
 	mux.HandleFunc("/v1/battle/start", s.battleStart)
 	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
@@ -328,6 +330,66 @@ func (s *server) profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Fprintf(w, "mmr %d\ngames %d\nwins %d\n", pr.MMR, pr.Games, pr.Wins)
+}
+
+// matches 是 `GET /v1/matches?limit=N`（默认 20，最多 100）：这个玩家最近的局，新到旧，一行一局 ——
+//
+//	battle <id> <status> <result> <seat> <players> <started> <ended> <end_tick>
+//
+// `status` 是库里的三种（running / settled / aborted）；`result` 是对这个人来说的（ongoing / win / loss / draw / aborted）；
+// `seat` 是他坐的席位；`players` 按席位列号码（0 = bot）；时间是 UTC（RFC 3339），没结束 / 没 tick 的是 `-`。
+// 中止的那一局也在里面：没有通知系统，这是玩家知道"那局没算"的唯一途径（§17.9 第 6 步）。
+func (s *server) matches(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	limit := 20
+	if r.URL.Query().Has("limit") {
+		n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil || n < 1 || n > 100 {
+			http.Error(w, "limit must be 1..100", http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+	ms, err := s.econ.Matches(r.Context(), p, limit)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for _, m := range ms {
+		players := make([]string, len(m.Players))
+		for i, id := range m.Players {
+			players[i] = strconv.FormatUint(id, 10)
+		}
+		ended, tick := "-", "-"
+		if !m.EndedAt.IsZero() {
+			ended = m.EndedAt.UTC().Format(time.RFC3339)
+		}
+		if m.Status == "settled" {
+			tick = strconv.FormatUint(uint64(m.EndTick), 10)
+		}
+		fmt.Fprintf(w, "battle %s %s %s %d %s %s %s %s\n", m.BattleID, m.Status, matchResult(m), m.Seat,
+			strings.Join(players, ","), m.StartedAt.UTC().Format(time.RFC3339), ended, tick)
+	}
+}
+
+// matchResult 是这一局对坐在 `m.Seat` 的人来说的结果。
+func matchResult(m econ.MatchRecord) string {
+	switch m.Status {
+	case "running":
+		return "ongoing"
+	case "aborted":
+		return "aborted"
+	}
+	switch {
+	case m.WinnerSeat < 0:
+		return "draw"
+	case m.WinnerSeat == m.Seat:
+		return "win"
+	}
+	return "loss"
 }
 
 // cosmetics 是 `GET /v1/cosmetics`：拥有的装饰物 id，一行一个。

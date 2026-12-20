@@ -1927,6 +1927,15 @@ clippy 都是 0；仓库里没有东西调用它，所以闸表不用重跑）�
 `go vet ./hosts/...` 0，`go test ./hosts/matchd/` 392 秒绿（端到端测试走的 roomcli 现在都带 `?sim=3`，没有一条被误拒）。跳过的：分桶（一个宿主同时开几个版本）没做；
 `?sim=` 在账号模式下的端到端只有单元测试（roomcli 走的是 `-dev`）。
 
+**战绩接口 `GET /v1/matches`**（2026-12-21，`hosts/apid/main.go` 的 `matches` + `svc/econ/battle.go` 的 `Matches` + `007_battle_record_player.sql`）：
+§8 里"aborted 的局怎么告诉玩家（没有通知系统）"的答案 —— 不推，让玩家拉：带会话回他最近的局，新到旧，一行一局
+`battle <id> <status> <result> <seat> <players> <started> <ended> <end_tick>`，中止的和还在打的都在。按玩家找走 GIN 索引
+（`player_ids @> ARRAY[pid]`）。`economy` 接口多一个方法，假的经济库跟着多。先红（编译不过）后绿；测试自己错过两处
+（平局也有 tick、`first` 那局 a 是 0 号席位不是 1 号）。单元：apid 两条（假的）、econ 一条（PG）、端到端
+`TestSettlementReachesTheDatabase` 末尾多一段（打完一局再登录一次拿新会话问战绩，第一行就是那一局）。变异 `target/hv/mut-matches.py`
+六条全红（第一条的原因正则先写错：找的是第二段断言里的字，实际红在第一段）。跳过的：C# 的 `GateClient` 没加（还没有个人页）；
+roomcli 没加 `-matches`；索引好不好用在几千局之前看不出差别。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
@@ -2509,7 +2518,7 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
    分批推进以保持窗口响应。按录像选择历史模拟器版本仍需实现。
 
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
-  见 §5）：aborted 的局怎么告诉玩家（没有通知系统）；上线时隔多久对一次账、要不要默认开。
+  见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
 - **窗口里买东西、换装饰物**（M6 的 UI）

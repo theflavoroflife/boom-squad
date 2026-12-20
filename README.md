@@ -2171,6 +2171,17 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 **只有全员是真人的局计分** —— bot 填过席位的局不动 MMR（否则刷 bot 就能刷分），但战绩
 照样记（`rated = false`）。`GET /v1/profile` 返回 `mmr` / `games` / `wins`。读分用
 `FOR UPDATE`：同一个人的两局同时结算时，后一局读到的是前一局之后的分。
+**战绩**（`GET /v1/matches`，2026-12-21）：apid 多一条接口，带会话，回这个玩家最近的局，新到旧，
+`?limit=N`（默认 20，最多 100）。一行一局：`battle <id> <status> <result> <seat> <players> <started> <ended> <end_tick>`
+—— `status` 是库里的三种（running / settled / aborted），`result` 是对这个人来说的（ongoing / win / loss / draw / aborted），
+`seat` 是他坐的席位，`players` 按席位列号码（0 = bot），时间是 UTC，没结束 / 没 tick 的是 `-`。**中止的那一局也在里面**：
+没有通知系统，这是玩家知道"那局没算"的唯一途径（§17.9 第 6 步的后续）。按玩家找对局走
+`007_battle_record_player.sql` 的 GIN 索引（`player_ids @> ARRAY[pid]`）。单元：apid 的
+`TestMatchesListsThePlayersBattles`（假的经济库：三种状态、输 / 赢 / 平、默认 limit）和 `TestSessionEndpointsAnswers`
+多出的五行；`svc/econ` 的 `TestMatchesListsAPlayersBattles`（PG：顺序、席位、中止的和还在打的都在、limit、没打过的人为空）；
+端到端 `TestSettlementReachesTheDatabase` 打完一局后用新会话问战绩，第一行就是那一局（要 PG）。变异
+`target/hv/mut-matches.py` 六条全红（胜负算反、不看 limit、顺序倒了、默认 limit 错、SQL 排序反、按玩家找的条件错）。
+C# 客户端还没有个人页，这一条没加到 `GateClient`。
 
 **§20.10 的配对验证**（`scripts/econ-pairs.sh`，2026-12-21；CI 的闸表作业每次都跑，本机
 `scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，

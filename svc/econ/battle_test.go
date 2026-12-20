@@ -183,3 +183,98 @@ func TestAbortedBattlePaysNothing(t *testing.T) {
 		}
 	}
 }
+
+// 战绩：一个玩家最近打过的局，新到旧，带状态、每个席位上的人、他自己坐的席位；中止的那局也在里面
+// （玩家知道"那局没算"的唯一途径），还没打完的也在（没结束时间）。`limit` 管几条。
+func TestMatchesListsAPlayersBattles(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b := newPlayer(0), newPlayer(0)
+	first, second, aborted, other := battleName(t, "first"), battleName(t, "second"), battleName(t, "aborted"), battleName(t, "other")
+	for id, players := range map[string][]uint64{first: {a, b}, second: {a, 0}, aborted: {b, a}, other: {b, 0}} {
+		if err := e.StartBattle(ctx, id, players); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 开局时间拨开：first 两分钟前、aborted 一分钟前、second 刚开（CI 里同一个库被别的包的测试共用，
+	// 所以不比较整张列表，只看这几个 id 的相对顺序）。
+	for id, ago := range map[string]string{first: "2 minutes", aborted: "1 minute"} {
+		if _, err := e.pool.Exec(ctx,
+			`UPDATE battle_record SET started_at = now() - $2::interval WHERE battle_id = $1`, id, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if settled, err := e.Settle(ctx, Outcome{BattleID: first, WinnerSeat: 1, EndTick: 900, FinalHash: "0x1"}); err != nil || !settled {
+		t.Fatalf("settling %s: settled=%v err=%v", first, settled, err)
+	}
+	if settled, err := e.Settle(ctx, Outcome{BattleID: second, WinnerSeat: 0, EndTick: 1000, FinalHash: "0x2"}); err != nil || !settled {
+		t.Fatalf("settling %s: settled=%v err=%v", second, settled, err)
+	}
+	if done, err := e.AbortBattle(ctx, aborted); err != nil || !done {
+		t.Fatalf("aborting %s: aborted=%v err=%v", aborted, done, err)
+	}
+
+	got, err := e.Matches(ctx, a, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range got {
+		ids = append(ids, m.BattleID)
+	}
+	// a 打过的：second、aborted、first；other 是 b 和 bot 的，不在。
+	var want []string
+	for _, m := range got {
+		switch m.BattleID {
+		case second, aborted, first:
+			want = append(want, m.BattleID)
+		}
+		if m.BattleID == other {
+			t.Fatalf("%s does not have player %d in it, but it is listed: %+v", other, a, got)
+		}
+	}
+	if fmt.Sprint(want) != fmt.Sprint([]string{second, aborted, first}) {
+		t.Fatalf("player %d's battles came out as %v (of %v), want newest first [second aborted first]", a, want, ids)
+	}
+	byID := map[string]MatchRecord{}
+	for _, m := range got {
+		byID[m.BattleID] = m
+	}
+	if m := byID[second]; m.Status != "settled" || m.Seat != 0 || len(m.Players) != 2 || m.Players[0] != a || m.Players[1] != 0 ||
+		m.WinnerSeat != 0 || m.EndTick != 1000 || m.EndedAt.IsZero() || m.StartedAt.After(time.Now()) {
+		t.Fatalf("%s came out as %+v", second, m)
+	}
+	if m := byID[aborted]; m.Status != "aborted" || m.Seat != 1 || len(m.Players) != 2 || m.Players[0] != b || m.Players[1] != a ||
+		m.WinnerSeat != -1 || m.EndTick != 0 || m.EndedAt.IsZero() {
+		t.Fatalf("%s came out as %+v", aborted, m)
+	}
+	if m := byID[first]; m.Status != "settled" || m.Seat != 0 || m.WinnerSeat != 1 || m.EndTick != 900 { // a 是 0 号席位，b 赢了
+		t.Fatalf("%s came out as %+v", first, m)
+	}
+
+	// limit 管几条：只要最新的那一条。
+	got, err = e.Matches(ctx, a, 1)
+	if err != nil || len(got) != 1 || got[0].BattleID != second {
+		t.Fatalf("Matches(limit 1) gave %+v (%v), want just %s", got, err, second)
+	}
+	// b 的：other 还在打（没有结束时间、没有赢家）、aborted 他是 0 号席位。
+	got, err = e.Matches(ctx, b, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID = map[string]MatchRecord{}
+	for _, m := range got {
+		byID[m.BattleID] = m
+	}
+	if m, ok := byID[other]; !ok || m.Status != "running" || m.Seat != 0 || !m.EndedAt.IsZero() || m.WinnerSeat != -1 || m.EndTick != 0 {
+		t.Fatalf("%s came out as %+v (ok=%v)", other, m, ok)
+	}
+	if m, ok := byID[aborted]; !ok || m.Seat != 0 {
+		t.Fatalf("%s came out as %+v (ok=%v), want player %d on seat 0", aborted, m, ok, b)
+	}
+	// 没打过的人什么都没有。
+	c := newPlayer(0)
+	if got, err = e.Matches(ctx, c, 10); err != nil || len(got) != 0 {
+		t.Fatalf("a player with no battles got %+v (%v)", got, err)
+	}
+}

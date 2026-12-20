@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
 )
@@ -27,7 +28,8 @@ type fakeEcon struct {
 	starts   []string
 	players  [][]uint64
 	outcomes []econ.Outcome
-	calls    []string // 其余接口，"Wallet 5" 这样
+	matches  []econ.MatchRecord // Matches 回的战绩
+	calls    []string           // 其余接口，"Wallet 5" 这样
 }
 
 var wallet = econ.Wallet{Coins: 30, Gems: 2}
@@ -71,6 +73,11 @@ func (f *fakeEcon) BuyCosmetic(ctx context.Context, player uint64, id, key strin
 func (f *fakeEcon) Profile(ctx context.Context, player uint64) (econ.Profile, error) {
 	f.calls = append(f.calls, fmt.Sprintf("Profile %d", player))
 	return econ.Profile{MMR: 1000, Games: 3, Wins: 2}, f.err
+}
+
+func (f *fakeEcon) Matches(ctx context.Context, player uint64, limit int) ([]econ.MatchRecord, error) {
+	f.calls = append(f.calls, fmt.Sprintf("Matches %d %d", player, limit))
+	return f.matches, f.err
 }
 
 // 三个会话：玩家 5、被门拒了的、门后面没有应答的。
@@ -249,6 +256,11 @@ func TestSessionEndpointsAnswers(t *testing.T) {
 		{"wallet storage failure", "GET", "/v1/wallet", session, "", errors.New("boom"), false, 500, "internal error"},
 		{"profile", "GET", "/v1/profile", session, "", nil, false, 200, "mmr 1000\ngames 3\nwins 2"},
 		{"cosmetics", "GET", "/v1/cosmetics", session, "", nil, false, 200, "hat_party"},
+		{"matches", "GET", "/v1/matches", session, "", nil, false, 200, ""},
+		{"matches: limit must be a number", "GET", "/v1/matches?limit=many", session, "", nil, false, 400, "limit must be 1..100"},
+		{"matches: limit must be at least 1", "GET", "/v1/matches?limit=0", session, "", nil, false, 400, "limit must be 1..100"},
+		{"matches: limit is at most 100", "GET", "/v1/matches?limit=101", session, "", nil, false, 400, "limit must be 1..100"},
+		{"matches storage failure", "GET", "/v1/matches", session, "", errors.New("boom"), false, 500, "internal error"},
 
 		{"purchase is POST only", "GET", "/v1/purchase?sku=coins_100", session, "", nil, false, 405, "POST only"},
 		{"purchase needs an idempotency key", "POST", "/v1/purchase?sku=coins_100", session, "", errors.New("no key"), false, 400, "Idempotency-Key header is required"},
@@ -296,5 +308,48 @@ func TestSessionEndpointsHandThePlayerToEcon(t *testing.T) {
 	want := []string{"Wallet 5", "Profile 5", "Cosmetics 5", "Purchase 5 coins_100 k1", "GrantIAP 5 50 o1", "BuyCosmetic 5 hat_party h1"}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("econ was called:\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// 战绩一行一局，新到旧：id、状态、对这个人来说的结果、他坐的席位、每个席位上的人（0 = bot）、开局和结束的
+// 时间（UTC）、第几 tick 结束（没结束 / 中止的是 `-`）。被中止的那一局也在里面 —— 这是玩家知道"那局没算"的唯一途径。
+func TestMatchesListsThePlayersBattles(t *testing.T) {
+	at := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	f := &fakeEcon{matches: []econ.MatchRecord{
+		{BattleID: "b3", Status: "running", Players: []uint64{5, 0}, Seat: 0, StartedAt: at, WinnerSeat: -1},
+		{BattleID: "b2", Status: "aborted", Players: []uint64{0, 5}, Seat: 1, StartedAt: at.Add(time.Minute), EndedAt: at.Add(2 * time.Minute), WinnerSeat: -1},
+		{BattleID: "b1", Status: "settled", Players: []uint64{7, 5}, Seat: 1, StartedAt: at.Add(3 * time.Minute), EndedAt: at.Add(4 * time.Minute), WinnerSeat: 1, EndTick: 1000},
+	}}
+	srv := newAPI(t, f, true, true)
+	code, body := do(t, srv, "GET", "/v1/matches?limit=3", session, "")
+	want := "battle b3 running ongoing 0 5,0 2026-12-21T10:00:00Z - -\n" +
+		"battle b2 aborted aborted 1 0,5 2026-12-21T10:01:00Z 2026-12-21T10:02:00Z -\n" +
+		"battle b1 settled win 1 7,5 2026-12-21T10:03:00Z 2026-12-21T10:04:00Z 1000"
+	if code != 200 || body != want {
+		t.Fatalf("got %d %q, want 200 %q", code, body, want)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "Matches 5 3" {
+		t.Fatalf("econ was called %v, want [Matches 5 3]", f.calls)
+	}
+
+	// 输了、平局；不给 limit 是 20；没有局就是空的。
+	f = &fakeEcon{matches: []econ.MatchRecord{
+		{BattleID: "b0", Status: "settled", Players: []uint64{5, 7}, Seat: 0, StartedAt: at, EndedAt: at, WinnerSeat: 1, EndTick: 5},
+		{BattleID: "b-1", Status: "settled", Players: []uint64{5, 7}, Seat: 0, StartedAt: at, EndedAt: at, WinnerSeat: -1, EndTick: 7},
+	}}
+	srv = newAPI(t, f, true, true)
+	_, body = do(t, srv, "GET", "/v1/matches", session, "")
+	want = "battle b0 settled loss 0 5,7 2026-12-21T10:00:00Z 2026-12-21T10:00:00Z 5\n" +
+		"battle b-1 settled draw 0 5,7 2026-12-21T10:00:00Z 2026-12-21T10:00:00Z 7"
+	if body != want {
+		t.Fatalf("got %q, want %q", body, want)
+	}
+	if f.calls[0] != "Matches 5 20" {
+		t.Fatalf("econ was called %v, want the default limit 20", f.calls)
+	}
+	f = &fakeEcon{}
+	srv = newAPI(t, f, true, true)
+	if code, body := do(t, srv, "GET", "/v1/matches", session, ""); code != 200 || body != "" {
+		t.Fatalf("no battles: got %d %q, want 200 and an empty body", code, body)
 	}
 }

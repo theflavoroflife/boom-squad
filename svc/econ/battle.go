@@ -152,3 +152,63 @@ func (e *Econ) RunningBattles(ctx context.Context, olderThan time.Duration) ([]R
 	}
 	return out, rows.Err()
 }
+
+// MatchRecord 是 `battle_record` 的一行，按某个玩家看（战绩接口）。
+type MatchRecord struct {
+	BattleID   string
+	Status     string   // running / settled / aborted
+	Players    []uint64 // 席位 i 上的人，0 = bot
+	Seat       int      // 这个玩家坐在几号席位
+	StartedAt  time.Time
+	EndedAt    time.Time // 零 = 还没结束
+	WinnerSeat int       // -1 = 没有赢家（还在打 / 平局 / 中止）
+	EndTick    uint32
+}
+
+// Matches 列出 `player` 最近打过的局（他在任何一个席位上），新到旧，最多 `limit` 条。
+// 中止的和还在打的也在里面：玩家要能知道"那一局没算"，不用等通知系统。
+func (e *Econ) Matches(ctx context.Context, player uint64, limit int) ([]MatchRecord, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	rows, err := e.pool.Query(ctx, `
+		SELECT battle_id, status, player_ids, started_at, ended_at, winner_seat, end_tick
+		FROM battle_record WHERE player_ids @> ARRAY[$1]::bigint[]
+		ORDER BY started_at DESC, battle_id DESC LIMIT $2`, int64(player), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MatchRecord
+	for rows.Next() {
+		var m MatchRecord
+		var ids []int64
+		var ended *time.Time // 三个可以为 NULL 的列：NULL = 还没结束 / 没有赢家 / 没 tick
+		var winner *int
+		var tick *int64
+		if err := rows.Scan(&m.BattleID, &m.Status, &ids, &m.StartedAt, &ended, &winner, &tick); err != nil {
+			return nil, err
+		}
+		m.Players = make([]uint64, len(ids))
+		m.Seat = -1
+		for i, id := range ids {
+			m.Players[i] = uint64(id)
+			if uint64(id) == player {
+				m.Seat = i
+			}
+		}
+		if ended != nil {
+			m.EndedAt = *ended
+		}
+		if winner != nil {
+			m.WinnerSeat = *winner
+		} else {
+			m.WinnerSeat = -1
+		}
+		if tick != nil {
+			m.EndTick = uint32(*tick)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
