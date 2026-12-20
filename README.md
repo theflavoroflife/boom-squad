@@ -209,7 +209,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
 | `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用：`http://` 控制接口或 `grpc://` 正式的 `StartBattle`，逗号分开是一个地址表、房间轮着开、连不上的跳过（2026-12-21） |
-| `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST；`-grpc` 时同一套也走 gRPC，2026-12-21），收场后结算 |
+| `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST；`-grpc` 时同一套也走 gRPC，2026-12-21），收场后结算；Ctrl-C / `POST /v1/shutdown` 等局打完再退（2026-12-21） |
 | `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
 | `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
 | `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、拉起 bot（本机 `Bots` / 进队列 `QueuedBots`）、种子 / 录像目录、日志 |
@@ -1559,7 +1559,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；几个 battle 进程只到"地址表 + 轮着开 + 连不上的跳过"（2026-12-21，没有按负载挑）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」。
+**还是替身的**：几个 battle 进程只到"地址表 + 轮着开 + 连不上的跳过"（2026-12-21，没有按负载挑）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 
@@ -1679,6 +1679,32 @@ TLS / 跨机 gRPC 没跑；`grpcurl` 没试；proto 里的 `seed` / `record` mat
 第二局开在 A 上）；变异 3 条全红：HTTP 连不上不跳、gRPC 连不上不跳、不轮着开。**中途抓到的**：第一版
 轮转按"试过的个数"往前数，跳过的那个也占一轮 —— 表头死了的时候前两局连着开在同一个 battle 上；改成
 从答应的那个的后面开始。
+
+### battled 优雅收场：Ctrl-C / `POST /v1/shutdown`（2026-12-21 起）
+
+Ctrl-C / SIGTERM 和 `POST /v1/shutdown`（带服务凭据，回 `{"draining":true,"rooms":N}`）走同一条路
+（`hosts/battled/main.go` 的 `beginShutdown` / `drain`）：从那一刻起不再开房间 —— HTTP `POST /v1/room/start`
+回 503、gRPC `StartBattle` 回 `Unavailable`（matchd 把它当"这个 battle 连不上"，换表里下一个）；控制接口
+和游戏端口照常答：`ListRooms` 还能看到局在收，`AbortBattle` 还能叫停某一局，局里断线的人还能回来（resume）。
+开着的局打完、结算报出去，进程才以 0 退出；最多等 `-shutdown-grace`（默认 30 秒），到点还没打完的局被叫停
+（不结算，日志 `shutdown  grace (30s) ran out; N room(s) aborted`），然后照样以 0 退出。宽限里等不及再按一次
+Ctrl-C 就是直接退（第一个信号之后 `signal.Stop`，第二个回到默认行为）。日志：
+`shutdown  <why>: no new rooms; N room(s) still running, grace 30s` → 局收完或者宽限到 → `shutdown  bye (<why>)`。
+
+```bash
+curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.1:7851/v1/shutdown
+```
+
+验的是：`hosts/battled/main_test.go` 的 `TestBattledDrainsBeforeItExits`（两个 bot 打 20000 tick 的一局，
+`POST /v1/shutdown` 之后开房 503、两秒内不许退、结算报出去之后才以 0 退出、最后一行 `shutdown` 在
+`room 7 ended` 之后）和 `TestBattledAbortsRoomsThatOutliveTheShutdownGrace`（`-shutdown-grace 1s`：退出码 0、
+没有结算、日志说 `room(s) aborted`）；`hosts/battled/grpc_test.go` 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC`
+（收场中 `StartBattle` 是 `Unavailable`，`ListRooms` / `AbortBattle` 照常，最后一局收掉进程以 0 退出）。
+变异 5 条全红：收场后开房不拒、收场就把局叫停、不数开着的局、宽限永远不到、gRPC 那边映射成 `FailedPrecondition`。
+**中途抓到的**：第一版在收场一开始就关游戏端口和控制接口 —— 开局刚拉起的 bot 还没连上就再也连不上，局停在
+tick 0 直到宽限到、被叫停；而且控制接口一关，编排器看不到局在收、也没法叫停。改成两个端口都留到最后一个局
+收完。**没验的**：SIGTERM / 第二个 Ctrl-C 没在测试里发过（测试只走 `POST /v1/shutdown`）；收场中断线重连
+（resume）没有专门的测试；几个局同时收、结算慢过宽限没试过；`-race` 没跑。
 
 ## 账号（M5 第三刀）
 
@@ -1867,11 +1893,11 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
-- [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：battled 没有优雅收场（Ctrl-C 掐断正在
-      打的局、不结算）；`-race` 只在 `worms/battle_test.go` 上跑过，没在 `hosts/battled` 上跑；
+- [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：优雅收场 2026-12-21 有了（上面
+      「battled 优雅收场」；SIGTERM / 第二个 Ctrl-C 没在测试里发过）；`-race` 只在 `worms/battle_test.go` 上
+      跑过，没在 `hosts/battled` 上跑；
       控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；真 apid + PostgreSQL
       的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本；
-      **这份改动的闸表还没在 CI 上跑过**（本机的整表 12-18 那 6 次都抖，见 §5；推送后看第 52 次运行）
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
