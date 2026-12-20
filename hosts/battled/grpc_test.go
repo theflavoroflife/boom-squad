@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -129,4 +130,126 @@ func TestABattleThatIsDrainingRefusesStartBattleOverGRPC(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("battled did not exit after its last room was aborted:\n%s", b.output())
 	}
+}
+
+// 收场时 gRPC 这边要等手上的请求答完再关：一条正在处理的 RPC 不许被掐成 `Unavailable EOF`。
+//
+// 第 62 次 CI 运行红在上一条测试的 `AbortBattle` 上：它叫停的是最后一个局，局的 OnDone 让 `drain`
+// 立刻返回，`gs.Stop()` 抢在那条 RPC 的回包写出去之前把连接掐了（Ubuntu 上跑得快才撞得上）。
+// 这一条把那个窗口做成确定的：处理函数卡住不回，`stopGRPC` 不许在它回话之前返回。
+func TestGRPCStopLetsAnInFlightRPCFinish(t *testing.T) {
+	gs := grpc.NewServer()
+	held := &heldListRooms{entered: make(chan struct{}), release: make(chan struct{})}
+	battlepb.RegisterBattleServer(gs, held)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gs.Serve(ln) }()
+	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := battlepb.NewBattleClient(conn)
+
+	type answer struct {
+		rooms []uint64
+		err   error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		r, err := c.ListRooms(context.Background(), &battlepb.ListRoomsRequest{})
+		got <- answer{rooms: r.GetRooms(), err: err}
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ListRooms never reached its handler")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		stopGRPC(gs)
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("stopGRPC returned while an RPC was still being handled — its answer would be cut off")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(held.release)
+	select {
+	case a := <-got:
+		if a.err != nil || fmt.Sprint(a.rooms) != "[7]" {
+			t.Fatalf("the in-flight RPC got %v %v, want [7] and no error", a.rooms, a.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the in-flight RPC never got its answer")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stopGRPC did not return after the RPC was answered")
+	}
+}
+
+// 5 秒兜底：一个永远不回的处理函数不许拦住进程退出 —— 到点硬停，客户端那边是一次失败，不是永远挂着。
+func TestGRPCStopGivesUpOnAnRPCThatNeverAnswers(t *testing.T) {
+	gs := grpc.NewServer()
+	held := &heldListRooms{entered: make(chan struct{}), release: make(chan struct{})}
+	battlepb.RegisterBattleServer(gs, held)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gs.Serve(ln) }()
+	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c := battlepb.NewBattleClient(conn)
+	got := make(chan error, 1)
+	go func() {
+		_, err := c.ListRooms(context.Background(), &battlepb.ListRoomsRequest{})
+		got <- err
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ListRooms never reached its handler")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		stopGRPCWithin(gs, 200*time.Millisecond)
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stopGRPC did not give up on an RPC that never answers")
+	}
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Fatal("the RPC that never answered came back without an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the RPC that never answered is still hanging after stop")
+	}
+}
+
+// heldListRooms 的 ListRooms 等到 `release` 才回话；`entered` 在它被调到时关上。
+type heldListRooms struct {
+	battlepb.UnimplementedBattleServer
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *heldListRooms) ListRooms(context.Context, *battlepb.ListRoomsRequest) (*battlepb.ListRoomsResponse, error) {
+	close(h.entered)
+	<-h.release
+	return &battlepb.ListRoomsResponse{Rooms: []uint64{7}}, nil
 }
