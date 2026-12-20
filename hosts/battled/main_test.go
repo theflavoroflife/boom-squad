@@ -6,8 +6,8 @@ package main
 //     请求 401。
 //  2. 一局两个 bot 的对战：打完之后录像落在 -record-dir、结算报到 apid（替身），报上去的
 //     哈希和那份录像放出来的哈希是同一个数。
-//  3. 收场：`POST /v1/shutdown`、SIGTERM、第二个 SIGTERM —— 信号是真的发给子进程的，所以那两条
-//     只在 Unix 上跑（席位用 roomcli 坐，不要 bot）。
+//  3. 收场：`POST /v1/shutdown`、SIGTERM、第二个 SIGTERM、收场时局里的人重连回来 —— 信号是真的
+//     发给子进程的，所以那几条只在 Unix 上跑（席位用 roomcli 坐，不要 bot）。
 //
 // 分流本身（按 Hello 里的房间号、带票的连接、Hello 之前的废话）在 `worms/battle_test.go`。
 
@@ -551,8 +551,8 @@ func requireSignals(t *testing.T) {
 
 // roomcliFiller 编一个 roomcli，让它坐到房间 `room` 的席位 `seat` 上，一直坐到连接关掉。不查终局
 // 哈希（`-expect ""`）：这里要的只是一个真的客户端把局撑着，不是一局 golden —— 所以没有 bot-seat
-// 的机器（WSL）上也跑得了。
-func roomcliFiller(t *testing.T, b *testBattle, room uint64, seat int) {
+// 的机器（WSL）上也跑得了。`extra` 是给 roomcli 的额外参数（`-rejoin-at` 之类）。
+func roomcliFiller(t *testing.T, b *testBattle, room uint64, seat int, extra ...string) {
 	t.Helper()
 	exe := ""
 	if runtime.GOOS == "windows" {
@@ -569,7 +569,8 @@ func roomcliFiller(t *testing.T, b *testBattle, room uint64, seat int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	cmd := exec.Command(bin, "-addr", b.game, "-room", strconv.FormatUint(room, 10), "-seat", strconv.Itoa(seat), "-expect", "")
+	cmd := exec.Command(bin, append([]string{"-addr", b.game, "-room", strconv.FormatUint(room, 10), "-seat", strconv.Itoa(seat),
+		"-expect", ""}, extra...)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cannot start roomcli: %v", err)
@@ -618,6 +619,42 @@ func TestSIGTERMDrainsBeforeItExits(t *testing.T) {
 	ended, last := strings.Index(out, "room 7 ended"), strings.LastIndex(out, "shutdown")
 	if ended < 0 || last < 0 || last < ended {
 		t.Fatalf("the last shutdown line does not come after the room ended:\n%s", out)
+	}
+}
+
+// 收场开始了之后，局里断线的人还能回来：游戏端口开到最后一个局收完（`beginShutdown` 的注释说的就是
+// 这个）。roomcli 在第 100 tick 断开再重连（`-rejoin-at 100`），SIGTERM 赶在它前面 —— 房间日志里要有
+// "seat 0 resumed at tick" 且在"shutdown  signal"之后，局照常打完、结算报出去、进程以 0 退出。
+func TestAResumedClientIsLetBackInWhileBattledIsDraining(t *testing.T) {
+	requireSignals(t)
+	apid, settles := settlingApid(t)
+	// 600 tick / 60 Hz = 10 秒：第 100 tick（约 1.7 秒）那次重连之后局还长着。
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-hz", "60", "-shutdown-grace", "120s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":1,"ticks":600,"battle_id":"b1","settle":%q}`, apid.URL))
+	roomcliFiller(t, b, 7, 0, "-rejoin-at", "100")
+
+	b.signal(t, syscall.SIGTERM)
+	awaitLog(t, b, "shutdown  signal:")
+	awaitLog(t, b, "room     7: seat 0 resumed at tick")
+	deadline := time.Now().Add(60 * time.Second)
+	for settles() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("battled never settled b1 after the client resumed:\n%s", b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("battled did not exit after its last room settled:\n%s", b.output())
+	}
+	out := b.output()
+	began, resumed := strings.Index(out, "shutdown  signal:"), strings.Index(out, "seat 0 resumed at tick")
+	if began < 0 || resumed < 0 || resumed < began {
+		t.Fatalf("the resume must come after the shutdown began:\n%s", out)
 	}
 }
 
