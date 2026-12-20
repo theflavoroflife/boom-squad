@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -34,26 +35,27 @@ func (s *server) listenGRPC(addr string) (stop func(), err error) {
 	if err != nil {
 		return nil, err
 	}
+	tn := &trackedListener{Listener: ln, conns: map[net.Conn]struct{}{}}
 	gs := grpc.NewServer()
 	battlepb.RegisterBattleServer(gs, battleServer{s: s})
 	go func() {
-		if err := gs.Serve(ln); err != nil {
+		if err := gs.Serve(tn); err != nil {
 			die("grpc: %v", err)
 		}
 	}()
 	logf("listen   %s (grpc)", addr)
-	return func() { stopGRPC(gs) }, nil
+	return func() { stopGRPC(gs, tn) }, nil
 }
 
 // stopGRPC 是收场的最后一步：不再接新连接，等手上的请求答完再关 —— 一条已经算出回包的 RPC
 // 不许被掐成 `Unavailable EOF`（第 62 次 CI 运行红在这里：叫停最后一个局的那条 AbortBattle，回包还没
 // 写出去，`drain` 就因为局收完而返回、硬停先到了）。超过 5 秒还没答完就硬停：一个卡住的客户端不许拦住
 // 进程退出 —— 和控制接口那边的 `Shutdown` + 5 秒是同一个意思。
-func stopGRPC(gs *grpc.Server) {
-	stopGRPCWithin(gs, 5*time.Second)
+func stopGRPC(gs *grpc.Server, ln *trackedListener) {
+	stopGRPCWithin(gs, ln, 5*time.Second)
 }
 
-func stopGRPCWithin(gs *grpc.Server, waitFor time.Duration) {
+func stopGRPCWithin(gs *grpc.Server, ln *trackedListener, waitFor time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		gs.GracefulStop()
@@ -62,11 +64,57 @@ func stopGRPCWithin(gs *grpc.Server, waitFor time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(waitFor):
-		// 硬停：连接立刻断，客户端那边是一次失败。**不等**上面那个 GracefulStop 了 —— 它在
-		// `handlersWG.Wait()` 上，要等处理函数自己回来，而一个永远不回的处理函数正是走到这里的
-		// 原因；那个 goroutine 留着，进程马上就退了。
-		gs.Stop()
+		// 硬停：我们自己掐断每一条连接（listener 上面那一步已经关了，不会有新的），客户端那边是一次
+		// 失败。**不能调 `gs.Stop()`**：它和 GracefulStop 要的是同一把锁，而 GracefulStop 等连接都
+		// 收完之后，是握着这把锁等处理函数回来的（grpc `Server.stop` 里 `handlersWG.Wait()` 在
+		// `s.mu` 里面）—— 这时 `Stop()` 就永远卡在拿锁上（第 71 次 CI 运行红在这里）。也不等上面
+		// 那个 GracefulStop 了：一个永远不回的处理函数正是走到这里的原因，那个 goroutine 留着，进程
+		// 马上就退了。
+		ln.closeAll()
 	}
+}
+
+// trackedListener 记下每一条接进来的连接：硬停的时候由我们掐断它们（见 stopGRPCWithin）。
+type trackedListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+}
+
+func (l *trackedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.conns[c] = struct{}{}
+	l.mu.Unlock()
+	return &trackedConn{Conn: c, l: l}, nil
+}
+
+// closeAll 掐断所有还开着的连接。
+func (l *trackedListener) closeAll() {
+	l.mu.Lock()
+	for c := range l.conns {
+		c.Close()
+	}
+	l.mu.Unlock()
+}
+
+// trackedConn 关的时候把自己从表里摘掉（表不能随连接数长）。
+type trackedConn struct {
+	net.Conn
+	l    *trackedListener
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() {
+		c.l.mu.Lock()
+		delete(c.l.conns, c.Conn)
+		c.l.mu.Unlock()
+	})
+	return c.Conn.Close()
 }
 
 func (b battleServer) auth(ctx context.Context) error {

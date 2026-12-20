@@ -145,7 +145,8 @@ func TestGRPCStopLetsAnInFlightRPCFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = gs.Serve(ln) }()
+	tn := &trackedListener{Listener: ln, conns: map[net.Conn]struct{}{}}
+	go func() { _ = gs.Serve(tn) }()
 	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +171,7 @@ func TestGRPCStopLetsAnInFlightRPCFinish(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		stopGRPC(gs)
+		stopGRPC(gs, tn)
 		close(stopped)
 	}()
 	select {
@@ -203,7 +204,8 @@ func TestGRPCStopGivesUpOnAnRPCThatNeverAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = gs.Serve(ln) }()
+	tn := &trackedListener{Listener: ln, conns: map[net.Conn]struct{}{}}
+	go func() { _ = gs.Serve(tn) }()
 	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +225,7 @@ func TestGRPCStopGivesUpOnAnRPCThatNeverAnswers(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		stopGRPCWithin(gs, 200*time.Millisecond)
+		stopGRPCWithin(gs, tn, 200*time.Millisecond)
 		close(stopped)
 	}()
 	select {
@@ -239,6 +241,44 @@ func TestGRPCStopGivesUpOnAnRPCThatNeverAnswers(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the RPC that never answered is still hanging after stop")
 	}
+}
+
+// 客户端先挂断、处理函数还没回：GracefulStop 没有连接可等，直接握着服务器的锁等处理函数回来；
+// 这时硬停到点照样要回 —— 不能再去拿那把锁（第 71 次 CI 运行红在这里，见 stopGRPCWithin）。
+func TestGRPCStopGivesUpAfterTheClientHungUp(t *testing.T) {
+	gs := grpc.NewServer()
+	held := &heldListRooms{entered: make(chan struct{}), release: make(chan struct{})}
+	battlepb.RegisterBattleServer(gs, held)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn := &trackedListener{Listener: ln, conns: map[net.Conn]struct{}{}}
+	go func() { _ = gs.Serve(tn) }()
+	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := battlepb.NewBattleClient(conn)
+	go func() { _, _ = c.ListRooms(context.Background(), &battlepb.ListRoomsRequest{}) }()
+	select {
+	case <-held.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ListRooms never reached its handler")
+	}
+	conn.Close()
+
+	stopped := make(chan struct{})
+	go func() {
+		stopGRPCWithin(gs, tn, 200*time.Millisecond)
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stopGRPC did not give up after the client hung up")
+	}
+	close(held.release)
 }
 
 // heldListRooms 的 ListRooms 等到 `release` 才回话；`entered` 在它被调到时关上。
