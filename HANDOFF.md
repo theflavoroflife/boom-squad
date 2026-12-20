@@ -1517,7 +1517,7 @@ Bye 之前断，这条路径没有健康的办法验）。**顺带发现**：`no
 这条变异从此是时序的，`Ready` 里那次预发仍然是保证。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、桥的冒烟
 不受影响（它不编 `RoomClient.cs`）。跳过的：~~Unity 编辑器里没有 MonoBehaviour~~（壳同日写好了，见「Unity 场景里的壳」；场景文件 / UI 还没有，而且没在编辑器里跑过）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
 ~~两个 C# 客户端对打没做~~（✅ 同日，见下一段）。**下一步**：~~C# 重连那一半（Snapshot → `LoadState`）~~（✅ 同日，见下一段）；~~MonoBehaviour 壳~~（✅ 同日，见「Unity 场景里的壳」—— 写好了、替身编过，**编辑器里没跑过**，接手的人第一件事就是在 Unity 里把场景搭起来按一次 Play）；~~两个 C# 客户端对打~~（✅ 同日）；
-Steam 票（要老板的 App ID 和密钥）；`Begin()` 挪出主线程。
+Steam 票（要老板的 App ID 和密钥）；~~`Begin()` 挪出主线程~~（✅ 同日，`BeginAsync`，见「Unity 场景里的壳」）。
 
 **C# 重连（Snapshot → `LoadState`）**（2026-12-21，`unity/Assets/BoomSquad/RoomClient.cs` / `SimMatch.cs`、
 `unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：`RoomClient.Reconnect(haveTick)` 是 roomcli
@@ -1582,7 +1582,7 @@ Reject —— 客户端已经拿到 Bye 了）；三个出口：没有**在线**
 印 `Summary` 和 `client   carved N dirty=B`）—— 冒烟跑的就是场景里要跑的那段代码。`RoomClient` 多了给渲染层的两样：
 `CarvedThisFrame`（`Pump` 每次清空，`Advance` 里把每个 `EvTerrainCarved` 的 `Match.CarvedRect(i)` 记进来）、`CarvedTotal`、
 `TerrainDirty`（`Load` 装快照时置上，渲染层重画整张后清掉；`Wire.EvTerrainCarved = 4`）。三个 MonoBehaviour（要 UnityEngine，
-只有编辑器编得了）：`BoomSquadRunner`（`Start`→`Begin`，`Update`→`Frame` 再让画画的同步，`OnDestroy`→`Dispose`，左上角
+只有编辑器编得了）：`BoomSquadRunner`（`Start`→`BeginAsync`（不挡主线程，见本段末），`Update`→`Frame` 再让画画的同步，`OnDestroy`→`Dispose`，左上角
 `OnGUI` 状态框；`[SerializeField]` gate / match / playerName，默认就是 `scripts/dev-match.sh` 的 7900 / 7950）、`TerrainPainter`
 （地形一张 `Texture2D`，一格一像素、亮度 = 密度，铺在 Quad 上；第一帧整张 `ReadTerrain(MapBounds)`，每帧只重画
 `CarvedThisFrame` 那几块，`TerrainDirty` 就整张；`Board.CellToWorld` 把 sim 朝下的 y 翻成 Unity 朝上的）、`WormDrawer`
@@ -1596,11 +1596,18 @@ Reject —— 客户端已经拿到 Bye 了）；三个出口：没有**在线**
 上的 `no-start-receiving`（10 秒看门狗）/ `winner-unsigned` 和 `mut-two.py` 的 `script-all-seat-0`（`0x5db6d0f0b5ad33f9`）照样红；
 编译检查（`target/hv/mut-shell.py`）：`Sync` 多传一个参数 → CS1501、`Phase` 拼错 → CS0117、`texture.Apple` → CS1061、
 把 `WormView` 当坐标传 → CS1503，四条红；按设计绿的两条：`cells` 不增长（第一次 `Sync` 就开成整张地图那么大，之后的矩形都更小 ——
-那个分支只是保险）、炮弹位置不除 65536（int → float 隐式转换编得过，错的是位置）。本机：`go vet ./hosts/matchd`、gofmt。
+那个分支只是保险）、炮弹位置不除 65536（int → float 隐式转换编得过，错的是位置）。**不挡主线程的 Begin**（同日稍后）：`OnlineSession.BeginAsync()`
+把 `Begin` 放到一条后台线程上（`State` 的背后是 volatile 字段：主线程看到 Running / Failed 的那一刻，`Begin` 写的 `Room` / `script` / `Error`
+也都看得见；没跑起来就是 Failed、`Error` 里是同一个异常）；`BoomSquadRunner.Start` 改成调它，`Update` 在 `State == Idle` 时什么都不画；
+`NetBridgeSmoke -begin async`（重连那条测试改走它，主循环从 Idle 开始转，60 秒还没离开 Idle 就红）；新测试
+`TestCSharpAsyncBeginFailureIsReported`：对着没人听的 gate（`127.0.0.1:1`）`-begin async`，要求几秒内以退出码 2 结束 —— 后台线程上的
+异常得走到 `State = Failed`，不能靠 60 秒的兜底。变异（`mut-csharp.py`）：不起那条线程 → 重连那条测试 68 秒后红在"Begin did not finish
+within 60 s"；吞掉后台线程上的异常 → 新测试红在"want exit code 2"（都是 State 停在 Idle）。五条测试绿（四条联机的 + 编译检查，新那条 8.9 秒
+含编译）。本机：`go vet ./hosts/matchd`、gofmt。
 跳过的：**三个 MonoBehaviour 没在 Unity 编辑器里编过、跑过，画面一眼没看过**（替身的签名是照手册手写的，我要是把 Unity 的
-签名记错了，替身和代码一起错、检查照样绿）；`Begin()` 在主线程上同步登录 + 排队，会卡住开始那一帧（没挪到后台线程，也没换成
-`UnityWebRequest`）；`TerrainPainter` 在主线程上读地形（第一帧 / 重连后整张，其余每帧只有挖掉的那几块）；`Shader.Find` 在编辑器里
-找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included Shaders（没验）；`hosts/matchd` 整包没重跑（只跑这四条）；`-race` 没跑。
+签名记错了，替身和代码一起错、检查照样绿）；`BeginAsync` 里 `Dispose` 撞上 `Begin` 还在跑的那条路没处理（对象销毁时后台线程还在排队，它会继续把
+房间连上，到进程退出为止）；`State` 上的 `volatile` 去掉测不出（竞态）；`TerrainPainter` 在主线程上读地形（第一帧 / 重连后整张，其余每帧只有挖掉的那几块）；`Shader.Find` 在编辑器里
+找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included Shaders（没验）；`hosts/matchd` 整包没重跑（只跑这五条）；`-race` 没跑。
 
 **battled 收场时 gRPC 硬停的竞态**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 62 次运行抓到的，
 见 §3）：收场的最后一步原来是 `gs.Stop()`。`TestABattleThatIsDrainingRefusesStartBattleOverGRPC` 里那条
@@ -2109,7 +2116,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI、`Begin()` 挪出主线程）、
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，还差看机器忙不忙；battled 的优雅收场 2026-12-21 有了）。
