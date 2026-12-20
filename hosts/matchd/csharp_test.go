@@ -44,6 +44,10 @@ func TestCSharpClientRejoinsBattled(t *testing.T) {
 	if !strings.Contains(c.log("battled"), "seat 0 resumed at tick") {
 		t.Fatalf("battled never resumed seat 0:\n%s", c.log("battled"))
 	}
+	// 装了快照之后地形要整体重画：客户端得把这件事说出来（`TerrainDirty`，渲染层清它）。
+	if !strings.Contains(out, "dirty=True") {
+		t.Fatalf("the C# client loaded a snapshot but did not mark the terrain dirty:\n%s", out)
+	}
 }
 
 // 两个 C# 客户端对打：没有 bot，两个进程各登录一个账号、各坐一个席位，各打 golden 剧本里属于自己的那几条
@@ -70,6 +74,7 @@ func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
 		return ch
 	}
 	fin := regexp.MustCompile(`client\s+seat=(-?\d+) tick=(\d+) hash=(0x[0-9a-f]+) winner=(-?\d+) turns=(\d+) rejects=(\d+)`)
+	carved := regexp.MustCompile(`client\s+carved (\d+) dirty=(True|False)`)
 	seats := map[string]bool{}
 	var outs []string
 	for _, ch := range []<-chan run{start("csharp-a"), start("csharp-b")} {
@@ -87,6 +92,14 @@ func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
 		}
 		if m[2] != "1000" || m[5] != "7" || m[6] != "0" {
 			t.Fatalf("seat %s finished at tick %s with %s turns and %s rejects, want 1000 / 7 / 0:\n%s", m[1], m[2], m[5], m[6], r.out)
+		}
+		// golden 那一局有炮弹挖地形：客户端得把每一块 TerrainCarved 都记下来（渲染层靠它知道重画哪一块）。
+		cv := carved.FindStringSubmatch(r.out)
+		if cv == nil || cv[1] == "0" {
+			t.Fatalf("seat %s saw no TerrainCarved event in the golden match (golden carves the terrain):\n%s", m[1], r.out)
+		}
+		if cv[2] != "False" {
+			t.Fatalf("seat %s says the terrain is dirty without ever loading a snapshot:\n%s", m[1], r.out)
 		}
 		// 和 roomcli 那条测试同一个收场：battled 自己算出来的 winner / hash，和这个客户端的两个数一样。
 		c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", m[4], m[3]))
@@ -184,14 +197,55 @@ func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
 }
 
 // csharpSources 是编进冒烟程序的全部文件：Unity 那边的桥（SimNative / SimMatch）、联机那一族
-// （Wire / GateClient / RoomClient）和冒烟程序本身。
+// （Wire / GateClient / RoomClient / OnlineSession）和冒烟程序本身。
 var csharpSources = []string{
 	"unity/Assets/BoomSquad/SimNative.cs",
 	"unity/Assets/BoomSquad/SimMatch.cs",
 	"unity/Assets/BoomSquad/Wire.cs",
 	"unity/Assets/BoomSquad/GateClient.cs",
 	"unity/Assets/BoomSquad/RoomClient.cs",
+	"unity/Assets/BoomSquad/OnlineSession.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
+}
+
+// shellSources 是 MonoBehaviour 那三个文件（场景里的壳和两个画画的）。它们要 UnityEngine，冒烟程序不编它们，
+// 只有 TestUnityShellCompiles 拿手写的替身把它们编一遍。
+var shellSources = []string{
+	"unity/Assets/BoomSquad/BoomSquadRunner.cs",
+	"unity/Assets/BoomSquad/TerrainPainter.cs",
+	"unity/Assets/BoomSquad/WormDrawer.cs",
+}
+
+// MonoBehaviour 那三个文件只有 Unity 编辑器编得了，而这台机器没有 Unity。这里至少把它们**编一遍**：
+// 先把最小的 UnityEngine 替身（`unity/Tests/UnityEngineStub.cs`）编成 dll，再拿它当引用，和联机那一族一起编。
+// 抓得住"写错字、用错 `OnlineSession` / `SimMatch` 的成员"；抓不住"Unity 的签名记错了"（替身的签名也是照手册
+// 手写的）—— 那一条要等编辑器。
+func TestUnityShellCompiles(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; the Unity shell check runs only on Windows")
+	}
+	csc := findCsc(t)
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	// csc 的参数里以 .cs 结尾的按仓库根目录补全；`/nowarn:0649` 是因为 [SerializeField] 字段由 Unity 赋值，
+	// Unity 自己编的时候也不报这条（它生成的工程里 NoWarn 含 0649）。
+	run := func(out string, args ...string) {
+		t.Helper()
+		argv := []string{"/nologo", "/warnaserror+", "/out:" + out}
+		argv = append(argv, args...)
+		for i, a := range argv {
+			if strings.HasSuffix(a, ".cs") {
+				argv[i] = filepath.Join(root, filepath.FromSlash(a))
+			}
+		}
+		if msg, err := exec.Command(csc, argv...).CombinedOutput(); err != nil {
+			t.Fatalf("csc %s: %v\n%s", filepath.Base(out), err, msg)
+		}
+	}
+	stub := filepath.Join(dir, "UnityEngineStub.dll")
+	run(stub, "/target:library", "unity/Tests/UnityEngineStub.cs")
+	run(filepath.Join(dir, "Shell.dll"), append([]string{"/target:library", "/platform:x64", "/nowarn:0649", "/r:" + stub},
+		append(append([]string{}, csharpSources...), shellSources...)...)...)
 }
 
 // buildCSharp 把冒烟程序编成 `<chain 目录>/NetBridgeSmoke.exe`，原生 `sim_ffi.dll` 放在它旁边。

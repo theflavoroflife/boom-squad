@@ -61,8 +61,8 @@ namespace BoomSquad
         public const int HelloBytes = 32, WelcomeBytes = 16 + SpecBytes + ContentBytes;
         public const int ConfirmHeaderBytes = 8, HashHeaderBytes = 16, SnapshotHeaderBytes = 8, ByeBytes = 8;
 
-        // 这个房间靠这两个事件认回合边界和收场（worms.EvTurnEnded / EvGameOver）。
-        public const byte EvTurnEnded = 8, EvGameOver = 9;
+        // 这个客户端靠这三个事件认回合边界、收场和"地形挖了一块"（sim 的 EventKind：TerrainCarved / TurnEnded / GameOver）。
+        public const byte EvTerrainCarved = 4, EvTurnEnded = 8, EvGameOver = 9;
 
         static readonly string[] MsgNames =
         {

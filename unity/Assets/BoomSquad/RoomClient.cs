@@ -74,6 +74,14 @@ namespace BoomSquad
         public readonly List<string> Rejects = new List<string>();
         public readonly List<string> Fails = new List<string>();
 
+        // 渲染层要的两样东西。`CarvedThisFrame`：上一次 `Pump` 里 step 过的那些 tick 上挖过的每一块地形
+        // （`TerrainCarved` 事件，矩形是问 sim 要的 —— `SimMatch.CarvedRect`），每次 `Pump` 开头清空；
+        // 地形不每帧重画，只重画这几块。`TerrainDirty`：地形整体不可信了（装了一份快照），要整张重画 ——
+        // 渲染层重画完把它清掉。
+        public readonly List<TerrainRect> CarvedThisFrame = new List<TerrainRect>();
+        public int CarvedTotal { get; private set; }
+        public bool TerrainDirty { get; set; }
+
         // 权威帧按 tick 分桶。
         readonly Dictionary<uint, List<byte>> frames = new Dictionary<uint, List<byte>>();
         readonly Dictionary<uint, Mark> serverMarks = new Dictionary<uint, Mark>();
@@ -227,6 +235,7 @@ namespace BoomSquad
         // 死在 Bye 之前的话，抛 WireException —— 主线程上一帧还在等的东西永远不会再来了。
         public int Pump(IList<SimInput> script)
         {
+            CarvedThisFrame.Clear();
             Frame[] got;
             Exception dead;
             lock (inboxGate)
@@ -377,6 +386,13 @@ namespace BoomSquad
                 for (int i = 0; i < Match.EventCount; i++)
                     if (Match.EventKind(i) == Wire.EvGameOver)
                         Over = true;
+                // 地形：事件是每一步的，一步一刷，所以要在这里就把矩形问出来存好。
+                for (int i = 0; i < Match.EventCount; i++)
+                    if (Match.EventKind(i) == Wire.EvTerrainCarved)
+                    {
+                        CarvedThisFrame.Add(Match.CarvedRect(i));
+                        CarvedTotal++;
+                    }
             }
         }
 
@@ -499,6 +515,8 @@ namespace BoomSquad
             resuming = false;
             Upto = (long)tick - 1;
             frames.Clear();
+            // 快照里的地形是服务端那一刻的，和本地手里的可能差着断线那一段挖的坑：整张重画。
+            TerrainDirty = true;
             if (log != null)
                 log("resume   loaded " + state.Length + " bytes at tick " + tick);
         }
