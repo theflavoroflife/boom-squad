@@ -1,11 +1,13 @@
 package main
 
-// battled 的两条端到端：
+// battled 的端到端：
 //
 //  1. 控制接口：一个进程开两个房间、拒掉不认识的房间号、收掉其中一个；没有服务凭据的
 //     请求 401。
 //  2. 一局两个 bot 的对战：打完之后录像落在 -record-dir、结算报到 apid（替身），报上去的
 //     哈希和那份录像放出来的哈希是同一个数。
+//  3. 收场：`POST /v1/shutdown`、SIGTERM、第二个 SIGTERM —— 信号是真的发给子进程的，所以那两条
+//     只在 Unix 上跑（席位用 roomcli 坐，不要 bot）。
 //
 // 分流本身（按 Hello 里的房间号、带票的连接、Hello 之前的废话）在 `worms/battle_test.go`。
 
@@ -14,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,6 +53,16 @@ type testBattle struct {
 	log     string
 	// exited 在进程退出时收到它的退出状态（nil = 0）。测试结束时还没退就被 Kill。
 	exited chan error
+	cmd    *exec.Cmd // 给它发信号用（`signal`）
+}
+
+// signal 往 battled 里发一个信号。Windows 上子进程收不到 SIGTERM（`Process.Signal` 只认 Kill），
+// 所以要发信号的测试在那里跳过（`requireSignals`）。
+func (b *testBattle) signal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := b.cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("sending %v to battled: %v\n%s", sig, err, b.output())
+	}
 }
 
 func freeAddr(t *testing.T) string {
@@ -97,6 +111,7 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cannot start battled: %v", err)
 	}
+	b.cmd = cmd
 	go func() { b.exited <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
@@ -525,5 +540,116 @@ func TestBattledAbortsRoomsThatOutliveTheShutdownGrace(t *testing.T) {
 	}
 	if out := b.output(); !strings.Contains(out, "room(s) aborted") {
 		t.Fatalf("battled's log does not say the room was aborted at shutdown:\n%s", out)
+	}
+}
+
+// requireSignals：往子进程里发 SIGTERM 只有 Unix 做得到（Windows 的 `Process.Signal` 只认 Kill）。
+func requireSignals(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a child process cannot be sent SIGTERM on windows")
+	}
+}
+
+// roomcliFiller 编一个 roomcli，让它坐到房间 `room` 的席位 `seat` 上，一直坐到连接关掉。不查终局
+// 哈希（`-expect ""`）：这里要的只是一个真的客户端把局撑着，不是一局 golden —— 所以没有 bot-seat
+// 的机器（WSL）上也跑得了。
+func roomcliFiller(t *testing.T, b *testBattle, room uint64, seat int) {
+	t.Helper()
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), "roomcli"+exe)
+	build := exec.Command("go", "build", "-o", bin, "./hosts/roomcli")
+	build.Dir = simhost.RepoRoot()
+	if msg, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build roomcli: %v\n%s", err, msg)
+	}
+	log, err := os.Create(filepath.Join(t.TempDir(), "roomcli.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	cmd := exec.Command(bin, "-addr", b.game, "-room", strconv.FormatUint(room, 10), "-seat", strconv.Itoa(seat), "-expect", "")
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("cannot start roomcli: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	go func() { _ = cmd.Wait() }()
+	awaitLog(t, b, fmt.Sprintf("room     %d: seat %d joined", room, seat))
+}
+
+// SIGTERM 和 `POST /v1/shutdown` 走同一条路：之后不再开房（503），开着的局打完、结算报出去，进程以 0 退出。
+func TestSIGTERMDrainsBeforeItExits(t *testing.T) {
+	requireSignals(t)
+	apid, settles := settlingApid(t)
+	// 600 tick / 60 Hz = 10 秒，宽限比它长得多：这条测的是"等局打完"。
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-hz", "60", "-shutdown-grace", "120s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":1,"ticks":600,"battle_id":"b1","settle":%q}`, apid.URL))
+	roomcliFiller(t, b, 7, 0)
+
+	b.signal(t, syscall.SIGTERM)
+	awaitLog(t, b, "shutdown  signal:")
+	if code, _ := b.call(t, http.MethodPost, "/v1/room/start", `{"room":8,"seats":1,"ticks":60}`, true); code != http.StatusServiceUnavailable {
+		t.Fatalf("a start after SIGTERM got %d, want 503\n%s", code, b.output())
+	}
+	// 这一局还在打：一秒之内不许退。
+	select {
+	case err := <-b.exited:
+		t.Fatalf("battled exited (%v) while room 7 was still running:\n%s", err, b.output())
+	case <-time.After(1 * time.Second):
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for settles() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("battled never settled b1:\n%s", b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("battled did not exit after its last room settled:\n%s", b.output())
+	}
+	out := b.output()
+	ended, last := strings.Index(out, "room 7 ended"), strings.LastIndex(out, "shutdown")
+	if ended < 0 || last < 0 || last < ended {
+		t.Fatalf("the last shutdown line does not come after the room ended:\n%s", out)
+	}
+}
+
+// 宽限里等不及的：第二个 SIGTERM 回到默认行为，进程立刻被信号带走 —— 不是优雅收场：局没结算、
+// 退出状态是"死于 SIGTERM"，编排器分得清"打完了退的"和"被叫走的"。
+func TestASecondSIGTERMExitsAtOnce(t *testing.T) {
+	requireSignals(t)
+	apid, settles := settlingApid(t)
+	// 3000 tick / 30 Hz = 100 秒：不给第二个信号的话它会在宽限（120 秒）里一直打下去。
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-hz", "30", "-shutdown-grace", "120s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":1,"ticks":3000,"battle_id":"b1","settle":%q}`, apid.URL))
+	roomcliFiller(t, b, 7, 0)
+
+	b.signal(t, syscall.SIGTERM)
+	awaitLog(t, b, "shutdown  signal:")
+	b.signal(t, syscall.SIGTERM)
+	select {
+	case err := <-b.exited:
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("battled exited with %v after a second SIGTERM, want death by the signal:\n%s", err, b.output())
+		}
+		ws, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+			t.Fatalf("battled exited with %v after a second SIGTERM, want death by SIGTERM:\n%s", err, b.output())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("battled was still draining 10 s after a second SIGTERM:\n%s", b.output())
+	}
+	if n := settles(); n != 0 {
+		t.Fatalf("a room cut off by the second SIGTERM was settled %d time(s):\n%s", n, b.output())
 	}
 }
