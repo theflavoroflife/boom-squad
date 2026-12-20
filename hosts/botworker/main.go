@@ -7,7 +7,9 @@
 // 死了不是 botworker 的事：房间看到"这个席位断开了"，`abandon_after` 到了会再要
 // 一个，那是一条新任务。起来**之前**挂掉的（这个进程被杀、bot-seat 起不来）不认领，
 // 过了 `-claim-after` 别的 botworker 会拿到它 —— 所以是 at-least-once，而多跑起来
-// 的那一个 bot 会在握手时撞 `SeatTaken` 然后退掉，房间里不会多出一个人。
+// 的那一个 bot 会在握手时撞 `SeatTaken` 然后退掉，房间里不会多出一个人。拉不起 bot
+// 的那一个 worker 在这之后让开一个 `-claim-after`：不然它会每隔 claim-after 把同一条
+// 任务再认领一次（认领会把"闲置了多久"清零），别人就一直拿不到它。
 //
 // ## 跑法
 //
@@ -38,11 +40,12 @@ import (
 )
 
 type worker struct {
-	queue   taskqueue.Queue
-	botSeat string
-	work    string // 票文件落在这里
-	slots   chan struct{}
-	logf    func(string, ...any)
+	queue      taskqueue.Queue
+	botSeat    string
+	work       string // 票文件落在这里
+	slots      chan struct{}
+	retryAfter time.Duration // 一条任务没拉起来之后让开多久（= claim-after）
+	logf       func(string, ...any)
 
 	mu    sync.Mutex
 	procs []botProc
@@ -74,7 +77,8 @@ func main() {
 		roomutil.Die("botworker", "-queue: %v", err)
 	}
 	host, _ := os.Hostname()
-	w := &worker{botSeat: *botSeatExe, slots: make(chan struct{}, limit(*maxBots)), logf: roomutil.Logf}
+	w := &worker{botSeat: *botSeatExe, slots: make(chan struct{}, limit(*maxBots)), retryAfter: *claimAfter,
+		logf: roomutil.Logf}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -111,6 +115,14 @@ func main() {
 		}
 		if !w.run(task) {
 			<-w.slots
+			// 没拉起来：这条任务还挂在**自己**名下。马上再去读，下一轮 XAUTOCLAIM 拿到的
+			// 第一条就是它（流里最老的那条没认领的），而认领会把它的"闲置了多久"清零 ——
+			// 别的 worker 于是看不到它闲置满 claim-after，这条任务就一直在这里打转
+			// （本机复现：另一个 worker 90 秒都没拿到）。让开一个 claim-after，别人先拿。
+			if !sleep(ctx, w.retryAfter) {
+				w.stop(*stopWithin)
+				return
+			}
 		}
 	}
 }
