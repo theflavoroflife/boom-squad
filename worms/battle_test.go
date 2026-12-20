@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -428,5 +429,60 @@ func TestBattleRefusesAConnectionThatNeverSaysHello(t *testing.T) {
 			t.Fatalf("%s: the connection is still open after its Reject", tc.name)
 		}
 		_ = cc.Close()
+	}
+}
+
+// heldDriver 把一局按在第一个 tick 上，直到 `release`：`Next` 第一次被调时先等放行（ctx 已经取消了
+// 也等）—— 测试要的是"已经被叫停、但还没收场"的那段窗口。
+type heldDriver struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (d *heldDriver) Name() string { return "held" }
+func (d *heldDriver) Behind() int  { return 0 }
+func (d *heldDriver) Next(ctx context.Context) bool {
+	d.once.Do(func() {
+		close(d.entered)
+		<-d.release
+	})
+	return ctx.Err() == nil
+}
+
+// 叫停一个房间只算一次：收场之前再 `Abort` 一次回 false —— 不然一局在日志里有两行"叫停了"，
+// `AbortBattle` 的回答也说不清。收场之前的那段窗口用一个卡住的时钟把它按住（不按住的话，
+// 叫停之后房间几微秒就收场、从列表里消失，第二次看到的是"没有这个房间"，闸门有没有都一样）。
+func TestBattleAbortCountsOnce(t *testing.T) {
+	mod := testModule(t)
+	sizes := mod.Sizes()
+	b := core.NewBattle(nil, HelloRoom, battleOpener(t, mod, sizes), t.Logf)
+	held := &heldDriver{entered: make(chan struct{}), release: make(chan struct{})}
+	b.Clock = func(int) core.TickDriver { return held }
+	rooms := newOpenRooms(t)
+	defer rooms.close(t)
+	done := rooms.start(t, b, core.RoomSpec{RoomID: 7, Seats: 1, Ticks: 60}, nil)
+	sc, cc := wire.Pipe()
+	go b.Join(sc)
+	go loopbackClient(cc, testInstance(t, mod, "battle-client-7"), sizes, 7, 60)
+	select {
+	case <-held.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("room 7 never reached its first tick")
+	}
+	if !b.Abort(7) {
+		t.Fatal("the first Abort of room 7 said it aborted nothing")
+	}
+	if b.Abort(7) {
+		t.Fatal("a second Abort of room 7 said it aborted something")
+	}
+	close(held.release)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("room 7 never finished after it was released")
+	}
+	if got := b.Rooms(); len(got) != 0 {
+		t.Fatalf("the aborted room finished but the battle still lists %v", got)
 	}
 }
