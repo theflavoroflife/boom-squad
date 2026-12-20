@@ -6,8 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**：`worms.LockstepRoom` 收场时把少报的席位指名道姓，
-   `roomcli -no-hash-report`，2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**Unity 主循环接法**：`RoomClient.StartReceiving()` 后台线程收帧 + 每帧 `Pump(script)`，主线程不再阻塞在 `Recv` 上，
+   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行的结果记在下一次交接里）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -1437,7 +1437,7 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 内容表装错看不出（这一局服务端给的就是默认内容）；重连（Snapshot → `LoadState`）没做；两个 C# 客户端对打
 没做；Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
 （工具链在 `C:\Rust`：`PATH=/c/Rust/cargo/bin`、`CARGO_HOME=C:\Rust\cargo`、`RUSTUP_HOME=C:\Rust\rustup`）。
-**下一步**：~~服务端数少报的哈希~~（✅ 同日）；Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）；重连那一半；两个 C# 客户端对打。
+**下一步**：~~服务端数少报的哈希~~（✅ 同日）；~~Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）~~（✅ 同日，见下一段）；重连那一半；两个 C# 客户端对打。
 
 **服务端数少报的哈希 + 闸表第 43 条 `silent-client`**（2026-12-21，`worms/room.go`、`hosts/roomcli/main.go`、
 `scripts/roomd-gates.sh`、`.github/workflows/ci.yml`）：`judge` 原来只数"报了的"（一致或者分叉），一个从不自报的
@@ -1459,6 +1459,27 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 本机：`go test ./worms/... ./core/...` 33 条绿、`go vet ./...`；整表 `bash scripts/roomd-gates.sh` **43 条全过**（23 绿 + 20 必须红，约 7 分半；第 39 条 1717 tick、第 41 条 1711 tick、第 42 条 2064 tick `ropes c0=2 c1=0`）。跳过的：`hosts/roomd` / `hosts/battled` 的整包
 没单独重跑（闸表跑了它们的二进制）；bot 对战的日志里现在每局多两行"席位 0 / 1 reported 0 of N"（bot 不自报，
 这是对的话，但没人读它）；一个中途重连的席位会按它缺席的那几个边界被点名（对的话，但没和"dropped"那行放在一起看）。
+
+**Unity 主循环接法**（2026-12-21，`unity/Assets/BoomSquad/RoomClient.cs` / `Wire.cs`、`unity/Tests/NetBridgeSmoke.cs`）：
+`RoomClient` 原来的 `RunToEnd` 在主线程上阻塞 `Recv`，Unity 的一帧里等不到的东西就是卡住的渲染。现在
+`StartReceiving()` 起一条后台线程（`IsBackground`）收帧进一个信箱，主线程**每帧调一次 `Pump(script)`**：整批取出、
+逐条 `Handle`（Confirm / TurnHash / Snapshot / Reject / Bye）、`Advance` 到许可、`SendDue` 到期的意图（原来的意图
+`Pump` 改名 `SendDue`），返回这次处理了几条。收帧线程的异常不抛在后台线程上（没人接），而是存成 `readerError`，
+下一次 `Pump` 在主线程上处理**完信箱里剩下的**之后看它：死在 Bye 之前 → 抛 `WireException`（`WireException` 加了带
+inner 的构造）；死在 Bye 之后 → 正常收场。`RunToEnd` 删掉了（一条代码路径）；冒烟的主循环就是 Unity 主循环的缩影：
+`StartReceiving()` 之后每 16 ms（`-frame-ms`，默认 60 FPS）`Pump` 一次，连续 10 秒没处理到一条服务端消息就红（看门狗，
+不等 150 秒的测试超时）。先红：冒烟调 `StartReceiving` / `Pump` 时 csc 报 CS1061；绿：同一局 1688 tick、3.6 秒、
+`hash=0x8e9484b6d8efe437`（和阻塞版一样）。变异 5 条（`target/hv/mut-csharp.py`）：`Pump` 不排空信箱 → 服务端自己
+打完、关连接，收帧线程报"连接断了"→ 红；`Pump` 不 `Advance` → 一个边界都没比 → 红；不起收帧线程 → 10 秒看门狗 → 红；
+批内消息倒序 → 绿（整批处理完才 step，批内顺序无关 —— 设计如此）；`reader-error-swallowed` → 绿（健康的服务端不会在
+Bye 之前断，这条路径没有健康的办法验）。**顺带发现**：`no-presend`（`Ready` 前不预发）那条原来红的变异在按帧
+`Pump` 之后变绿了 —— 第一帧的 `SendDue` 离 `Ready` 只有 16 ms，bot 说 Ready 比这慢时意图赶在服务端第一个窗口之前；
+这条变异从此是时序的，`Ready` 里那次预发仍然是保证。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、桥的冒烟
+不受影响（它不编 `RoomClient.cs`）。跳过的：Unity 编辑器里没有 MonoBehaviour / 场景 / UI（`Pump` 每帧一次的形状已定，
+接的时候 `Update` 里调 `Pump`、渲染读 `Match`）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
+两个 C# 客户端对打没做。**下一步**：C# 重连那一半（Snapshot → `LoadState`，要给 `SimMatch` 加 `StateBytes` /
+`LoadState`）；MonoBehaviour 壳（一个场景：连上、按帧 `Pump`、把 `RenderView` 画出来）；两个 C# 客户端对打；
+Steam 票。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -1950,7 +1971,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；还差接进 Unity 主循环、重连、编辑器里的场景和 UI）、
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；还差重连、MonoBehaviour / 场景 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，还差看机器忙不忙；battled 的优雅收场 2026-12-21 有了）。

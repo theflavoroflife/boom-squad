@@ -352,36 +352,47 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 - `RoomClient.cs`：一个席位的锁步客户端。`Connect` 发 Auth + Hello、收 Welcome、按服务端给的
   24 字节契约和 320 字节内容开局（`SimMatch` 新增带 `content` 的构造、`SpecFromBytes`、
   `FillScratch`、`HashSegments`、`EventKind`、`GoldenScript`）；`Ready` 之前先发掉提前量内的
-  意图；之后收 Confirm 就 step 到 `upto`、每个 `TurnEnded` 自报哈希并和服务端那份比（分段
-  哈希说出哪一段不一样）、Bye 收场。意图由调用方交进来（`Pump` 一个剧本，或 `SendIntent`
-  一条），`slot` 永远填 0。**重连（Snapshot 装回去）不在这一版里**，Snapshot 只校验、记一行。
+  意图；之后 `StartReceiving()` 起一条后台线程收帧，**主线程每帧调一次 `Pump(script)`**：排空
+  收到的（Confirm 就 step 到 `upto`）、每个 `TurnEnded` 自报哈希并和服务端那份比（分段哈希说出
+  哪一段不一样）、把到期的意图发出去、Bye 收场。主线程从不在 `Recv` 上阻塞 —— Unity 的一帧里
+  等不到的东西就是卡住的渲染。收帧线程死在 Bye 之前（服务端断了）时，下一次 `Pump` 在主线程上抛
+  `WireException`；死在 Bye 之后是正常收场。意图由调用方交进来（`Pump` 带一个剧本，或
+  `SendIntent` 一条），`slot` 永远填 0。**重连（Snapshot 装回去）不在这一版里**，Snapshot 只校验、记一行。
 
 冒烟是 `unity/Tests/NetBridgeSmoke.cs`：登录、排队、拿 golden 剧本里属于自己席位的输入、
-和补位的 bot 在 battled 里打完一局，最后一行和 roomcli 同一个格式。`hosts/matchd` 的
+和补位的 bot 在 battled 里打完一局，最后一行和 roomcli 同一个格式。它的主循环就是 Unity 主循环
+的缩影：`StartReceiving()` 之后每 16 ms（`-frame-ms`，默认 60 FPS）`Pump` 一次；连续 10 秒一条
+服务端消息都没处理到就红，不等测试超时。`hosts/matchd` 的
 `TestCSharpClientPlaysAMatchOnBattled` 用 Roslyn csc（vswhere 找，和桥的冒烟同一条路）把它
 编出来，对着账号模式的 gated + matchd + battled 跑一遍，核对 rejects=0、winner 0/1、
 7 个回合边界全比过、终局哈希和 battled 自己算的一样、battled 的日志里没有一条"客户端
-自报对不上"。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，都跳过（`WORMS_REQUIRE_CSC=1`
-时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它，目前只在本机跑：
+自报对不上"、也没有"少报"（`seat 0 reported`）。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，
+都跳过（`WORMS_REQUIRE_CSC=1` 时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它，目前只在本机跑：
 
 ```powershell
 $env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -count=1
 ```
 
-验了的：本机这一局 1688 tick、3.5 秒，`hash=0x8e9484b6d8efe437` 和 battled 的收场一行
-一样；变异 10 条（`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
-`slot` 填别人的席位 → `NotYourSeat`、`Ready` 前不预发 → `BadStamp`、排队不带会话 → 401、
-自报的 tick 错一位 → battled 记 `not a turn boundary`、winner 印错 → 测试红，这 6 条红；
-不刷 scratch、不管 Bye 的 padding 两条按预期还是绿的。
+验了的：本机这一局 1688 tick、3.6 秒（每 16 ms 一帧），`hash=0x8e9484b6d8efe437` 和 battled 的收场一行
+一样；变异（`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
+`slot` 填别人的席位 → `NotYourSeat`、排队不带会话 → 401、自报的 tick 错一位 → battled 记
+`not a turn boundary`、自报一条不发 → battled 记 `seat 0 reported 0 of 6`、winner 印错、
+`Pump` 不排空信箱 → 收帧线程报"连接断了"、`Pump` 不 step → 一个边界都没比、不起收帧线程 →
+10 秒看门狗，这 10 条红；不刷 scratch、不管 Bye 的 padding、批内消息倒序（`Pump` 整批处理完才
+step，批内顺序无关）三条按预期还是绿的。
 
 没验的 / 中途抓到的：~~**服务端不数"少报的哈希"** —— 一个从不自报的客户端照样打完这一局，
 battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的）~~ ✅ 2026-12-21 补上了服务端
 那一半：收场时 `Close` 把少报的席位指名道姓（`seat 0 reported 0 of 6 turn boundaries`），
 这条变异现在红，闸表多了第 43 条 `silent-client`（见上面「联机闸表」）；
+`Ready` 前不预发（`no-presend`）那条变异在按帧 `Pump` 之后**变绿了**：第一帧的 `SendDue` 离
+`Ready` 只有 16 ms，bot 说 Ready 比这慢时意图赶在服务端第一个窗口之前 —— 这条是时序的，
+`Ready` 里那次预发仍然是保证；收帧线程死在 Bye 之前这条路径（`reader-error-swallowed` 变异）
+没有健康的办法验（要中途杀服务端）；
 `Confirm.upto` 少解一位的客户端只是每个窗口慢一 tick，终局哈希一样，这条测试看不出
 （`confirm-upto-off-by-one` 绿）；内容表装错也看不出 —— 这一局服务端给的就是默认内容；
-Unity 编辑器里还没用过（`RoomClient` 的 `Recv` 是阻塞的，接进主循环要另起一条线程或
-改成按帧轮询，是下一刀）；重连、两个 C# 客户端对打、Steam 票都还没做。
+Unity 编辑器里还没用过（没有 MonoBehaviour，没有场景和 UI；`Pump` 每帧一次的形状已经定了）；
+重连、两个 C# 客户端对打、Steam 票都还没做。
 
 ## 投机与回滚
 
@@ -1609,7 +1620,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」），重连和接进 Unity 主循环还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
+**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上），重连、MonoBehaviour / 场景 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 
