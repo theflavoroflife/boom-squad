@@ -54,10 +54,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -102,6 +104,8 @@ type launcher struct {
 	recordDir   string
 	workDir     string
 	nextPort    atomic.Int64
+	// rooms 是这个 matchd 拉起来的、还在跑的 roomd 子进程（收场时等它们，见 shutdown.go）。
+	rooms *roomSet
 	// battles 非空 = 房间由表里的 battle 服务开（`-battle`，见 battle.go），按负载挑；
 	// 空 = 一局一个 roomd 子进程。
 	battles    []battleRef
@@ -256,10 +260,18 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("cannot start %s: %w", l.roomd, err)
 	}
+	if !l.rooms.add(cmd) {
+		// 收场已经开始了，这个房间没赶上：立刻收掉它，排队的人拿到 503（见 shutdown.go）。
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.RemoveAll(dir)
+		return nil, ErrShuttingDown
+	}
 	logf("match    room %d on %s, seats %v", room, addr, s.who)
 	go func() {
 		relay(fmt.Sprintf("room %d   | ", room), pipe)
 		err := cmd.Wait()
+		l.rooms.remove(cmd)
 		logf("match    room %d closed: %s", room, exitText(err))
 		_ = os.RemoveAll(dir)
 	}()
@@ -389,6 +401,8 @@ func main() {
 		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
 	queueURL := flag.String("queue", "",
 		"redis://host:port: keep the queue in Redis so that several matchd share it (empty = in this process)")
+	shutdownGrace := flag.Duration("shutdown-grace", 30*time.Second,
+		"on Ctrl-C / SIGTERM / POST /v1/shutdown: no new matches; wait this long for running rooms to finish, then kill them")
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
@@ -478,16 +492,19 @@ func main() {
 		logf("rules    %s validated for every room", *rules)
 	}
 	l.nextPort.Store(int64(*portBase))
+	l.rooms = newRoomSet()
 	// 凭据：账号模式要它签 bot 票；`-battle` 下连 `-dev` 也要它 —— battle 只替
-	// 拿得出凭据的撮合器开房，和排队的信不信 `?account=` 无关。
-	if !*dev || *battle != "" {
-		why := "bot tickets need it"
-		if *battle != "" {
-			why = "the battle opens rooms only for a matcher that presents it"
-		}
-		if *serviceTok == "" {
+	// 拿得出凭据的撮合器开房，和排队的信不信 `?account=` 无关。给了就读（`-dev` 下
+	// 只有 `POST /v1/shutdown` 查它）；没给的话，`-dev` 且不带 `-battle` 才行得通。
+	if *serviceTok == "" {
+		if !*dev || *battle != "" {
+			why := "bot tickets need it"
+			if *battle != "" {
+				why = "the battle opens rooms only for a matcher that presents it"
+			}
 			die("-service-token is required: %s", why)
 		}
+	} else {
 		raw, err := os.ReadFile(*serviceTok)
 		if err != nil {
 			die("-service-token: %v", err)
@@ -525,12 +542,41 @@ func main() {
 		}
 	}()
 
-	http.HandleFunc("/v1/queue", func(w http.ResponseWriter, r *http.Request) {
+	// 信号和 `POST /v1/shutdown` 走同一条收场（shutdown.go）。stop() 让第二个 Ctrl-C 回到默认
+	// 行为：宽限里等不及的话再按一次就直接退。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sd := &shutdown{m: m, rooms: l.rooms, grace: *shutdownGrace, token: l.service, started: make(chan struct{})}
+	go func() {
+		<-ctx.Done()
+		stop()
+		sd.begin("signal")
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/queue", func(w http.ResponseWriter, r *http.Request) {
 		queue(w, r, m, *dev, *gate)
 	})
-	logf("listen   %s  seats=%d fill-after=%v abandon-after=%v", *listen, *seats, *fillAfter, *abandon)
-	if err := http.ListenAndServe(*listen, nil); err != nil {
+	mux.HandleFunc("/v1/shutdown", sd.request)
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
 		die("%v", err)
+	}
+	logf("listen   %s  seats=%d fill-after=%v abandon-after=%v", *listen, *seats, *fillAfter, *abandon)
+	srv := &http.Server{Handler: mux}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+	select {
+	case err := <-serveErr:
+		die("%v", err) // 监听自己倒了（没被关过就是这个错）：没有它没人排得上队。
+	case <-sd.started:
+		// 收场开始了：接口照常答（排队 503），等开着的局收完。
+		sd.drain()
+		// 关 listener、等手上的请求答完；一问一答的接口不用等太久。
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		<-serveErr
+		// defer 会收掉工作目录和 Redis 连接，然后进程以 0 退出。
 	}
 }
 
@@ -625,6 +671,11 @@ func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate st
 	if errors.Is(err, ErrDuplicate) {
 		logf("queue    account %d refused: already queued", account)
 		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if errors.Is(err, ErrShuttingDown) {
+		logf("queue    account %d refused: %v", account, err)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	if err != nil {

@@ -50,6 +50,7 @@ type result struct {
 type waiter struct {
 	account uint64
 	done    chan result // 容量 1：投递方不等接收方
+	taken   bool        // 已经被 `Take` 拿去开房：收场时不给他 503，他的结果照常送来
 }
 
 // line 是排队的那条队。进程里是一个切片（`memLine`）；多个撮合器共用一条队的
@@ -91,8 +92,9 @@ type Matcher struct {
 	line      line
 	mail      mailbox
 
-	mu      sync.Mutex
-	waiting map[uint64]*waiter // 这个进程里还在等结果的人
+	mu       sync.Mutex
+	stopping bool               // 收场开始了（`Stop`）：不再凑新的局、不再收排队的人
+	waiting  map[uint64]*waiter // 这个进程里还在等结果的人
 }
 
 func NewMatcher(seats int, fillAfter time.Duration, open OpenFunc) *Matcher {
@@ -100,10 +102,36 @@ func NewMatcher(seats int, fillAfter time.Duration, open OpenFunc) *Matcher {
 		logf: func(string, ...any) {}, line: &memLine{nextRoom: 1}, waiting: map[uint64]*waiter{}}
 }
 
+// Stop 是收场的第一步：不再凑新的局；在这个进程里等结果、还没被 `Take` 拿去开房的人各拿到
+// 一个 `ErrShuttingDown`，也从队里拿出来（共用一条队的时候别的撮合器不会再把他们凑进去）。
+// 已经被拿去开房的人不在此列：他们的结果照常送来。
+func (m *Matcher) Stop() {
+	m.mu.Lock()
+	m.stopping = true
+	var release []*waiter
+	for account, w := range m.waiting {
+		if w.taken {
+			continue
+		}
+		release = append(release, w)
+		delete(m.waiting, account)
+	}
+	m.mu.Unlock()
+	for _, w := range release {
+		if err := m.line.Leave(w.account); err != nil {
+			m.logf("queue    account %d: cannot drop it from the queue: %v", w.account, err)
+		}
+		w.done <- result{err: ErrShuttingDown}
+	}
+}
+
 // Enqueue 排队。返回的 waiter 上会来**恰好一个**结果。`session` 见 `Seat`。
 func (m *Matcher) Enqueue(account uint64, session []byte) (*waiter, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopping {
+		return nil, ErrShuttingDown
+	}
 	if _, dup := m.waiting[account]; dup {
 		return nil, ErrDuplicate
 	}
@@ -129,14 +157,27 @@ func (m *Matcher) Leave(w *waiter) {
 
 // Tick 做一轮撮合：能凑满的先凑满；凑不满的话，排在最前的那个人等够了
 // `fillAfter` 就开一局，剩下的席位给 bot。然后把别处开好的局的结果交给在这个
-// 进程里等的人。周期性地调（`main` 里 100 ms 一次）。
+// 进程里等的人。周期性地调（`main` 里 100 ms 一次）。收场开始之后不再凑新的局
+// （`Stop`），别处开好的局的结果照样送。
 func (m *Matcher) Tick() {
 	for {
+		m.mu.Lock()
+		if m.stopping {
+			m.mu.Unlock()
+			break
+		}
 		room, group, err := m.line.Take(m.seats, m.fillAfter, m.now())
 		if err != nil {
+			m.mu.Unlock()
 			m.logf("queue    %v", err)
 			break
 		}
+		for _, e := range group {
+			if w := m.waiting[e.account]; w != nil {
+				w.taken = true
+			}
+		}
+		m.mu.Unlock()
 		if len(group) == 0 {
 			break
 		}

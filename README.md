@@ -1677,6 +1677,36 @@ bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 b
 读数是 **0**（它只在两次 step 之间取样）—— 所以现在 `bot-seat` 多打印一个
 "想完那一刻落后多少"。修完之后整表重跑一次全绿，④ 重跑一次只红 `match-dup`。
 
+### matchd 优雅收场：Ctrl-C / `POST /v1/shutdown`（2026-12-21 起）
+
+Ctrl-C / SIGTERM 和 `POST /v1/shutdown`（带服务凭据，回 `{"draining":true,"rooms":N}`；`-dev` 且没给
+`-service-token` 时不查凭据）走同一条路（`hosts/matchd/shutdown.go`）：从那一刻起不再撮合新的局 —— 新排队的
+回 503 `matchd is shutting down`，还在这个进程里等结果的人也各拿到一个 503（也从队里拿出来了，共用一条队的时候
+别的撮合器不会再把他们凑进去）；已经被拿去开房的人不在此列，他们的分配照常送到。开着的 roomd 子进程打完、结算、
+自己退了之后 matchd 才以 0 退出；最多等 `-shutdown-grace`（默认 30 秒），到点还没打完的局被杀（不结算，日志
+`shutdown  grace (30s) ran out; N room(s) aborted`）。宽限里等不及再按一次 Ctrl-C 就是直接退。日志：
+`shutdown  <why>: no new matches; N room(s) still running, grace 30s` → 局收完或者宽限到 → `shutdown  bye (<why>)`。
+`-battle` 开出去的局不归这里管：它们在 battle 进程里，那边有自己的收场（上面「battled 优雅收场」）。
+不直接退的原因：roomd 子进程的 stdout 接在 matchd 的一根管子上，matchd 一退管子就断，roomd 下一次打日志就被
+SIGPIPE 带走 —— 一局打到一半的玩家看到的是"房间挂了"，这一局也不会结算。
+
+```bash
+curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.1:7950/v1/shutdown
+```
+
+验的是：`hosts/matchd/shutdown_test.go` 的 `TestMatchdDrainsBeforeItExits`（gated + matchd + roomd + bot +
+roomcli 五个真进程：没带凭据 401；收场之后排队 503；玩家的局照常打完，matchd 才以 0 退出，日志里"room 1 closed"
+在"no new matches"之后、"bye"之前；本机 13.0 秒）、`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace`（宽限 1 秒：
+matchd 以 0 退出、日志说 `1 room(s) aborted`、roomcli 的连接跟着断；10.8 秒）和 `TestSIGTERMDrainsMatchdBeforeItExits`
+（给真进程发 SIGTERM，和 HTTP 那条一样；Windows 上发不了信号所以跳过，本机没跑，CI 上从第 82 次运行起跑）；
+`queue_test.go` 的 `TestStopReleasesThePeopleStillWaiting`（等的人拿到 503、新来的排不上、之后不再开房）和
+`TestStopKeepsTheMatchesAlreadyOpening`（正在开房的那批人照常拿到分配）。变异 `target/hv/mut-matchd-drain.py` 四条全红：
+收场一开始就杀局（红在"排队 503"那一步 —— matchd 已经退了）、收场后还收排队的人、房间不登记（红在 `rooms:0`）、
+把正在开房的人也打发走。
+**没验的**：第二个 Ctrl-C 没有专门的测试（和 battled 同一个做法，`signal.Stop`）；共用一条队（`-queue`）的收场没试过
+（被别的撮合器凑进去、结果还没送回来的那几个人在 matchd 退出时拿到的是连接断开）；`-battle` 模式下 matchd 退出对
+battled 里开着的局没影响这件事没有单独的测试。
+
 ### 多房间的 battle：`core.Battle` + `battled`（2026-12-18 起，`battled` 和 `matchd -battle` 2026-12-20）
 
 §6.5 那个 battle 进程有了第一版：**一个进程、一个游戏端口、多个房间**。两块：

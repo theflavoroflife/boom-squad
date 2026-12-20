@@ -842,7 +842,7 @@ bot 那几刀不碰 `sim`。
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
    `StartBattle` 的 gRPC 形状 2026-12-21 也有了（`battled -grpc` + `matchd -battle grpc://…`），
    几个 battle 进程到了"地址表 + 按负载挑（只数开着的房间）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
-   （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；
+   （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`；matchd 同一天也有了，见 §5「matchd 的优雅收场」）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；
    走队列的 bot 和撮合队列 2026-12-21 起在 CI 里跑在一台真的 `redis:7-alpine` 上（`hosts/internal/testredis`，见 §5「真 Redis」）。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
@@ -1826,6 +1826,22 @@ after another 2s — leaving them to the reconcile loop"。先红（24 秒，"ba
 behind"）、结算的 POST 没有超时（单元那条 32 秒红在"still waiting"；battled 那条靠 `drain` 的上限照样绿）。roomd 一局一进程、
 `Settle` 在 `main` 里同步调，它靠的就是那个超时 —— 没有单独的 roomd 进程级测试（替身 apid 挂住 + roomd，道理同一条单元）。
 
+**matchd 的优雅收场**（2026-12-21，`hosts/matchd/shutdown.go`）：Ctrl-C / SIGTERM 和
+`POST /v1/shutdown`（带服务凭据，回 `{"draining":true,"rooms":N}`；`-dev` 且没给 `-service-token` 时谁都能叫）走同一条路 ——
+不再撮合新的局（新排队的、还在等的都回 503 `matchd is shutting down`；已被 `Take` 拿去开房的人不在此列），开着的
+roomd 子进程打完、结算、自己退了之后进程才以 0 退出，最多等 `-shutdown-grace`（默认 30 秒），到点杀掉（不结算）。
+不直接退的原因：roomd 的 stdout 接在 matchd 的管子上，matchd 一退 roomd 下一次打日志就被 SIGPIPE 带走。
+做法：`roomSet`（登记每个刚 `Start` 的 roomd，`Wait` 等它们；收场开始后 `add` 回 false，调用方把没赶上的房间杀掉、
+给排队的人 503）、`Matcher.Stop`（`stopping` 之后 `Tick` 不再 `Take`、`Enqueue` 回 `ErrShuttingDown`、没被拿走的等的人
+各拿到 503 并从队里拿出来；`Take` 的时候在锁里给 waiter 记 `taken`）、main 里 `net.Listen` + `srv.Serve`，`started` 关上后
+`drain()` 再 `srv.Shutdown`。测试：`TestMatchdDrainsBeforeItExits`（401 / 503 / 局打完才退 / 日志顺序，本机 13.0 秒）、
+`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace`（10.8 秒）、`TestSIGTERMDrainsMatchdBeforeItExits`（Unix；本机没跑，
+CI 上看）、单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestStopKeepsTheMatchesAlreadyOpening`）。先红（404）后绿；
+变异 `target/hv/mut-matchd-drain.py` 四条全红（收场一开始就杀局 → 红在"排队 503"那一步，因为 matchd 已经退了；收场后还收
+排队的人；房间不登记 → 红在 `rooms:0`；把正在开房的人也打发走）。整包本机 218.7 秒绿。
+跳过的：第二个 Ctrl-C 没有专门测试；`-queue` 共用一条队时的收场没试过；`-battle` 模式下 matchd 退出对 battled 里的局
+没有影响这件事没有单独测试。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
@@ -2272,6 +2288,10 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     碰不到它，进程就挂到被杀。两层都要有头：POST 自己带超时（`settleTimeout`），等的那一段也带（再一个宽限）。
     修之前那条进程级测试红在"battled is stuck in shutdown"（24 秒），不是编译错、不是偶发 —— 这种"一直不退"
     的红最值得先写。
+31. **测试正文和 cleanup 不要抢同一个退出通道。** matchd 收场的第一版 `startTracked` 让正文 `<-exited` 读退出状态、
+    cleanup 也 `<-exited` 等进程收尸 —— 正文读完那一个值之后 cleanup 就永远等第二个，整条测试卡到 `-timeout`
+    （5 分钟），goroutine 的栈里只看得到 cleanup。现在正文读 `exited`（带值），cleanup 等 `gone`（`Wait` 之后关上）。
+    另：`go test` 的 `--- FAIL` 那一行要等 cleanup 跑完才打，所以"只有 panic、看不到失败原因"多半是 cleanup 卡住了。
 
 ## 7. 和用户合作的方式
 

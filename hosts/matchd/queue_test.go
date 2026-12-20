@@ -133,3 +133,45 @@ func TestLeaveTakesYouOut(t *testing.T) {
 		t.Errorf("an account that left could not queue again: %v", err)
 	}
 }
+
+// 收场（`Stop`）：还在等的人拿到 ErrShuttingDown，新来的排不上，之后 Tick 不再开房。
+func TestStopReleasesThePeopleStillWaiting(t *testing.T) {
+	m, f, c := newTest(0) // 永远不填 bot：一个人等不到第二个人
+	a, _ := m.Enqueue(61, nil)
+	m.Tick()
+	m.Stop()
+	if r := recv(t, a); !errors.Is(r.err, ErrShuttingDown) {
+		t.Fatalf("the person still waiting got %v, want ErrShuttingDown", r.err)
+	}
+	if _, err := m.Enqueue(62, nil); !errors.Is(err, ErrShuttingDown) {
+		t.Fatalf("queueing after Stop gave %v, want ErrShuttingDown", err)
+	}
+	c.t = c.t.Add(time.Hour)
+	m.Tick()
+	if f.count() != 0 {
+		t.Fatal("a room was opened after Stop")
+	}
+}
+
+// 收场不许动已经被 `Take` 拿去开房的人：他们的房间正在开，分配照常送到。
+func TestStopKeepsTheMatchesAlreadyOpening(t *testing.T) {
+	gate := make(chan struct{})
+	f := &fakeOpen{}
+	m := NewMatcher(2, 0, func(room uint64, seats []Seat) ([]Assignment, error) {
+		<-gate
+		return f.open(room, seats)
+	})
+	a, _ := m.Enqueue(71, nil)
+	b, _ := m.Enqueue(72, nil)
+	m.Tick() // 两个人凑满了一局：Take 拿走了他们，开房卡在 gate 上
+	m.Stop()
+	select {
+	case r := <-a.done:
+		t.Fatalf("a person whose room was being opened was told %v", r.err)
+	default:
+	}
+	close(gate)
+	if ra, rb := recv(t, a), recv(t, b); ra.err != nil || rb.err != nil || ra.a.Seat != 0 || rb.a.Seat != 1 {
+		t.Fatalf("got %+v and %+v, want seats 0 and 1 of the room that was opening", ra, rb)
+	}
+}
