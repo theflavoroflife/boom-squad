@@ -556,7 +556,8 @@ func main() {
 	// 行为：宽限里等不及的话再按一次就直接退。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	sd := &shutdown{m: m, rooms: l.rooms, grace: *shutdownGrace, token: l.service, started: make(chan struct{})}
+	sd := &shutdown{m: m, rooms: l.rooms, grace: *shutdownGrace, token: l.service, since: time.Now(),
+		started: make(chan struct{})}
 	go func() {
 		<-ctx.Done()
 		stop()
@@ -567,6 +568,7 @@ func main() {
 		queue(w, r, m, *dev, *gate)
 	})
 	mux.HandleFunc("/v1/shutdown", sd.request)
+	mux.HandleFunc("/v1/status", sd.status)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		die("%v", err)

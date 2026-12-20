@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -97,6 +99,35 @@ func (e *drainEnv) shutdown(authed bool) (int, string) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
+}
+
+// status 问一次 `GET /v1/status`；`authed` 决定带不带服务凭据。
+func (e *drainEnv) status(authed bool) (int, string) {
+	req, _ := http.NewRequest(http.MethodGet, e.match+"/v1/status", nil)
+	if authed {
+		req.Header.Set("Authorization", "Service "+e.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// statusJSON 带凭据问一次，把答的 JSON 读出来（不是 200 就红）。
+func (e *drainEnv) statusJSON(t *testing.T) map[string]any {
+	t.Helper()
+	code, body := e.status(true)
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/status got %d %s, want 200", code, body)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("GET /v1/status answered %q, not JSON: %v", body, err)
+	}
+	return m
 }
 
 // play 让 roomcli 以 `account` 排队、把那一局打完；它的退出（nil = 正常打完）送进返回的通道。
@@ -180,6 +211,65 @@ func TestMatchdDrainsBeforeItExits(t *testing.T) {
 	bye := strings.Index(out, "shutdown  bye (POST /v1/shutdown)")
 	if began < 0 || closed < began || bye < closed {
 		t.Fatalf("matchd's log does not tell the story (shutdown at %d, room closed at %d, bye at %d):\n%s", began, closed, bye, out)
+	}
+}
+
+// `GET /v1/status` 给编排器和手看：开着的局、在这个进程里等撮合结果的人数、是不是在收场、说的协议版本、
+// 起了多久。凭据和 `/v1/shutdown` 同一条（没带 401）。
+func TestMatchdStatusTellsWhatItIsDoing(t *testing.T) {
+	// 短的宽限：收场开始之后那一局（只有 bot 在打）两秒就被收掉，matchd 退出，roomd 子进程跟着走 ——
+	// Windows 不许删一个还在跑的 exe，TempDir 的清理要等它。
+	e := newDrainEnv(t, "-shutdown-grace", "2s")
+	if code, body := e.status(false); code != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/status without the service credential got %d %s, want 401", code, body)
+	}
+	check := func(want map[string]any) {
+		t.Helper()
+		got := e.statusJSON(t)
+		for k, w := range want {
+			if got[k] != w {
+				t.Fatalf("GET /v1/status says %s=%v, want %v (whole answer %v)", k, got[k], w, got)
+			}
+		}
+		if sim, ok := got["sim_version"].(float64); !ok || sim != float64(worms.SimVersion) {
+			t.Fatalf("GET /v1/status says sim_version=%v, want %d", got["sim_version"], worms.SimVersion)
+		}
+		if up, ok := got["uptime_s"].(float64); !ok || up < 0 || up > 60 {
+			t.Fatalf("GET /v1/status says uptime_s=%v, want a few seconds", got["uptime_s"])
+		}
+	}
+	check(map[string]any{"rooms": float64(0), "waiting": float64(0), "draining": false})
+
+	// 一个人排队：在他被凑进一局之前（1 秒后才补位）状态里能看见他在等；开房之后局数是 1、等的没人了。
+	queued := make(chan int, 1)
+	go func() { code, _ := e.queueAs("21"); queued <- code }()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.statusJSON(t)["waiting"] != float64(1) {
+		if time.Now().After(deadline) {
+			t.Fatal("a person in the queue never showed up in the status")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.c.awaitLog(t, "matchd", `match\s+room 1 on `)
+	<-queued // 排队的那一次 POST 在拿到座位时才返回
+	check(map[string]any{"rooms": float64(1), "waiting": float64(0), "draining": false})
+
+	if code, body := e.shutdown(true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s", code, body)
+	}
+	check(map[string]any{"draining": true})
+
+	// 等它真的退了（宽限到点杀掉那一局之后），roomd 子进程才不在了。
+	select {
+	case err := <-e.exited:
+		if err != nil {
+			t.Fatalf("matchd exited with %v, want 0:\n%s", err, e.c.log("matchd"))
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("matchd did not exit after the shutdown:\n%s", e.c.log("matchd"))
+	}
+	if out := e.c.log("matchd"); !strings.Contains(out, "1 room(s) aborted") {
+		t.Fatalf("matchd's log does not say it aborted the room:\n%s", out)
 	}
 }
 

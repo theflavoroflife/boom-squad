@@ -1716,6 +1716,24 @@ matchd 以 0 退出、日志说 `1 room(s) aborted`、roomcli 的连接跟着断
 （被别的撮合器凑进去、结果还没送回来的那几个人在 matchd 退出时拿到的是连接断开）；`-battle` 模式下 matchd 退出对
 battled 里开着的局没影响这件事没有单独的测试。
 
+### matchd 的 `GET /v1/status`：它现在在干什么（2026-12-21 起）
+
+给编排器和手看的（`hosts/matchd/shutdown.go` 的 `status`）：凭据和 `/v1/shutdown` 同一条（没带 401；`-dev` 且没给
+`-service-token` 时谁都能问），回一行 JSON：
+
+```bash
+curl -s -H "Authorization: Service $(cat service.token)" http://127.0.0.1:7950/v1/status
+{"rooms":1,"waiting":0,"draining":false,"sim_version":3,"uptime_s":42}
+```
+
+`rooms` 是本进程拉起来的、还在跑的 roomd 子进程数（`-battle` 模式下恒为 0 —— 局在 battle 进程里，那边有 `GET /v1/rooms`）；
+`waiting` 是在这个进程里等撮合结果的人数（排着队的 + 刚被拿去开房、还没拿到座位的；共用一条队时别处排的人不算）；
+`draining` 是不是在收场；`sim_version` 是这个宿主说的协议版本（客户端排队带的 `?sim=` 要和它一样 —— 编排器拿它决定把哪一版
+的客户端引过来）；`uptime_s` 起了多久。验的是 `shutdown_test.go` 的 `TestMatchdStatusTellsWhatItIsDoing`（没凭据 401；刚起来
+全零；一个人排队之后 `waiting` 变 1、补位开房之后 `rooms` 变 1 `waiting` 回 0；`POST /v1/shutdown` 之后 `draining` true；
+本机 11.0 秒）。变异 `target/hv/mut-status.py` 四条全红（不验凭据、`waiting` 永远 0、`draining` 永远 false、`sim_version` 报 0）。
+**没验的**：共用一条队时 `waiting` 不含别处的人这件事只有注释、没有测试；还没有编排器真的拿它决定引流。
+
 ### matchd 向 gated / apid 的请求带超时（2026-12-21 起）
 
 要票（`ticket`）、问会话是谁（`whoami`）、记一行开局（`startBattle`）这三类请求都走 `gateDo`：每一次最多等 5 秒

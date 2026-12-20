@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 )
 
 // ErrShuttingDown：收场开始了，不再排队。
@@ -82,7 +84,8 @@ type shutdown struct {
 	m        *Matcher
 	rooms    *roomSet
 	grace    time.Duration
-	token    []byte // 服务凭据；空 = `-dev` 且没给 -service-token，谁都能叫它收场
+	token    []byte    // 服务凭据；空 = `-dev` 且没给 -service-token，谁都能叫它收场
+	since    time.Time // 进程起来的时刻（`/v1/status` 报起了多久）
 	why      string
 	draining atomic.Bool
 	started  chan struct{}
@@ -107,14 +110,44 @@ func (s *shutdown) request(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	if len(s.token) > 0 && r.Header.Get("Authorization") != "Service "+hex.EncodeToString(s.token) {
+	if !s.authorized(r) {
 		logf("shutdown  refused: no service credential")
 		http.Error(w, "a service credential is required", http.StatusUnauthorized)
 		return
 	}
 	s.begin("POST /v1/shutdown")
+	s.writeJSON(w, map[string]any{"draining": true, "rooms": s.rooms.count()})
+}
+
+// status 是 `GET /v1/status`：给编排器和手看的 —— 开着的局、在这个进程里等撮合结果的人数、是不是在
+// 收场、说的协议版本（客户端排队时带的 `?sim=` 要和它一样）、起了多久。凭据和收场同一条。
+// `rooms` 数的是本进程拉起来的 roomd 子进程：`-battle` 模式下局开在 battle 进程里，这里恒为 0（那边有 `/v1/rooms`）。
+func (s *shutdown) status(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		http.Error(w, "a service credential is required", http.StatusUnauthorized)
+		return
+	}
+	s.writeJSON(w, map[string]any{
+		"rooms":       s.rooms.count(),
+		"waiting":     s.m.waiters(),
+		"draining":    s.draining.Load(),
+		"sim_version": worms.SimVersion,
+		"uptime_s":    int(time.Since(s.since).Seconds()),
+	})
+}
+
+// authorized 看服务凭据：没配 `-service-token`（`-dev`）的话谁都能问。
+func (s *shutdown) authorized(r *http.Request) bool {
+	return len(s.token) == 0 || r.Header.Get("Authorization") == "Service "+hex.EncodeToString(s.token)
+}
+
+func (s *shutdown) writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"draining": true, "rooms": s.rooms.count()})
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // drain 等开着的局收场，最多一个宽限；到点就把它们杀掉（那一局不结算，对账的事）。

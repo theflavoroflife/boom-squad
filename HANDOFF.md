@@ -1967,6 +1967,24 @@ battle"；第三条先写成编译不过的样子，改成 `i*0` 才算数）、
 后面那句话，实际红在 `awaitSettle`）。跳过的：gRPC 那条路（`-battle grpc://`）下几局同时开没有测（只有一局的
 `TestMatchdOpensRoomsOnBattledOverGRPC`）；`-race` 没跑。
 
+**matchd 的 `GET /v1/status`**（2026-12-21，`hosts/matchd/shutdown.go` 的 `status` + `queue.go` 的 `waiters`）：编排器和手能看见
+这个 matchd 在干什么 —— `{"rooms":N,"waiting":N,"draining":bool,"sim_version":V,"uptime_s":N}`：开着的 roomd 子进程数、在这个
+进程里等撮合结果的人数（排着队的 + 刚被拿去开房还没拿到座位的；共用一条队时别处排的人不算）、是不是在收场、说的协议版本
+（客户端排队带的 `?sim=` 要和它一样 —— 编排器拿它决定把哪一版的客户端引过来）、起了多久。凭据和 `/v1/shutdown` 同一条
+（`Authorization: Service <hex>`；没带 401；`-dev` 且没给 `-service-token` 时谁都能问）。顺手把 `request` 里的验凭据和写 JSON
+抽成 `authorized` / `writeJSON` 两个方法。先红（404）后绿：`TestMatchdStatusTellsWhatItIsDoing`（本机 11.0 秒）—— 没凭据 401；
+刚起来 rooms 0 / waiting 0 / draining false、`sim_version` 等于 `worms.SimVersion`、`uptime_s` 在 0..60；一个人排队之后 1 秒内
+`waiting` 变 1（他在队里的时候看得见他）、补位开房之后 rooms 1 / waiting 0；`POST /v1/shutdown` 之后 draining true。
+这条测试第一次绿在正文、红在清理（"unlinkat …roomd.exe: Access is denied"）：只有 bot 在打的那一局要跑满 20,000 tick
+（42 秒）才结束，测试先返回、TempDir 先删、roomd.exe 还在跑。改法：这条用 `-shutdown-grace 2s`，收场之后等 matchd 退出
+（宽限到点它杀掉那一局、roomd 子进程跟着走），再核对日志里"1 room(s) aborted"。变异 `target/hv/mut-status.py` 四条全红
+（不验凭据 → 没凭据拿到 200；`waiters` 永远回 0 → "a person in the queue never showed up in the status"；draining 永远 false；
+`sim_version` 报 0 —— 这一条先写成 `0` 编译不过（`worms` 没人用了），改成 `worms.SimVersion - worms.SimVersion` 才算数）。
+`go vet ./hosts/matchd/` 0；收场那几条（`Drains` 13.5 秒、`Aborts` 9.8 秒、`Status` 11.0 秒；SIGTERM 那条 Windows 跳过）绿。
+跳过的：`-battle` 模式下 `rooms` 是不是该报 battled 那边的局数（现在报的是本进程的 roomd 子进程数，`-battle` 时恒为 0 ——
+`/v1/rooms` 才是开出去的局）；共用一条队（`-queue`）时 `waiting` 不含别处的人这件事只有注释、没有测试；编排器真的用它
+决定引流的那一步没有（还没有编排器）。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；

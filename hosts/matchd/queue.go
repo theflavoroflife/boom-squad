@@ -155,6 +155,14 @@ func (m *Matcher) Leave(w *waiter) {
 	m.mu.Unlock()
 }
 
+// waiters 是在这个进程里等撮合结果的人数：排着队的，和刚被拿去开房、还没拿到座位的
+// （`GET /v1/status` 报它）。共用一条队的时候别处排的人不在这个数里。
+func (m *Matcher) waiters() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.waiting)
+}
+
 // Tick 做一轮撮合：能凑满的先凑满；凑不满的话，排在最前的那个人等够了
 // `fillAfter` 就开一局，剩下的席位给 bot。然后把别处开好的局的结果交给在这个
 // 进程里等的人。周期性地调（`main` 里 100 ms 一次）。收场开始之后不再凑新的局
