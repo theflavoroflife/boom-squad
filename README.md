@@ -208,8 +208,8 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
-| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用 |
-| `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST），收场后结算 |
+| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用；`-battle grpc://…` 走 gRPC 的 `StartBattle`（2026-12-21） |
+| `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST；`-grpc` 时同一套也走 gRPC，2026-12-21），收场后结算 |
 | `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
 | `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
 | `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、拉起 bot（本机 `Bots` / 进队列 `QueuedBots`）、种子 / 录像目录、日志 |
@@ -1469,7 +1469,7 @@ match）：
 第 29 条检查两个 `-bot-…=false` 也传到了。
 
 **还是替身的东西**（都写在代码注释里）：多房间 battle 有了第一版（下面
-「多房间的 battle」），但 `StartBattle` 是 HTTP 不是 gRPC；bot 走 Redis Stream 有了（`battled -bot-queue` + `hosts/botworker`，
+「多房间的 battle」），`StartBattle` 的 gRPC 形状 2026-12-21 也有了（下面「`StartBattle` 换成 gRPC」）；bot 走 Redis Stream 有了（`battled -bot-queue` + `hosts/botworker`，
 2026-12-20，下面「bot 走队列」；roomd 自己开房时 bot 还是本机 `exec`）；队列默认在内存里（`matchd` 重启 = 队列清空；`-queue redis://…` 让几个 matchd 共用一条队，2026-12-20，下面「撮合队列放进 Redis」）；未指定地图种子或规则时使用
 golden 开局；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
@@ -1478,6 +1478,11 @@ golden 开局；交给 bot 的席位不还给回来的人
 bot 填房、打到有人赢；`match-takeover` 一个人走了、房间交给 bot、打到有人赢；
 `match-grace` 断开 150 ms 就回来、**不许**被交出去）+ 一条必须红
 （`match-dup`：同一个账号排两次，第二次 `409`）。
+第 54 次 CI 运行（2026-12-20）`match-grace` 红过一次：重连的 Hello 比旧连接的 EOF 先到（客户端一断开
+就拨号，服务端要先从旧连接读到 EOF、再把这件事排进自己的事件队列，谁先到是调度说了算），席位上还挂着
+旧连接，服务端回了一次 `SeatTaken`；客户端把它当可重试的，160 ms 后才坐下，但闸数到了那一次拒绝。
+2026-12-21 起，认票的房间里**同一个账号**的重连顶掉还挂在席位上的旧连接（`core.RoomHost.reclaims`），
+别的账号、不认票的房间、没开局的重连照旧 `SeatTaken` + 重试。
 第 40 条 `match-rules` 检查无效规则在启动时被拒、源文件后续改动不会影响已启动的撮合，
 并验证两位玩家经撮合进入房间后和服务器得到同一个终局哈希。第 27、40 条共用
 同一个录像目录，验证两次启动的撮合器各自开的 1 号房保存为不同文件，且均可独立回放。
@@ -1554,7 +1559,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：`StartBattle` 是 HTTP 不是 gRPC；battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；多个 battle 进程之间怎么分房间没做。
+**还是替身的**：battled 没有优雅收场（Ctrl-C 掐断正在打的局，不结算）；多个 battle 进程之间怎么分房间没做。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 
@@ -1638,6 +1643,34 @@ go run ./hosts/matchd -dev -battle http://127.0.0.1:7851 -service-token service.
 （端到端第一次红在这里）。**没验的**：真 Redis 没跑过（同「bot 走队列」那条）；结果读漏（被 `MAXLEN`
 挤掉之前一直没读）只有设计没有测试；Redis 中途挂掉之后（排队 503、`Tick` 每轮记一条日志、恢复后继续）
 没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 roomd）。
+
+### `StartBattle` 换成 gRPC：`battled -grpc` + `matchd -battle grpc://…`（2026-12-21 起）
+
+OVERVIEW §6.5 里 match → battle 的正式形状。接口在 `proto/battle/v1/battle.proto`（package
+`boom.squad.battle.v1`，service `Battle`：`StartBattle`、`AbortBattle`、`ListRooms`），生成的 Go 代码签在
+仓库里（`hosts/internal/battlepb`，所以 CI 不需要 protoc；改了 proto 才跑 `scripts/gen-proto.sh` 重新生成，
+protoc 和两个插件的位置见 HANDOFF §5）。`battled -grpc host:port` 在 HTTP 控制端口之外再开一个 gRPC 端口，
+两条路都走到同一个 `openRoom`；`matchd -battle grpc://host:port` 选 gRPC（`http://` 还是替身：闸表、测试和
+curl 调试走它）。凭据还是服务凭据，放在 metadata 的 `authorization`（`Service <hex>`）：没有凭据
+`Unauthenticated`，房间号开着 `AlreadyExists`，正文有毛病 `InvalidArgument`（HTTP 那边是 401 / 409 / 400）。
+gRPC 那条路没有 TLS（`insecure`），和 HTTP 一样只在可信网络里跑。依赖：`google.golang.org/grpc v1.74.2`、
+`google.golang.org/protobuf v1.36.6`。
+
+```bash
+go run ./hosts/battled -grpc 127.0.0.1:7852 -service-token service.token -bot-seat target/release/bot-seat &
+go run ./hosts/matchd -dev -battle grpc://127.0.0.1:7852 -service-token service.token \
+    -gate http://127.0.0.1:7900 -listen 127.0.0.1:7950 &
+```
+
+验的是：`hosts/battled/grpc_test.go`（`TestTheControlPlaneSpeaksGRPC`：三个方法没有凭据各是 `Unauthenticated`；
+开一个房间回的地址是游戏端口；没开的号 `NoSuchRoom`；seats 0 → `InvalidArgument`；同一个号再开 →
+`AlreadyExists`；收没开的房间 `aborted=false`、收开着的 `aborted=true`）和 `hosts/matchd/battle_test.go` 的
+`TestMatchdOpensRoomsOnBattledOverGRPC`（和 HTTP 那条同一局：gated + matchd + battled + bot-seat + roomcli
+打完一局，matchd 的日志说 `battle   opening rooms on grpc://…`）。变异（3 条全红）：`StartBattle` 不验凭据、
+房间号开着映射成 `InvalidArgument`、matchd 带了 `grpc://` 却走 HTTP。**中途抓到的**：第一版测试只对
+`ListRooms` 问过"没凭据"，把 `StartBattle` 的凭据检查删掉它照样绿 —— 补成三个方法各问一次。**没验的**：
+TLS / 跨机 gRPC 没跑；`grpcurl` 没试；proto 里的 `seed` / `record` matchd 还用不到（它的开局契约里没有），
+只有 battled 那边认；`-race` 没跑。
 
 ## 账号（M5 第三刀）
 
