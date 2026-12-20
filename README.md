@@ -382,7 +382,9 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 自报对不上"、也没有"少报"（`seat 0 reported`）；`TestCSharpClientRejoinsBattled` 带
 `-rejoin-at 300` 再跑一遍，另外要看到客户端的 `resume   loaded` 和 battled 的
 `seat 0 resumed at tick`。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，
-都跳过（`WORMS_REQUIRE_CSC=1` 时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它，目前只在本机跑：
+都跳过（`WORMS_REQUIRE_CSC=1` 时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它；**2026-12-21 起 CI 的 Windows 列跑
+这几条**（`native x86_64-pc-windows-msvc` 那一列，在桥的冒烟之后：`go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
+`WORMS_REQUIRE_CSC=1`，没有 csc 就是失败）。本机跑：
 
 ```powershell
 $env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -count=1

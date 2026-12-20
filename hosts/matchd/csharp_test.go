@@ -6,7 +6,8 @@ package main
 // 这里用 Roslyn csc（vswhere 找，和 `scripts/unity-bridge-smoke.ps1` 同一条路）把 C# 编成一个
 // 控制台程序，对着真的 gated / matchd / battled 跑一遍，核对最后一行和 roomcli 那条测试同样
 // 的几项。没有 csc、编不了原生 `sim_ffi.dll`、不在 Windows 上，都跳过 —— CI 的闸表作业是
-// Ubuntu，这条目前只在本机跑。
+// Ubuntu，所以在那里是跳过；CI 的 Windows 列（`native x86_64-pc-windows-msvc`）2026-12-21 起
+// 跑这几条（`WORMS_REQUIRE_CSC=1`，没有 csc 就是失败）。
 
 import (
 	"context"

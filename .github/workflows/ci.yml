@@ -142,6 +142,25 @@ jobs:
         shell: pwsh
         run: ./scripts/unity-bridge-smoke.ps1
 
+      # Unity 那一半的联机：C# 客户端（`RoomClient` / `OnlineSession`）对着真的 gated / matchd / battled
+      # 把一局打完的那几条测试，外加 MonoBehaviour 壳的编译检查（拿 UnityEngine 替身编）。只有 Windows 有
+      # csc 和 `sim_ffi.dll`，所以挂在这一列、在桥的冒烟之后（它已经把 `target/unity-bridge/sim_ffi.dll` 编好了）。
+      # matchd 开房要 wasm 版的 sim，补位的 bot 要 `bot-seat`。没有 csc / 没有 wasm = 失败，不是跳过。
+      - uses: actions/setup-go@v5
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        with:
+          go-version: "1.25"
+          cache-dependency-path: go.sum
+      - name: C# client against real servers
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: |
+          cargo build --release -p sim-ffi --target wasm32-unknown-unknown
+          cargo build --release -p bot-seat
+          go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell' -count=1 -v
+        env:
+          WORMS_REQUIRE_CSC: "1"
+          WORMS_REQUIRE_WASM: "1"
+
   wasm:
     name: wasm via wazero (wasip1 + ffi)
     runs-on: ubuntu-latest
