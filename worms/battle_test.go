@@ -19,7 +19,7 @@ import (
 func battleOpener(t *testing.T, mod *simhost.Module, sizes simhost.Sizes) core.RoomOpener {
 	t.Helper()
 	spec := GoldenSpec(sizes.GoldenSeed)
-	return func(rs core.RoomSpec) (core.RoomLogic, core.Recorder, error) {
+	return func(rs core.RoomSpec, _ any) (core.RoomLogic, core.Recorder, error) {
 		logic, err := NewLockstepRoom(testInstance(t, mod, fmt.Sprintf("battle-room-%d", rs.RoomID)), RoomConfig{
 			RoomID: rs.RoomID, Seats: rs.Seats, Spec: spec, MapSeed: sizes.GoldenMapSeed,
 			Ticks: rs.Ticks, Logf: t.Logf})

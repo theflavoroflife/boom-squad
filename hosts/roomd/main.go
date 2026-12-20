@@ -29,6 +29,7 @@ import (
 
 	"gitlab.papegames.com/xingyin/boom-squad/core"
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -230,13 +231,13 @@ func main() {
 	}
 	go accept(ln, host)
 
-	var workers *botworker
+	var workers *roomutil.Bots
 	if len(bots) > 0 {
-		workers = &botworker{exe: *botSeatExe, addr: ln.Addr().String(), room: cfg.RoomID,
-			tickets: bots, preludes: *botPreludes, reply: *botReply, rope: *botRope, nodes: *botNodes}
-		host.OnAbandoned(func(seat int) { workers.spawn(seat, true) })
+		workers = roomutil.NewBots(*botSeatExe, ln.Addr().String(), cfg.RoomID, bots,
+			roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes}, logf)
+		host.OnAbandoned(func(seat int) { workers.Spawn(seat, true) })
 		for s := range fillSeats {
-			workers.spawn(s, false)
+			workers.Spawn(s, false)
 		}
 	}
 
@@ -245,13 +246,17 @@ func main() {
 	if workers != nil {
 		// bot 收到 `Bye` 自己会退。等它们打完收场那几行，免得最后一行
 		// （"server tick=…"）出现在 bot 的输出前面。
-		workers.stop(5 * time.Second)
+		workers.Stop(5 * time.Second)
 	}
 
 	fmt.Printf("server   tick=%d hash=%#016x winner=%d diverged=%d rejects=%d\n",
 		out.Tick, out.Hash, out.Winner, logic.Diverged(), host.Rejects())
 	if *settleURL != "" && *battleID != "" && runErr == nil {
-		settle(*settleURL, *battleID, *serviceTok, out)
+		if cred, err := roomutil.ReadCredential(*serviceTok); err != nil {
+			logf("settle   %s: %v", *battleID, err)
+		} else {
+			roomutil.Settle(logf, *settleURL, *battleID, cred, out)
+		}
 	}
 	if runErr != nil {
 		die("the match failed: %v", runErr)

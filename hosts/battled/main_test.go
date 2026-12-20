@@ -1,0 +1,343 @@
+package main
+
+// battled 的两条端到端：
+//
+//  1. 控制接口：一个进程开两个房间、拒掉不认识的房间号、收掉其中一个；没有服务凭据的
+//     请求 401。
+//  2. 一局两个 bot 的对战：打完之后录像落在 -record-dir、结算报到 apid（替身），报上去的
+//     哈希和那份录像放出来的哈希是同一个数。
+//
+// 分流本身（按 Hello 里的房间号、带票的连接、Hello 之前的废话）在 `worms/battle_test.go`。
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
+)
+
+// testBattle 是一个起好的 battled：游戏端口和控制端口各一个，服务凭据在 `token`。
+type testBattle struct {
+	dir     string
+	game    string
+	control string
+	token   string
+	log     string
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// newTestBattle 编 battled、起它，等到控制接口应答。`args` 接在默认参数后面。
+func newTestBattle(t *testing.T, args ...string) *testBattle {
+	t.Helper()
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	bin := filepath.Join(dir, "battled"+exe)
+	build := exec.Command("go", "build", "-o", bin, "./hosts/battled")
+	build.Dir = root
+	if msg, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build battled: %v\n%s", err, msg)
+	}
+	var key [16]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		t.Fatal(err)
+	}
+	b := &testBattle{dir: dir, game: freeAddr(t), control: freeAddr(t),
+		token: hex.EncodeToString(key[:]), log: filepath.Join(dir, "battled.log")}
+	tokenFile := filepath.Join(dir, "service.token")
+	if err := os.WriteFile(tokenFile, []byte(b.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.Create(b.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, append([]string{"-listen", b.game, "-control", b.control, "-service-token", tokenFile}, args...)...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("cannot start battled: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = log.Close()
+	})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		code, _ := b.call(t, http.MethodGet, "/v1/rooms", "", true)
+		if code == http.StatusOK {
+			return b
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("battled's control port never answered:\n%s", b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (b *testBattle) output() string {
+	raw, _ := os.ReadFile(b.log)
+	return string(raw)
+}
+
+// call 发一次控制请求，回状态码和正文。连不上回 0（进程还没起来、或者已经退了）。
+func (b *testBattle) call(t *testing.T, method, path, body string, authed bool) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://"+b.control+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authed {
+		req.Header.Set("Authorization", "Service "+b.token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw)
+}
+
+// start 开一个房间，要它成功。
+func (b *testBattle) start(t *testing.T, body string) string {
+	t.Helper()
+	code, out := b.call(t, http.MethodPost, "/v1/room/start", body, true)
+	if code != http.StatusOK {
+		t.Fatalf("start %s: %d %s\n%s", body, code, out, b.output())
+	}
+	var got struct{ Addr string }
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got.Addr == "" {
+		t.Fatalf("start answered %q, want an address", out)
+	}
+	return got.Addr
+}
+
+// rooms 等到开着的房间号正好是 `want`（或者超时）。
+func (b *testBattle) rooms(t *testing.T, want ...uint64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var got []uint64
+	for {
+		code, out := b.call(t, http.MethodGet, "/v1/rooms", "", true)
+		var r struct{ Rooms []uint64 }
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatalf("rooms answered %d %q\n%s", code, out, b.output())
+		}
+		got = r.Rooms
+		if fmt.Sprint(got) == fmt.Sprint(want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("open rooms = %v, want %v\n%s", got, want, b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func botSeatPath() string {
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	return filepath.Join(simhost.RepoRoot(), "target", "release", "bot-seat"+exe)
+}
+
+// 一条连接说它要房间 8：battle 回 `Reject(NoSuchRoom)`。房间 8 没开，所以 Hello 里
+// 其余的字段是什么都无所谓。
+func (b *testBattle) probeRoom(t *testing.T, room uint64) wire.RejectReason {
+	t.Helper()
+	raw, err := net.DialTimeout("tcp", b.game, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	c := wire.NewConn(raw)
+	if err := c.Send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHello,
+		Payload: worms.Hello{Room: room, Seat: 0}.Encode()}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Recv()
+	if err != nil {
+		t.Fatalf("battled closed the connection without a word: %v", err)
+	}
+	if f.Type != wire.MsgReject {
+		t.Fatalf("battled answered a Hello for room %d with %s, want Reject", room, f.Type)
+	}
+	r, err := wire.ParseReject(f.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestControlStartsListsAndAbortsRooms(t *testing.T) {
+	b := newTestBattle(t)
+	if code, _ := b.call(t, http.MethodPost, "/v1/room/start", `{"room":7,"seats":1,"ticks":60}`, false); code != http.StatusUnauthorized {
+		t.Fatalf("a start without the service credential got %d, want 401", code)
+	}
+	if code, _ := b.call(t, http.MethodPost, "/v1/room/start", `{"room":7}`, true); code != http.StatusBadRequest {
+		t.Fatalf("a start with no seats got %d, want 400", code)
+	}
+
+	b.start(t, `{"room":7,"seats":1,"ticks":60}`)
+	if code, _ := b.call(t, http.MethodPost, "/v1/room/start", `{"room":7,"seats":1,"ticks":60}`, true); code != http.StatusConflict {
+		t.Fatalf("starting room 7 a second time got %d, want 409", code)
+	}
+	b.rooms(t, 7)
+	if r := b.probeRoom(t, 8); r != wire.RejectNoSuchRoom {
+		t.Fatalf("a Hello for room 8 was rejected as %s, want NoSuchRoom", r)
+	}
+
+	b.start(t, `{"room":9,"seats":2,"ticks":60}`)
+	b.rooms(t, 7, 9)
+	if code, out := b.call(t, http.MethodPost, "/v1/room/abort?room=7", "", true); code != http.StatusOK || !strings.Contains(out, "true") {
+		t.Fatalf("aborting room 7 got %d %s", code, out)
+	}
+	b.rooms(t, 9)
+	if _, out := b.call(t, http.MethodPost, "/v1/room/abort?room=7", "", true); strings.Contains(out, "true") {
+		t.Fatalf("aborting room 7 a second time says it aborted something: %s", out)
+	}
+}
+
+// 一个席位开局是人坐的：它的 bot 票只是备着（席位被放弃时才用），开局不许有 bot
+// 坐下去 —— 否则人拿着 matchd 给的票进来，看到的是 `Reject(SeatTaken)`。
+func TestOnlyTheFillSeatsGetABotAtTheStart(t *testing.T) {
+	if _, err := os.Stat(botSeatPath()); err != nil {
+		if os.Getenv("WORMS_REQUIRE_WASM") != "" {
+			t.Fatal("bot-seat is missing; build it with: cargo build --release -p bot-seat")
+		}
+		t.Skip("bot-seat is missing; build it with: cargo build --release -p bot-seat")
+	}
+	b := newTestBattle(t, "-bot-seat", botSeatPath())
+	b.start(t, `{"room":7,"seats":2,"ticks":60,"bots":[{"seat":0},{"seat":1,"fill":true}]}`)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(b.output(), "botworker seat 1: started") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if out := b.output(); !strings.Contains(out, "botworker seat 1: started") {
+		t.Fatalf("the bot filling seat 1 never started:\n%s", out)
+	}
+	if out := b.output(); strings.Contains(out, "botworker seat 0: started") {
+		t.Fatalf("a bot sat down on seat 0, which a person holds:\n%s", out)
+	}
+}
+
+func TestAMatchOfBotsIsRecordedAndSettled(t *testing.T) {
+	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
+		if _, err := os.Stat(p); err != nil {
+			msg := filepath.ToSlash(p) + " is missing; build it with: " +
+				"cargo build --release -p sim-ffi --target wasm32-unknown-unknown " +
+				"&& cargo build --release -p bot-seat"
+			if os.Getenv("WORMS_REQUIRE_WASM") != "" {
+				t.Fatal(msg)
+			}
+			t.Skip(msg)
+		}
+	}
+	// 替身 apid：只记下结算那一次的参数，回 200。
+	var mu sync.Mutex
+	var settles []url.Values
+	apid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, "no credential", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		settles = append(settles, r.URL.Query())
+		mu.Unlock()
+		_, _ = io.WriteString(w, "settled")
+	}))
+	t.Cleanup(apid.Close)
+
+	records := filepath.Join(t.TempDir(), "records")
+	b := newTestBattle(t, "-record-dir", records, "-bot-seat", botSeatPath(), "-hz", "480")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":2,"ticks":20000,"battle_id":"b1","settle":%q,
+		"bots":[{"seat":0,"fill":true},{"seat":1,"fill":true}]}`, apid.URL))
+	// 这个 battled 没带 -ticket-key：房间不认身份，bot 不带票坐下。
+
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		mu.Lock()
+		n := len(settles)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("battled never settled b1:\n%s", b.output())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	mu.Lock()
+	q := settles[0]
+	mu.Unlock()
+	if q.Get("battle") != "b1" {
+		t.Fatalf("settled battle %q, want b1", q.Get("battle"))
+	}
+	if w := q.Get("winner"); w != "0" && w != "1" {
+		t.Fatalf("the bots' match ended on winner=%s — nobody won, it just ran out of ticks:\n%s", w, b.output())
+	}
+	b.rooms(t)
+
+	file := filepath.Join(records, "b1.wrpl")
+	replay, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("the recording is missing: %v\n%s", err, b.output())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	mod, err := simhost.Load(ctx, simhost.DefaultWasmPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod.Close(context.Background())
+	in, err := mod.Instance(ctx, "replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := worms.ReplayOutcome(in, replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprintf("0x%016x", out.Hash) != q.Get("hash") {
+		t.Fatalf("the recording replays to %#016x, battled settled %s", out.Hash, q.Get("hash"))
+	}
+	if tick, _ := strconv.ParseUint(q.Get("tick"), 10, 32); out.Tick != uint32(tick) {
+		t.Fatalf("the recording replays to tick %d, battled settled %s", out.Tick, q.Get("tick"))
+	}
+}

@@ -159,6 +159,21 @@ func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000",
 		"-bot-nodes", "900", "-api", c.api)
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
+	// TempDir 的清理排在所有 cleanup 之后。在那之前先等每一局 roomd 都退了：收场之后
+	// 它还要等 bot 退（最多 5 秒），而 Windows 不许删一个正在跑的 exe —— 否则清理
+	// TempDir 会红在和被测的东西无关的地方。这条 cleanup 最后登记，所以在杀掉 matchd
+	// （roomd 的父进程）的那些之前跑。
+	t.Cleanup(func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			opened := len(regexp.MustCompile(`match\s+room \d+ on `).FindAllString(c.log("matchd"), -1))
+			closed := len(regexp.MustCompile(`match\s+room \d+ closed: `).FindAllString(c.log("matchd"), -1))
+			if closed >= opened {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	return c
 }
 
@@ -712,6 +727,8 @@ func TestSettleRetriesWhenApidIsDown(t *testing.T) {
 	}
 	c.awaitLog(t, "matchd", `settle\s+\S+: attempt 1 failed: 503 Service Unavailable try again \(retrying in 1s\)`)
 	c.awaitLog(t, "matchd", `settle\s+\S+: settled \(winner seat -?\d+\)`)
+	// 等 roomd 自己退干净再让 TempDir 收走它的可执行文件（Windows 不许删正在跑的 exe）。
+	c.awaitLog(t, "matchd", `room 1 closed: exit 0`)
 }
 
 func TestSettleDoesNotRetryARefusal(t *testing.T) {
@@ -730,6 +747,8 @@ func TestSettleDoesNotRetryARefusal(t *testing.T) {
 	if _, settles := c.calls(); len(settles) != 1 {
 		t.Fatalf("apid recorded %d settles after a refusal, want 1: %v", len(settles), settles)
 	}
+	// 同上：等 roomd 退了再收 TempDir。
+	c.awaitLog(t, "matchd", `room 1 closed: exit 0`)
 }
 
 func atoi(t *testing.T, s string) int {

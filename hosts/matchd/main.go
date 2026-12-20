@@ -9,11 +9,16 @@
 // 断了多久；而 bot 要用的票，matchd 在开局时就一次性给了（§6.4 开局契约
 // "一次性、不可变地交给 battle"）。
 //
-// ## 替身
+// ## 两种开法
 //
-// §6.5 的 `match → battle` 是一次 gRPC `StartBattle`，打到一个多房间的
-// battle 进程上。这里是**一局一个 roomd 子进程**，开局契约走命令行参数。
-// 接口的形状一样（"开一局：这些席位、这些票"），实现是替身。
+// 不带 `-battle`：§6.5 的 `match → battle` 的**替身** —— 一局一个 roomd 子进程，
+// 开局契约走命令行参数。
+//
+// 带 `-battle http://…`：开房的是另一个进程（`hosts/battled`），开局契约是
+// 一次带服务凭据的 HTTP POST。接口的形状一样（"开一局：这些席位、这些票"）；
+// §6.5 里那是一次 gRPC `StartBattle`，这里是它的首个实现。
+// 速率、wasm、规则文件、录像目录、bot 的搜索开关都是**那一边**的启动参数 ——
+// 撮合器只说这一局是谁、多少 tick、什么种子、报给谁。
 //
 // ## 跑法
 //
@@ -84,28 +89,88 @@ type launcher struct {
 	recordDir   string
 	workDir     string
 	nextPort    atomic.Int64
-	// service 是向 gated 要 **bot** 票的凭据（账号模式）。nil = `-dev` 模式：
-	// gated 谁问就给谁签，matchd 直接报账号号码。
+	// battle 非空 = 房间由那个 battle 服务开（`-battle`，见 battle.go）；
+	// 空 = 一局一个 roomd 子进程。
+	battle string
+	dev    bool
+	// service 是服务凭据：账号模式下向 gated 要 **bot** 票用它，`-battle` 下向
+	// battle 证明"我是撮合器"也用它。nil = `-dev` 且不带 `-battle`：gated 谁问
+	// 就给谁签，matchd 直接报账号号码。
 	service     []byte
 	serviceFile string
 	// api 是结算服务（apid）。空 = 不结算：开局不记 battle_record，房间收场也不报。
 	api string
 }
 
+// seating 是开局那一刻定下来的东西（§6.4 开局契约）：对局号、每个席位的 bot 票、
+// 人的席位各自的票。两种开法（roomd 子进程 / battle 服务）都从它出发。
+type seating struct {
+	battle string       // battle_id：全局唯一（房间号在 matchd 重启之后会从 1 再数一遍）
+	bots   [][]byte     // 每个席位一张 bot 票
+	human  []Assignment // 人的席位：席位号和票；开局就是 bot 的席位是零值
+	fill   []int        // 开局就坐着的 bot 席位
+	who    []string     // 日志用：每个席位是谁
+}
+
+// seat 向 gated 要这一局的每一张票。matchd **不持有私钥** —— 签票只有 gate 能做。
+func (l *launcher) seat(room uint64, seats []Seat) (*seating, error) {
+	var nonce [6]byte
+	_, _ = rand.Read(nonce[:])
+	s := &seating{battle: fmt.Sprintf("b%d-%d-%x", time.Now().Unix(), room, nonce),
+		bots: make([][]byte, len(seats)), human: make([]Assignment, len(seats))}
+	for seat, person := range seats {
+		// 每个席位都要一张 bot 票：开局就是 bot 的席位用它坐下，人的席位
+		// 在被放弃时由 bot 拿它接手（房间要求每个席位都有）。
+		bt, err := l.botTicket(botAccount(room, seat), room, seat)
+		if err != nil {
+			return nil, err
+		}
+		s.bots[seat] = bt
+		if person.Account == 0 {
+			s.fill = append(s.fill, seat)
+			s.who = append(s.who, "bot")
+			continue
+		}
+		t, err := l.humanTicket(person, room, seat)
+		if err != nil {
+			return nil, err
+		}
+		s.human[seat] = Assignment{Room: room, Seat: seat, Ticket: t}
+		s.who = append(s.who, strconv.FormatUint(person.Account, 10))
+	}
+	return s, nil
+}
+
+// record 在开局之前向 apid 记一行 'running'（§17.9 第 2 步）。不结算时什么都不做。
+func (l *launcher) record(s *seating, seats []Seat) error {
+	if l.api == "" {
+		return nil
+	}
+	// 插不进去就不开这一局 —— 一局开了却没有记录，它的结果就无处可结算。
+	ids := make([]string, len(seats))
+	for i, p := range seats {
+		ids[i] = strconv.FormatUint(p.Account, 10)
+	}
+	return l.startBattle(s.battle, strings.Join(ids, ","))
+}
+
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
+// 带了 `-battle` 的话房间不在这儿起（`openRemote`）。
 func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
+	if l.battle != "" {
+		return l.openRemote(room, seats)
+	}
+	s, err := l.seat(room, seats)
+	if err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(l.workDir, fmt.Sprintf("room-%d", room))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	port := l.nextPort.Add(1) - 1
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	// battle_id 要全局唯一（房间号在 matchd 重启之后会从 1 再数一遍）。
-	var nonce [6]byte
-	_, _ = rand.Read(nonce[:])
-	battle := fmt.Sprintf("b%d-%d-%x", time.Now().Unix(), room, nonce)
 
-	out := make([]Assignment, len(seats))
 	args := []string{"-listen", addr, "-room", strconv.FormatUint(room, 10),
 		"-seats", strconv.Itoa(l.seats), "-hz", strconv.Itoa(l.hz),
 		"-ticks", strconv.FormatUint(uint64(l.ticks), 10), "-ticket-key", l.ticketKey,
@@ -120,7 +185,7 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 		args = append(args, "-rules", l.rulesPath)
 	}
 	if l.recordDir != "" {
-		args = append(args, "-record", filepath.Join(l.recordDir, battle+".wrpl"))
+		args = append(args, "-record", filepath.Join(l.recordDir, s.battle+".wrpl"))
 	}
 	if l.abandon > 0 {
 		args = append(args, "-abandon-after", l.abandon.String())
@@ -143,48 +208,31 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.botNodes != 0 {
 		args = append(args, "-bot-nodes", strconv.FormatUint(uint64(l.botNodes), 10))
 	}
-	var fill []string
-	var who []string
-	for seat, person := range seats {
-		// 每个席位都要一张 bot 票：开局就是 bot 的席位用它坐下，人的席位
-		// 在被放弃时由 bot 拿它接手（`roomd -abandon-after` 要求每个席位都有）。
-		bt, err := l.botTicket(botAccount(room, seat), room, seat)
-		if err != nil {
-			return nil, err
-		}
+	for seat, bt := range s.bots {
 		f := filepath.Join(dir, fmt.Sprintf("bot%d.ticket", seat))
 		if err := os.WriteFile(f, bt, 0o600); err != nil {
 			return nil, err
 		}
 		args = append(args, "-bot", fmt.Sprintf("%d=%s", seat, f))
-		if person.Account == 0 {
-			fill = append(fill, strconv.Itoa(seat))
-			who = append(who, "bot")
-			continue
-		}
-		t, err := l.humanTicket(person, room, seat)
-		if err != nil {
-			return nil, err
-		}
-		out[seat] = Assignment{Addr: addr, Room: room, Seat: seat, Ticket: t}
-		who = append(who, strconv.FormatUint(person.Account, 10))
 	}
-	if len(fill) > 0 {
+	if len(s.fill) > 0 {
+		fill := make([]string, len(s.fill))
+		for i, seat := range s.fill {
+			fill[i] = strconv.Itoa(seat)
+		}
 		args = append(args, "-fill", strings.Join(fill, ","))
 	}
+	if err := l.record(s, seats); err != nil {
+		return nil, err
+	}
 	if l.api != "" {
-		// §17.9 第 2 步：开局之前插一行 'running'。插不进去就不开这一局 ——
-		// 一局开了却没有记录，它的结果就无处可结算。
-		ids := make([]string, len(seats))
-		for i, p := range seats {
-			ids[i] = strconv.FormatUint(p.Account, 10)
-		}
-		if err := l.startBattle(battle, strings.Join(ids, ",")); err != nil {
-			return nil, err
-		}
-		args = append(args, "-battle-id", battle, "-settle", l.api, "-service-token", l.serviceFile)
+		args = append(args, "-battle-id", s.battle, "-settle", l.api, "-service-token", l.serviceFile)
 	}
 
+	out := append([]Assignment(nil), s.human...)
+	for i := range out {
+		out[i].Addr = addr
+	}
 	cmd := exec.Command(l.roomd, args...)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -194,7 +242,7 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("cannot start %s: %w", l.roomd, err)
 	}
-	logf("match    room %d on %s, seats %v", room, addr, who)
+	logf("match    room %d on %s, seats %v", room, addr, s.who)
 	go func() {
 		relay(fmt.Sprintf("room %d   | ", room), pipe)
 		err := cmd.Wait()
@@ -255,7 +303,7 @@ func (l *launcher) botTicket(account, room uint64, seat int) ([]byte, error) {
 	url := fmt.Sprintf("%s/v1/ticket?account=%d&room=%d&seat=%d&takeover=1&ttl=%d",
 		l.gate, account, room, seat, int64(BotTicketTTL/time.Second))
 	auth := ""
-	if l.service != nil {
+	if !l.dev {
 		auth = "Service " + hex.EncodeToString(l.service)
 	}
 	return ticket(url, auth)
@@ -290,6 +338,10 @@ func main() {
 	gate := flag.String("gate", "http://127.0.0.1:7900", "where gated signs tickets")
 	ticketKey := flag.String("ticket-key", "", "the gate's public key file, passed on to every room")
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
+	battle := flag.String("battle", "",
+		"open rooms on this battle service's control port (http://…) instead of starting roomd "+
+			"processes; matchd must present -service-token to it, and the rate, wasm, rules, "+
+			"recordings and bot options are that service's own flags")
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
 	botPreludes := flag.Bool("bot-preludes", true,
@@ -315,17 +367,32 @@ func main() {
 	dev := flag.Bool("dev", false,
 		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
 			"queueing needs a session and bot tickets need -service-token")
-	serviceTok := flag.String("service-token", "", "the credential for bot tickets (gated -gen-service-token)")
+	serviceTok := flag.String("service-token", "",
+		"the service credential (gated -gen-service-token): bot tickets in the account mode, "+
+			"and -battle opens rooms only for a matcher that presents it")
 	api := flag.String("api", "",
 		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
 	}
-
-	for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
-		if v == "" {
-			die("%s is required", name)
+	if *ticks > uint(^uint32(0)) {
+		die("-ticks must fit in 32 bits")
+	}
+	if *battle != "" {
+		// 速率、wasm、规则、录像目录都是那一边的启动参数：这里给了也不会被用到，
+		// 安静忽略的话，一个以为设了录像目录的 matchd 会在对账时找不到录像。
+		for name, v := range map[string]string{"-rules": *rules, "-record-dir": *recordDir, "-wasm": *wasm} {
+			if v != "" {
+				die("%s is the battle's own flag when -battle is given (see battled)", name)
+			}
+		}
+		*battle = strings.TrimRight(*battle, "/")
+	} else {
+		for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
+			if v == "" {
+				die("%s is required", name)
+			}
 		}
 	}
 	var rulesText []byte
@@ -352,9 +419,12 @@ func main() {
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
 		botSeat: *botSeat, botPreludes: *botPreludes, botReply: *botReply, botRope: *botRope, botNodes: *botNodes,
 		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
-		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work}
+		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work, battle: *battle, dev: *dev}
 	if l.recordDir != "" {
 		logf("record  saving completed rooms to %s", l.recordDir)
+	}
+	if l.battle != "" {
+		logf("battle   opening rooms on %s", l.battle)
 	}
 	if *rules != "" {
 		// 房间共用启动时校验过的原文，源文件修改只在 matchd 重启后生效。
@@ -366,9 +436,15 @@ func main() {
 		logf("rules    %s validated for every room", *rules)
 	}
 	l.nextPort.Store(int64(*portBase))
-	if !*dev {
+	// 凭据：账号模式要它签 bot 票；`-battle` 下连 `-dev` 也要它 —— battle 只替
+	// 拿得出凭据的撮合器开房，和排队的信不信 `?account=` 无关。
+	if !*dev || *battle != "" {
+		why := "bot tickets need it"
+		if *battle != "" {
+			why = "the battle opens rooms only for a matcher that presents it"
+		}
 		if *serviceTok == "" {
-			die("without -dev, -service-token is required (bot tickets need it)")
+			die("-service-token is required: %s", why)
 		}
 		raw, err := os.ReadFile(*serviceTok)
 		if err != nil {
@@ -378,6 +454,8 @@ func main() {
 			die("-service-token: not hex")
 		}
 		l.serviceFile = *serviceTok
+	}
+	if !*dev {
 		l.api = *api
 	} else {
 		logf("WARNING  -dev: queueing trusts ?account=N — anyone can queue as anyone")

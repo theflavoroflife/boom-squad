@@ -26,9 +26,19 @@ type Battle struct {
 	helloRoom func(payload []byte) (room uint64, ok bool)
 	open      RoomOpener
 	logf      func(string, ...any)
+	// Clock 给一个房间造时钟。参数是这个游戏的原生频率（sim 报的那个）；默认就按
+	// 它走。要不限速（闸用）或者别的频率，在第一个 `Start` 之前换掉它。
+	Clock func(nativeHz int) TickDriver
 
 	mu    sync.Mutex
 	rooms map[uint64]*battleRoom
+}
+
+func (b *Battle) clock(hz int) TickDriver {
+	if b.Clock != nil {
+		return b.Clock(hz)
+	}
+	return NewLockstepDriver(hz)
 }
 
 // RoomOpener 为一个房间造"游戏的那一半"：`RoomLogic` 和它的录像。
@@ -37,7 +47,10 @@ type Battle struct {
 // 该写到哪。它在 `Start` 的调用方那个 goroutine 里跑，所以可以慢（起一个
 // wazero 实例是几十毫秒的事）—— 慢的代价由 `Start` 的调用方承担，而 `Join`
 // 的路径不经过它。
-type RoomOpener func(spec RoomSpec) (logic RoomLogic, rec Recorder, err error)
+//
+// `arg` 是 `StartRequest.Arg` 原样过来：`core` 不知道一个宿主开房还要带什么
+// （录像叫什么、种子是几），所以它一个字段都不替宿主定义。
+type RoomOpener func(spec RoomSpec, arg any) (logic RoomLogic, rec Recorder, err error)
 
 // ErrRoomExists 是"这个房间号已经开着了"。
 var ErrRoomExists = errors.New("core: that room is already open")
@@ -47,6 +60,8 @@ type StartRequest struct {
 	// Spec 是这一局的规格。`TicketKey` 由 `Battle` 自己填（它那把钥匙对每个
 	// 房间都是同一把），调用方给的会被换掉。
 	Spec RoomSpec
+	// Arg 是宿主自己的开房参数，原样交给 `RoomOpener`（见那里）。
+	Arg any
 	// OnAbandoned 见 `RoomHost.OnAbandoned`：在房间那个 goroutine 里调，不许阻塞。
 	OnAbandoned func(seat int)
 	// OnDone 在这一局收场**之后**调一次：房间已经从 `Rooms()` 里撤掉了，所以
@@ -88,12 +103,12 @@ func (b *Battle) Start(ctx context.Context, req StartRequest) error {
 		return fmt.Errorf("core: room %d: %w", id, ErrRoomExists)
 	}
 	req.Spec.TicketKey = b.ticketKey
-	logic, rec, err := b.open(req.Spec)
+	logic, rec, err := b.open(req.Spec, req.Arg)
 	if err != nil {
 		return fmt.Errorf("core: opening room %d: %w", id, err)
 	}
 	// 时钟按这个游戏的频率走：battle 上跑的都是真人对局，不限速的那条路是闸用的。
-	host, err := NewRoomHost(req.Spec, logic, NewLockstepDriver(logic.Caps().TickHz), rec, b.logf)
+	host, err := NewRoomHost(req.Spec, logic, b.clock(logic.Caps().TickHz), rec, b.logf)
 	if err != nil {
 		_ = logic.Close()
 		return err
