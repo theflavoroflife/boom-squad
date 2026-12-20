@@ -374,7 +374,8 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 （见下面「Unity 场景里的壳」）外面的一层薄壳，主循环就是 Unity 主循环的缩影：`Begin()` 之后
 每 16 ms（`-frame-ms`，默认 60 FPS）`Frame()` 一次；连续 10 秒一条服务端帧都没收到就红
 （`StalledException`），不等测试超时。`-rejoin-at T` 在本地 tick 走到 T 的那一帧调一次
-`Reconnect`。`hosts/matchd` 的
+`Reconnect`；`-begin async` 把登录 + 排队放到后台线程上（`OnlineSession.BeginAsync`，重连那条测试走的就是它）。
+`hosts/matchd` 的
 `TestCSharpClientPlaysAMatchOnBattled` 用 Roslyn csc（vswhere 找，和桥的冒烟同一条路）把它
 编出来，对着账号模式的 gated + matchd + battled 跑一遍，核对 rejects=0、winner 0/1、
 7 个回合边界全比过、终局哈希和 battled 自己算的一样、battled 的日志里没有一条"客户端
@@ -442,7 +443,9 @@ UI、相机还没有）；
 
 一局联机的流程从冒烟程序里抽成了 `OnlineSession.cs`（纯 C#，不碰 UnityEngine）：
 `Begin()` 登录、排队、握手、拿剧本（默认 golden 剧本里属于自己席位的输入，`PickScript` 可换）、
-`Ready`、起收帧线程；`Frame()` **每帧调一次** —— `Room.Pump`、10 秒没有服务端帧就
+`Ready`、起收帧线程；`BeginAsync()` 是同一件事放到一条后台线程上（Unity 的 `Start` 里用它，不挡
+开始那一帧）：`State` 从 Idle 走到 Running 之后 `Frame()` 才开始做事，没跑起来就是 Failed、原因在
+`Error` 里；`Frame()` **每帧调一次** —— `Room.Pump`、10 秒没有服务端帧就
 `StalledException`（连接死了或房间卡住了）、`RejoinAt` 到点了 `Reconnect`、`Bye` 之后把冒烟原来
 那几条断言再过一遍（比过的边界数 = 服务端说的、意图都发到了、没有 Reject），`State` 走到
 `Finished`（`Passed`）或 `Failed`（`Error`）；`Summary` 是收场那一行（`seat= tick= hash= winner=
@@ -455,9 +458,9 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
-- `BoomSquadRunner`：`Start` → `Begin()`（**同步的**：登录和排队两次 HTTP 会卡住开始那一帧，撮合到之前
-  排队那次不返回），`Update` → `Frame()`，然后让画画的同步一下，`OnDestroy` → `Dispose()`；左上角
-  一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / playerName
+- `BoomSquadRunner`：`Start` → `BeginAsync()`（登录和排队两次 HTTP 在后台线程上，不挡开始那一帧；
+  `State` 还是 Idle 的时候 `Update` 什么都不画），`Update` → `Frame()`，然后让画画的同步一下，
+  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / playerName
   （默认 `127.0.0.1:7900` / `:7950`，就是 `scripts/dev-match.sh` 起的那两个口），两个画画的组件可以不挂。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
@@ -481,12 +484,16 @@ Play。一个人排队的话 10 秒后对面坐进来一个 bot，打到分出�
 记到了 `TerrainCarved`（golden 有炮弹挖地形）、没装过快照就不许说 dirty，重连那一局装了快照必须说
 dirty，`no-carved-record` / `carved-dirty-never` 两条变异红（`target/hv/mut-csharp.py`）；编译检查
 （`target/hv/mut-shell.py`）—— `Sync` 多传一个参数 → CS1501、`Phase` 拼错 → CS0117、`texture.Apple` →
-CS1061、把 `WormView` 当坐标传 → CS1503，四条红。
+CS1061、把 `WormView` 当坐标传 → CS1503，四条红。不挡主线程的 Begin：重连那一局走的是 `-begin async`，
+`TestCSharpAsyncBeginFailureIsReported` 对着一个没人听的 gate 要求几秒内以退出码 2 结束（不是等到 60 秒的
+Idle 兜底）；不起那条线程、吞掉后台线程上的异常两条变异红（`target/hv/mut-csharp.py`）—— 都是 State 停在
+Idle、60 秒的兜底把它判成"卡住"。
 
 没验的：**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
 照手册手写的，我要是把 Unity 的签名也记错了，替身和代码会一起错、检查照样绿；画面（地形上下翻得对不对、
-虫子在哪、相机看到什么）一概没看过。`Begin()` 在主线程上同步登录 + 排队，真做客户端要挪到别的线程或
-换成 `UnityWebRequest`；`TerrainPainter` 在主线程上读地形（第一帧和重连后是整张图，其余每帧只有挖掉的
+虫子在哪、相机看到什么）一概没看过。`BeginAsync` 里 `Dispose` 恰好撞上 `Begin` 还在跑的那条路没处理
+（对象销毁时后台线程还在排队，它会继续把房间连上，到进程退出为止）；`State` 上的 `volatile` 去掉测不出
+（竞态）；`TerrainPainter` 在主线程上读地形（第一帧和重连后是整张图，其余每帧只有挖掉的
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）。
 

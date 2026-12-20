@@ -36,8 +36,14 @@ func TestCSharpClientPlaysAMatchOnBattled(t *testing.T) {
 // 300 是试出来的：实测重连的空档只有 1–4 个 tick（480 Hz 下一次握手加一份 531 KB 的快照是几毫秒），而这一局
 // 的七个回合边界没有一个落在 300 附近的几个 tick 里 —— 真落进去的话客户端少报一个边界，下面"少报"那条断言
 // 会红，而它红的原因和重连本身无关。
+//
+// 这一局还走的是 `-begin async`：登录 + 排队在线程池那条后台线程上（`OnlineSession.BeginAsync`，Unity 的 `Start`
+// 里用的就是它 —— 不挡主线程），主循环从 Idle 开始转，`State` 走到 Running 之后才开始 `Frame`。
 func TestCSharpClientRejoinsBattled(t *testing.T) {
-	out, c := csharpSmoke(t, "-rejoin-at", "300")
+	out, c := csharpSmoke(t, "-rejoin-at", "300", "-begin", "async")
+	if !strings.Contains(out, "begin    async") {
+		t.Fatalf("the C# client did not begin asynchronously:\n%s", out)
+	}
 	if !strings.Contains(out, "resume   loaded") {
 		t.Fatalf("the C# client never loaded the server's snapshot:\n%s", out)
 	}
@@ -47,6 +53,34 @@ func TestCSharpClientRejoinsBattled(t *testing.T) {
 	// 装了快照之后地形要整体重画：客户端得把这件事说出来（`TerrainDirty`，渲染层清它）。
 	if !strings.Contains(out, "dirty=True") {
 		t.Fatalf("the C# client loaded a snapshot but did not mark the terrain dirty:\n%s", out)
+	}
+}
+
+// 不挡主线程的 Begin 没跑起来时要把原因说出来：`-begin async` 对着一个没人听的 gate，登录那一次 HTTP 连不上，
+// 后台线程上的异常要走到 `State = Failed`、冒烟以退出码 2 结束（"没跑起来"，roomcli 同一个约定），几秒内。
+// 不然冒烟只能在 Idle 上等到 60 秒的兜底 —— 那是"卡住了"，不是"被拒了"，Unity 里就表现为一直停在 Idle。
+func TestCSharpAsyncBeginFailureIsReported(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	c, _ := buildHosts(t)
+	exe := buildCSharp(t, c)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	start := time.Now()
+	out, err := exec.CommandContext(ctx, exe, "-gate", "http://127.0.0.1:1", "-match", "http://127.0.0.1:1",
+		"-name", "nobody", "-begin", "async").CombinedOutput()
+	if err == nil {
+		t.Fatalf("NetBridgeSmoke exited 0 although nobody listens on the gate:\n%s", out)
+	}
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
+		t.Fatalf("NetBridgeSmoke: want exit code 2 (did not start), got %v:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "begin    async") {
+		t.Fatalf("the C# client did not begin asynchronously:\n%s", out)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("a refused sign-in took %s to surface — the 60 s Idle fallback did the job instead of the error:\n%s", took, out)
 	}
 }
 

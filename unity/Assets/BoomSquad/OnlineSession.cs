@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 
 namespace BoomSquad
 {
@@ -13,19 +14,23 @@ namespace BoomSquad
 
     // 一局联机的全过程，和 Unity 没有关系：登录 → 排队 → 连房间 → 开局 → 每帧一次 `Frame()`。
     //
-    // MonoBehaviour 那一层（`BoomSquadRunner`）只做三件事：`Start` 里 `Begin()`，`Update` 里 `Frame()`，
+    // MonoBehaviour 那一层（`BoomSquadRunner`）只做三件事：`Start` 里 `BeginAsync()`，`Update` 里 `Frame()`，
     // `OnDestroy` 里 `Dispose()`。这里的东西全部能脱离 Unity 编、脱离 Unity 跑：`unity/Tests/NetBridgeSmoke.cs`
     // 就是它的一个主循环，`hosts/matchd` 的三条 Go 测试对着真的 gated / matchd / battled 跑那个冒烟。
     //
     // `Begin()` 是同步的，而且会抛：登录和排队各一次 HTTP（排队那一次在撮合到之前不返回 —— 有 bot 补位的
-    // 房间最多等 `-fill-after`），握手是本地 TCP 上的一个来回。放在 Unity 主线程上会卡住开始那一帧，
-    // 要挪到线程上的时候改这里，不改 MonoBehaviour。`Frame()` **不抛**：一帧里的失败（连接死了、看门狗）
-    // 记进 `Error`、`State` 变成 Failed，调用方每帧看 `State` 就够了。
+    // 房间最多等 `-fill-after`），握手是本地 TCP 上的一个来回。放在 Unity 主线程上会卡住开始那一帧，所以
+    // Unity 那边用的是 `BeginAsync()`：同一件事放到一条后台线程上，`State` 从 Idle 走到 Running（没跑起来
+    // 就是 Failed、原因在 `Error` 里）之后 `Frame()` 才开始做事。`Frame()` **不抛**：一帧里的失败（连接死了、
+    // 看门狗）记进 `Error`、`State` 变成 Failed，调用方每帧看 `State` 就够了。
     public sealed class OnlineSession : IDisposable
     {
         public enum Phase { Idle, Running, Finished, Failed }
 
-        public Phase State { get; private set; }
+        // `State` 由后台线程（`BeginAsync`）写、主线程读：volatile 保证主线程看到 Running / Failed 的那一刻，
+        // `Begin` 写下的其它东西（`Room`、`script`、`Error`）也都看得见。
+        volatile Phase state;
+        public Phase State { get { return state; } private set { state = value; } }
         public RoomClient Room { get; private set; }
         // 自己坐的席位（= 队伍）。
         public byte Seat { get; private set; }
@@ -99,6 +104,30 @@ namespace BoomSquad
             Room.StartReceiving();
             clock = Stopwatch.StartNew();
             State = Phase.Running;
+        }
+
+        // `Begin` 的不挡主线程版本：同一条路放到一条后台线程上跑。`State` 走到 Running 之后 `Frame()` 才开始
+        // 做事；没跑起来（登录被拒、连不上、握手被拒、没有剧本）`State` 走到 Failed，原因在 `Error` 里 ——
+        // 和同步的 `Begin` 抛出来的同一个异常，只是不抛到调用方。登录 / 排队那两次 HTTP 自己带超时
+        // （`GateClient`，5 分钟），所以这里不用看门狗：排队等 bot 补位本来就可能要好几秒。
+        public void BeginAsync()
+        {
+            if (State != Phase.Idle)
+                throw new InvalidOperationException("Begin() once per session; this one is " + State + ".");
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    Begin();
+                }
+                catch (Exception e)
+                {
+                    Error = e;
+                    State = Phase.Failed;
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         // 每帧一次：排空收到的、step 到许可、把到期的意图发出去。收场（Bye）之后变成 Finished 并把这个

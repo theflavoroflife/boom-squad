@@ -6,14 +6,16 @@ namespace BoomSquad
     // Unity 里的一局联机：把 `OnlineSession` 接到主循环上。场景里挂这一个组件就能打（加上可选的
     // `TerrainPainter` / `WormDrawer` 两个画画的组件，把 `Match` 里的东西画出来）。
     //
-    //   Start      → session.Begin()：登录、排队、握手、开局、Ready、起收帧线程。同步的，会卡住开始那一帧
-    //                （排队那一次 HTTP 在撮合到之前不返回；有 bot 补位的房间最多等 `-fill-after`）。
-    //   Update     → session.Frame()：排空收到的、step 到许可、把到期的意图发出去 —— **每帧一次，不多不少**。
+    //   Start      → session.BeginAsync()：登录、排队、握手、开局、Ready、起收帧线程 —— 在后台线程上，
+    //                不挡开始那一帧（排队那一次 HTTP 在撮合到之前不返回；有 bot 补位的房间最多等 `-fill-after`）。
+    //   Update     → session.Frame()：排空收到的、step 到许可、把到期的意图发出去 —— **每帧一次，不多不少**；
+    //                State 还是 Idle（Begin 没跑完）或 Room 还没准备好时什么都不画。
     //   OnDestroy   → session.Dispose()：掐掉连接、停收帧线程。
     //
-    // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试不编它；它能编的依据是
-    // 用的都是十年没变过的 API（CreatePrimitive / Texture2D.SetPixels32 / OnGUI）。逻辑一行都不在这里 ——
-    // 全在 `OnlineSession` 里，那边有三条 Go 测试对着真的服务端跑。
+    // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试只拿一个 UnityEngine 替身
+    // 把它编一遍（`TestUnityShellCompiles`）；它能编的依据是用的都是十年没变过的 API（CreatePrimitive /
+    // Texture2D.SetPixels32 / OnGUI）。逻辑一行都不在这里 —— 全在 `OnlineSession` 里，那边有三条 Go 测试
+    // 对着真的服务端跑。
     public sealed class BoomSquadRunner : MonoBehaviour
     {
         [Header("服务端")]
@@ -35,6 +37,8 @@ namespace BoomSquad
             {
                 if (Session == null)
                     return "no session";
+                if (Session.State == OnlineSession.Phase.Idle)
+                    return "Idle  signing in / queueing on a background thread…";
                 string s = Session.State + "  seat " + Session.Seat + "  tick " + Session.Tick;
                 if (Session.State == OnlineSession.Phase.Finished)
                     s += "\n" + Session.Summary + (Session.Passed ? "  OK" : "  FAIL");
@@ -47,15 +51,9 @@ namespace BoomSquad
         void Start()
         {
             Session = new OnlineSession(gate, match, playerName, Debug.Log);
-            try
-            {
-                Session.Begin();
-            }
-            catch (Exception e)
-            {
-                // 没跑起来（登录被拒、连不上、握手被拒）：记一次，`Frame` 看 `State` 不是 Running 就什么都不做。
-                Debug.LogException(e);
-            }
+            // 不挡主线程：登录 + 排队在后台线程上（`BeginAsync`），`State` 走到 Running 之前 `Update` 什么都不画。
+            // 它只在"已经 Begin 过"时抛，这里是一次性的，所以不用接。
+            Session.BeginAsync();
         }
 
         void Update()
@@ -63,7 +61,8 @@ namespace BoomSquad
             if (Session == null)
                 return;
             Session.Frame();
-            if (Session.Match == null)
+            // Idle：`Begin` 还在后台线程上跑（排队等撮合），`Room` 还没准备好，不画。
+            if (Session.State == OnlineSession.Phase.Idle || Session.Match == null)
                 return;
             if (terrain != null)
                 terrain.Sync(Session);

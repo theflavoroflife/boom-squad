@@ -11,13 +11,16 @@ using BoomSquad;
 //
 // 退出码同 roomcli：0 全绿；1 这个客户端自己的某条断言不成立；2 没跑起来，或者握手级拒绝。
 //
-// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T]
+// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync]
 //
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
 //
 // `-rejoin-at T`：本地 tick 走到 T 的那一帧把连接掐掉，带着 have_tick=T 重新握手，把服务端的快照装回去
 // 接着打（`RoomClient.Reconnect`）。服务端在这期间继续 step —— 重连拿到的不是一份暂停的世界。
+//
+// `-begin async`：登录 + 排队放到后台线程上（`OnlineSession.BeginAsync`，Unity 的 `Start` 里用的就是它），
+// 主循环从 Idle 开始转；默认 `sync` 是直接调 `Begin`。
 internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
@@ -25,6 +28,7 @@ internal static class NetBridgeSmoke
         string gate = null, match = null, name = null;
         int frameMs = 16;
         uint rejoinAt = 0;
+        bool asyncBegin = false;
         for (int i = 0; i + 1 < args.Length; i += 2)
         {
             switch (args[i])
@@ -32,6 +36,14 @@ internal static class NetBridgeSmoke
                 case "-gate": gate = args[i + 1]; break;
                 case "-match": match = args[i + 1]; break;
                 case "-name": name = args[i + 1]; break;
+                case "-begin":
+                    if (args[i + 1] != "async" && args[i + 1] != "sync")
+                    {
+                        Console.Error.WriteLine("netsmoke: -begin wants async or sync, got \"" + args[i + 1] + "\"");
+                        return 2;
+                    }
+                    asyncBegin = args[i + 1] == "async";
+                    break;
                 case "-rejoin-at":
                     if (!uint.TryParse(args[i + 1], out rejoinAt))
                     {
@@ -53,7 +65,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync]");
             return 2;
         }
 
@@ -61,13 +73,33 @@ internal static class NetBridgeSmoke
         session.RejoinAt = rejoinAt > 0 ? rejoinAt : (uint?)null;
         try
         {
-            try
+            if (asyncBegin)
             {
-                session.Begin();
+                // Unity 的 `Start` 里不挡主线程：登录 + 排队在后台线程上跑，主循环从 Idle 开始转。
+                session.BeginAsync();
+                Console.WriteLine("begin    async");
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                while (session.State == OnlineSession.Phase.Idle)
+                {
+                    // 排队那一次 HTTP 在撮合到之前不返回；一分钟还没坐下就是不正常（登录 / 排队自己的超时是 5 分钟）。
+                    if (wait.ElapsedMilliseconds > 60000)
+                    {
+                        Console.WriteLine("client   FAIL  Begin did not finish within 60 s (State is still Idle)");
+                        return 1;
+                    }
+                    Thread.Sleep(frameMs);
+                }
             }
-            catch (Exception e)
+            else
             {
-                return StartupFailure(e);
+                try
+                {
+                    session.Begin();
+                }
+                catch (Exception e)
+                {
+                    return StartupFailure(e);
+                }
             }
 
             // Unity 主循环的缩影：每帧 `Frame` 一次（排空收到的、step 到许可、把到期的意图发出去）。
