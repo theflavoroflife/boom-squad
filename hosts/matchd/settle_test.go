@@ -426,7 +426,72 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	if reported != winner {
 		t.Fatalf("roomd settled winner seat %d, the client saw %d", reported, winner)
 	}
+	settledInDatabase(t, db, battle, c.player, seat, winner, hash)
+}
 
+// 同一条链路换成 battled（`matchd -battle`，房间在另一个进程里打）：开局的记录还是 matchd 报给 apid，
+// 收场的事实由 battled 报（`roomutil.Settle`，和 roomd 同一份代码）。库里那一行照样要变 'settled'、
+// 赢家拿到金币、一条流水 —— 上面那条走的是 roomd，正式形状是这一条。只在设了 `PG_TEST_URL` 时跑
+// （CI，本机 `scripts/pg-local.sh`）。
+func TestBattledSettlementReachesTheDatabase(t *testing.T) {
+	db := pgschema.TestURL(t)
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
+	c.gated = "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key,
+		"-listen", host(c.gated))
+	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
+
+	c.api = "http://" + freePort(t)
+	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api))
+	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
+
+	// matchd 带 `-api` 时会要 battled 录下每一局（对账要从录像放）：给它一个目录。
+	records := filepath.Join(c.dir, "records")
+	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
+	c.match = "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-gate", c.gated, "-ticket-key", key+".pub", "-listen", host(c.match),
+		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
+
+	// 账号模式下名字带上时间：CI 里几个包共用一个库，这个玩家的钱包就只会是这一局挣出来的。
+	c.name = "alice-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	seat, _, winner, hash := c.play(t)
+
+	// 结算成功的那一行由 battled 打：`settle   <battle>: settled (winner seat N)`。
+	deadline := time.Now().Add(20 * time.Second)
+	var battle string
+	var reported int
+	for battle == "" {
+		m := regexp.MustCompile(`settle\s+(\S+): settled \(winner seat (-?\d+)\)`).FindStringSubmatch(c.log("battled"))
+		if m != nil {
+			battle, reported = m[1], atoi(t, m[2])
+		} else if time.Now().After(deadline) {
+			t.Fatalf("battled never settled through apid:\n%s", c.log("battled"))
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if reported != winner {
+		t.Fatalf("battled settled winner seat %d, the client saw %d", reported, winner)
+	}
+	settledInDatabase(t, db, battle, c.player, seat, winner, hash)
+	// 录像也在（对账兜底要它）：收场之后才写，等一会儿。
+	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(records, battle+".wrpl")); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("battled did not record %s into %s:\n%s", battle, records, c.log("battled"))
+		}
+	}
+}
+
+// settledInDatabase 去库里看这一局：`battle_record` 那一行是 'settled'、赢家 / tick / 哈希是房间报的，
+// 这个玩家拿到他该拿的金币，而且只拿一次（一条 battle_reward 流水）。
+func settledInDatabase(t *testing.T, db, battle string, player uint64, seat, winner int, hash string) {
+	t.Helper()
 	ctx := context.Background()
 	pool, err := pgschema.Open(ctx, db)
 	if err != nil {
@@ -451,21 +516,21 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 		want = econ.RewardRest
 	}
 	var coins int64
-	if err := pool.QueryRow(ctx, `SELECT coins FROM player_currency WHERE player_id = $1`, c.player).
+	if err := pool.QueryRow(ctx, `SELECT coins FROM player_currency WHERE player_id = $1`, player).
 		Scan(&coins); err != nil {
-		t.Fatalf("player %d has no wallet: %v", c.player, err)
+		t.Fatalf("player %d has no wallet: %v", player, err)
 	}
 	if coins != want {
-		t.Fatalf("player %d has %d coins after a match it %s, want %d", c.player, coins,
+		t.Fatalf("player %d has %d coins after a match it %s, want %d", player, coins,
 			map[bool]string{true: "won", false: "did not win"}[winner == seat], want)
 	}
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM wallet_ledger
-		WHERE player_id = $1 AND reason = 'battle_reward' AND ref_id = $2`, c.player, battle).Scan(&n); err != nil {
+		WHERE player_id = $1 AND reason = 'battle_reward' AND ref_id = $2`, player, battle).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
-		t.Fatalf("player %d has %d battle_reward rows for %s, want 1", c.player, n, battle)
+		t.Fatalf("player %d has %d battle_reward rows for %s, want 1", player, n, battle)
 	}
 }
 

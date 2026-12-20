@@ -32,8 +32,8 @@ func TestMatchdOpensRoomsOnBattledOverGRPC(t *testing.T) {
 	matchOnBattled(t, "grpc")
 }
 
-// buildHosts 编这条链路要的四个程序（gated / matchd / battled / roomcli）；缺 wasm 或
-// bot-seat 就跳过。
+// buildHosts 编这条链路要的五个程序（gated / matchd / battled / roomcli / apid —— apid 只有
+// 结算进库的那条测试用）；缺 wasm 或 bot-seat 就跳过。
 func buildHosts(t *testing.T) (*chain, map[string]string) {
 	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
@@ -54,7 +54,7 @@ func buildHosts(t *testing.T) (*chain, map[string]string) {
 		exe = ".exe"
 	}
 	bin := map[string]string{}
-	for _, name := range []string{"gated", "matchd", "battled", "roomcli"} {
+	for _, name := range []string{"gated", "matchd", "battled", "roomcli", "apid"} {
 		out := filepath.Join(dir, name+exe)
 		build := exec.Command("go", "build", "-o", out, "./hosts/"+name)
 		build.Dir = root
@@ -63,7 +63,7 @@ func buildHosts(t *testing.T) (*chain, map[string]string) {
 		}
 		bin[name] = out
 	}
-	return &chain{dir: dir, exe: exe}, bin
+	return &chain{dir: dir, exe: exe, wasm: simhost.DefaultWasmPath()}, bin
 }
 
 // gateKeys 让 gated 生成一把钥匙和一份服务凭据。battled 认这把钥匙，所以 matchd 签的
@@ -83,12 +83,14 @@ func gateKeys(t *testing.T, bin map[string]string, dir string) (key, token strin
 // battlePorts 是一个起好的 battled 的三个地址。
 type battlePorts struct{ game, control, grpc string }
 
-// startBattled 起一个 battled（HTTP 控制端口和 gRPC 端口各一个），等到控制接口应答。
-func startBattled(t *testing.T, c *chain, bin map[string]string, name, key, token string) battlePorts {
+// startBattled 起一个 battled（HTTP 控制端口和 gRPC 端口各一个），等到控制接口应答。`extra` 是
+// 追加的参数（结算进库的那条测试要 `-record-dir`：matchd 带 `-api` 时会让它录下每一局，好让对账放）。
+func startBattled(t *testing.T, c *chain, bin map[string]string, name, key, token string, extra ...string) battlePorts {
 	t.Helper()
 	p := battlePorts{game: freePort(t), control: freePort(t), grpc: freePort(t)}
-	c.start(t, name, bin["battled"], "-listen", p.game, "-control", p.control, "-grpc", p.grpc,
-		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
+	args := []string{"-listen", p.game, "-control", p.control, "-grpc", p.grpc,
+		"-service-token", token, "-ticket-key", key + ".pub", "-bot-seat", botSeatPath(), "-hz", "480"}
+	c.start(t, name, bin["battled"], append(args, extra...)...)
 	waitHTTP(t, "http://"+p.control+"/v1/rooms", http.StatusUnauthorized)
 	return p
 }
