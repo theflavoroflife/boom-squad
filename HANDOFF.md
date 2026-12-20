@@ -6,7 +6,18 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这一刀（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这一刀（**按负载挑看机器忙不忙**（`e1042ba`）：battled 每秒量一次
+   自己进程的 CPU、`GET /v1/rooms` 多报一个 `load`，matchd 挑 battle 先按它的十分位排、一样忙才数开着的局；没报的（gRPC）按最忙的算。
+   单元七条先红后绿，变异 `target/hv/mut-battle-load.py` 七条全红；**它第一次跑就抓到一个坑**：`runtime/metrics` 的 `/cpu/classes/*`
+   在 Windows 上一直是 0（§6 第 33 条），改成问操作系统要。CI 结果见 §3）。
+   它前面是 `48c1abb`（**matchd 向 gated / apid 的请求带超时**：要票、问会话、记开局原来走没有超时的 `http.DefaultClient`，gated 不答
+   就卡住开房的 goroutine；现在都走 `gateDo`（5 秒）。`TestAGateThatNeverAnswersDoesNotHangTheMatcher` 先红 15 秒后绿 0.3 秒，
+   变异 `target/hv/mut-gate-timeout.py` 一条红；CI 第 83 次运行全绿）、`2b2ab32`（**matchd 优雅收场**：Ctrl-C / SIGTERM / `POST /v1/shutdown` 之后不再撮合，开着的 roomd 子进程打完才退，最多等
+   `-shutdown-grace`；`TestMatchdDrainsBeforeItExits` 等五个真进程 13.0 秒、`TestSIGTERMDrainsMatchdBeforeItExits` 本机 Windows 跳过、CI 第 82 次
+   运行里 matchd 整包 149 → 174 秒；变异 `target/hv/mut-matchd-drain.py` 四条全红）和 `b4acf41`（**结算卡住时收场不挂**：battled 叫停之后再多等一个
+   宽限就走，结算的 POST 带 5 秒超时；`TestBattledExitsWhenASettleNeverAnswers` 先红 24 秒后绿 7.3 秒，变异三条全红）。CI 第 80 / 81 / 82 次
+   运行全绿，见 §3。2026-12-21，见 §5）。
+   再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
    **它第一次跑就抓到一个真的毛病**：拉不起 bot 的 worker 每隔 claim-after 把同一条任务再认领一次（认领会清零"闲置了多久"），别的 worker 一直
@@ -103,7 +114,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `ae1f410`（第 79 次运行；`fffb549` 是第 78 次运行；`72e74b1` 是第 77 次运行；`f8fbfa3` 是第 76 次运行；`f2eeca8` 是第 75 次运行；
+   `48c1abb`（第 83 次运行；`2b2ab32` 是第 82 次；`b4acf41` 是第 81 次；`5b32b81` 是第 80 次；`ae1f410` 是第 79 次运行；`fffb549` 是第 78 次运行；`72e74b1` 是第 77 次运行；`f8fbfa3` 是第 76 次运行；`f2eeca8` 是第 75 次运行；
    `1fbad85` 是第 73 次运行；`43ad565` 是第 72 次运行；`0d0a616` 是第 70 次运行；
    第 74 次运行 `d831add` 红在 `worms` 一条新测试自己的 DATA RACE 上（`-race` 那一步，测试写法的毛病），下一刀修了、见 §3；
    `cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
@@ -469,6 +480,26 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`48c1abb`（matchd 向 gated / apid 的请求带超时）在 GitHub Actions 上全绿**
+  （7 个作业，第 83 次运行，run id 50686178279）：闸表作业 22:05:37→22:15:35Z（9 分 58 秒）；`go test` 那一步 matchd 172.5 / battled 52.2 /
+  botworker 20.0 / taskqueue 18.2 秒；`-race` 那一步 worms 8.8 / battled 50.0 / taskqueue 18.6 / botworker 19.5 秒，没有报告；Windows 列
+  22:05:33→22:10:21Z、Apple 85 秒、wasm 39 秒、Linux 124 秒、fmt + clippy 22 秒。
+- **2026-12-20（UTC；本机已是 12-21），`2b2ab32`（matchd 优雅收场：Ctrl-C / `POST /v1/shutdown` 之后不再撮合，开着的 roomd 打完才退）在 GitHub Actions 上全绿**
+  （7 个作业，第 82 次运行，run id 50685116555）：闸表作业 21:55:21→22:05:26Z（10 分 05 秒）；`go test` 那一步 matchd 174.3（比第 81 次多 24 秒，
+  和三条新测试的本机耗时对得上：`TestMatchdDrainsBeforeItExits` 13.0 + `TestMatchdAbortsRoomsThatOutliveTheShutdownGrace` 10.8 + Windows 上跳过的
+  `TestSIGTERMDrainsMatchdBeforeItExits`；CI 这一步不带 `-v`，看不到测试名，所以"SIGTERM 那条在 Linux 上跑了"是从这 24 秒推的）/ battled 52.2 /
+  botworker 19.9 / taskqueue 18.4 / roomutil 0.6 / worms 6.6 秒；`-race` 那一步 worms 8.7 / battled 50.3 / taskqueue 19.3 / botworker 19.6 秒，没有报告；
+  Windows 列 21:55:18→21:58:55Z、Apple 134 秒、wasm 40 秒、Linux 115 秒、fmt + clippy 24 秒。
+- **2026-12-20（UTC；本机已是 12-21），`b4acf41`（结算卡住时收场不挂：battled 叫停之后再等一个宽限就走，结算的 POST 带 5 秒超时）在 GitHub Actions 上全绿**
+  （7 个作业，第 81 次运行，run id 50683060466）：闸表作业 21:35:30→21:45:14Z（9 分 44 秒）；`go test` 那一步 matchd 150.3 / battled 52.4（多了
+  `TestBattledExitsWhenASettleNeverAnswers`）/ botworker 20.0 / taskqueue 18.4 / roomutil 0.6（多了 `TestPostOutcomeGivesUpOnAnAnswerThatNeverComes`）/
+  worms 6.8 秒；`-race` 那一步 worms 8.8 / battled 50.2 / taskqueue 19.0 / botworker 19.6 秒，没有报告；Windows 列 21:35:25→21:39:39Z、
+  Apple 112 秒、wasm 34 秒、Linux 121 秒、fmt + clippy 19 秒。
+- **2026-12-20（UTC；本机已是 12-21），`5b32b81`（第 76–79 次运行的交接；CI 的 `-race` 那一步带上 botworker）在 GitHub Actions 上全绿**
+  （7 个作业，第 80 次运行，run id 50681965167）：闸表作业 21:25:21→21:34:49Z（9 分 28 秒）；`go test` 那一步 matchd 149.1 / battled 46.2（比第 79 次
+  多 14 秒：`TestAResumedClientIsLetBackInWhileBattledIsDraining` 在 Linux 上跑了）/ botworker 20.1 / taskqueue 17.9 秒；`-race` 那一步第一次带
+  botworker：worms 8.9 / battled 44.6 / taskqueue 19.6 / botworker 19.4 秒，没有报告；Windows 列 21:25:17→21:29:03Z、Apple 118 秒、wasm 36 秒、
+  Linux 122 秒、fmt + clippy 22 秒。
 - **2026-12-20（UTC；本机已是 12-21），`ae1f410`（拉不起 bot 的 botworker 让开一个 claim-after + 进程级的接手测试）在 GitHub Actions 上全绿**
   （7 个作业，第 79 次运行，run id 50680786012）：闸表作业 21:14:18→21:23:18Z（9 分 00 秒）；`go test` 那一步 matchd 141.5 / battled 32.3 / botworker 18.3
   （三条队列测试，接手那条在 CI 上也在 15 秒内换到手）/ taskqueue 18.8 / worms 6.5 秒；`-race` 那一步 worms 8.3 / battled 29.4 / taskqueue 18.4 秒，没有报告；
@@ -1835,8 +1866,9 @@ roomd 子进程打完、结算、自己退了之后进程才以 0 退出，最�
 给排队的人 503）、`Matcher.Stop`（`stopping` 之后 `Tick` 不再 `Take`、`Enqueue` 回 `ErrShuttingDown`、没被拿走的等的人
 各拿到 503 并从队里拿出来；`Take` 的时候在锁里给 waiter 记 `taken`）、main 里 `net.Listen` + `srv.Serve`，`started` 关上后
 `drain()` 再 `srv.Shutdown`。测试：`TestMatchdDrainsBeforeItExits`（401 / 503 / 局打完才退 / 日志顺序，本机 13.0 秒）、
-`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace`（10.8 秒）、`TestSIGTERMDrainsMatchdBeforeItExits`（Unix；本机没跑，
-CI 上看）、单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestStopKeepsTheMatchesAlreadyOpening`）。先红（404）后绿；
+`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace`（10.8 秒）、`TestSIGTERMDrainsMatchdBeforeItExits`（Unix；本机 Windows 跳过；
+CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和三条新测试的本机耗时对得上，但那一步不带 `-v`，测试名看不见）、
+单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestStopKeepsTheMatchesAlreadyOpening`）。先红（404）后绿；
 变异 `target/hv/mut-matchd-drain.py` 四条全红（收场一开始就杀局 → 红在"排队 503"那一步，因为 matchd 已经退了；收场后还收
 排队的人；房间不登记 → 红在 `rooms:0`；把正在开房的人也打发走）。整包本机 218.7 秒绿。
 跳过的：第二个 Ctrl-C 没有专门测试；`-queue` 共用一条队时的收场没试过；`-battle` 模式下 matchd 退出对 battled 里的局
