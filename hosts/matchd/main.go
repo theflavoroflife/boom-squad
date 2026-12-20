@@ -20,6 +20,13 @@
 // 速率、wasm、规则文件、录像目录、bot 的搜索开关都是**那一边**的启动参数 ——
 // 撮合器只说这一局是谁、多少 tick、什么种子、报给谁。
 //
+// ## 一条队
+//
+// 排队的人默认记在这个进程里（matchd 重启 = 队列清空）。带 `-queue redis://…`
+// 的时候队放在 Redis 里（redisqueue.go）：几个 matchd 共用一条队和一个房间号
+// 计数器，在哪个上排队都行，开房的可以是另一个 —— 结果经 `match-results` 流
+// 送回排队的人所在的那个。
+//
 // ## 跑法
 //
 //	go run ./hosts/gated -genkey gate.key
@@ -51,6 +58,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -372,6 +381,8 @@ func main() {
 			"and -battle opens rooms only for a matcher that presents it")
 	api := flag.String("api", "",
 		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
+	queueURL := flag.String("queue", "",
+		"redis://host:port: keep the queue in Redis so that several matchd share it (empty = in this process)")
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
@@ -464,6 +475,19 @@ func main() {
 		}
 	}
 	m := NewMatcher(*seats, *fillAfter, l.open)
+	m.logf = logf
+	if *queueURL != "" {
+		opts, err := redis.ParseURL(*queueURL)
+		if err != nil {
+			die("-queue %s: %v", *queueURL, err)
+		}
+		rdb := redis.NewClient(opts)
+		defer rdb.Close()
+		if err := m.onRedis(rdb); err != nil {
+			die("-queue %s: %v", *queueURL, err)
+		}
+		logf("queue    %s  (shared: every matchd on this Redis sees one queue)", *queueURL)
+	}
 	go func() {
 		for range time.Tick(100 * time.Millisecond) {
 			m.Tick()
@@ -570,6 +594,12 @@ func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate st
 	if errors.Is(err, ErrDuplicate) {
 		logf("queue    account %d refused: already queued", account)
 		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		// 只有共用一条队（-queue）的时候会走到这里：Redis 不答应。
+		logf("queue    account %d: cannot queue: %v", account, err)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	logf("queue    account %d waiting", account)

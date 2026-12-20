@@ -35,16 +35,47 @@ type OpenFunc func(room uint64, seats []Seat) ([]Assignment, error)
 // 自己和自己打 —— 而 gate 会给两个席位都签票，房间没有任何理由拒绝。
 var ErrDuplicate = errors.New("this account is already in the queue")
 
-type waiter struct {
+// entry 是排队里的一个人：从什么时候开始等。
+type entry struct {
 	account uint64
 	session []byte
 	since   time.Time
-	done    chan result // 容量 1：投递方不等接收方
 }
 
 type result struct {
 	a   Assignment
 	err error
+}
+
+type waiter struct {
+	account uint64
+	done    chan result // 容量 1：投递方不等接收方
+}
+
+// line 是排队的那条队。进程里是一个切片（`memLine`）；多个撮合器共用一条队的
+// 时候是 Redis 里的一个有序集合（`redisLine`，redisqueue.go）—— 谁排在哪、从什么
+// 时候开始等、下一个房间号是几，都放在队里，不放在某一个撮合器的内存里。
+type line interface {
+	// Join 排到队尾。已经在队里（任何一个撮合器收到的）回 `ErrDuplicate`。
+	Join(e entry) error
+	// Leave 把一个还在队里的人拿出来。
+	Leave(account uint64) error
+	// Take 决定下一局是谁、把他们从队里拿走、给一个房间号；没人能凑就回空的。
+	Take(seats int, fillAfter time.Duration, now time.Time) (room uint64, group []entry, err error)
+}
+
+// mailbox 是"你被分到哪了"怎么送到**别的进程**里排队的人手里。进程内的撮合器
+// 没有它（mailbox 为 nil）：结果直接塞进等结果的那个通道。共用一条队的撮合器
+// 把结果写进一条流，排队的人所在的那个撮合器从流里收 —— 开房的和等结果的
+// 可能不是同一个进程。
+type mailbox interface {
+	Send(account uint64, r result) error
+	Receive() ([]delivery, error)
+}
+
+type delivery struct {
+	account uint64
+	r       result
 }
 
 // Matcher 是撮合的全部策略：凑满一局，或者等够了就用 bot 填。
@@ -56,27 +87,31 @@ type Matcher struct {
 	fillAfter time.Duration // 0 = 永远不填 bot
 	open      OpenFunc
 	now       func() time.Time
+	logf      func(string, ...any)
+	line      line
+	mail      mailbox
 
-	mu       sync.Mutex
-	queue    []*waiter
-	nextRoom uint64
+	mu      sync.Mutex
+	waiting map[uint64]*waiter // 这个进程里还在等结果的人
 }
 
 func NewMatcher(seats int, fillAfter time.Duration, open OpenFunc) *Matcher {
-	return &Matcher{seats: seats, fillAfter: fillAfter, open: open, now: time.Now, nextRoom: 1}
+	return &Matcher{seats: seats, fillAfter: fillAfter, open: open, now: time.Now,
+		logf: func(string, ...any) {}, line: &memLine{nextRoom: 1}, waiting: map[uint64]*waiter{}}
 }
 
 // Enqueue 排队。返回的 waiter 上会来**恰好一个**结果。`session` 见 `Seat`。
 func (m *Matcher) Enqueue(account uint64, session []byte) (*waiter, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, w := range m.queue {
-		if w.account == account {
-			return nil, ErrDuplicate
-		}
+	if _, dup := m.waiting[account]; dup {
+		return nil, ErrDuplicate
 	}
-	w := &waiter{account: account, session: session, since: m.now(), done: make(chan result, 1)}
-	m.queue = append(m.queue, w)
+	if err := m.line.Join(entry{account: account, session: session, since: m.now()}); err != nil {
+		return nil, err
+	}
+	w := &waiter{account: account, done: make(chan result, 1)}
+	m.waiting[account] = w
 	return w, nil
 }
 
@@ -84,59 +119,125 @@ func (m *Matcher) Enqueue(account uint64, session []byte) (*waiter, error) {
 // 拿不出来 —— 那一局已经在开了，他的席位会空着，由房间自己的
 // `ReadyTimeout` 收场。
 func (m *Matcher) Leave(w *waiter) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i, q := range m.queue {
-		if q == w {
-			m.queue = append(m.queue[:i], m.queue[i+1:]...)
-			return
-		}
+	if err := m.line.Leave(w.account); err != nil {
+		m.logf("queue    account %d left, but the queue would not drop it: %v", w.account, err)
 	}
+	m.mu.Lock()
+	delete(m.waiting, w.account)
+	m.mu.Unlock()
 }
 
 // Tick 做一轮撮合：能凑满的先凑满；凑不满的话，排在最前的那个人等够了
-// `fillAfter` 就开一局，剩下的席位给 bot。周期性地调（`main` 里 100 ms 一次）。
+// `fillAfter` 就开一局，剩下的席位给 bot。然后把别处开好的局的结果交给在这个
+// 进程里等的人。周期性地调（`main` 里 100 ms 一次）。
 func (m *Matcher) Tick() {
 	for {
-		room, group := m.take()
-		if group == nil {
-			return
+		room, group, err := m.line.Take(m.seats, m.fillAfter, m.now())
+		if err != nil {
+			m.logf("queue    %v", err)
+			break
+		}
+		if len(group) == 0 {
+			break
 		}
 		go m.start(room, group)
 	}
+	m.drain()
 }
 
-// take 在锁里决定下一局是谁，不开房间。
-func (m *Matcher) take() (uint64, []*waiter) {
+// drain 把流里新到的结果交给在这个进程里等的人（进程内的那份没有流，什么都不做）。
+func (m *Matcher) drain() {
+	if m.mail == nil {
+		return
+	}
+	ds, err := m.mail.Receive()
+	if err != nil {
+		m.logf("queue    results: %v", err)
+		return
+	}
+	for _, d := range ds {
+		m.hand(d.account, d.r) // 等的人已经不在这里了（断开了）：结果丢掉，等的人早就走了。
+	}
+}
+
+// hand 把一个结果交给在这个进程里等它的人；回这个人是不是在这里等。
+func (m *Matcher) hand(account uint64, r result) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n := 0
-	switch {
-	case len(m.queue) >= m.seats:
-		n = m.seats
-	case len(m.queue) > 0 && m.fillAfter > 0 && m.now().Sub(m.queue[0].since) >= m.fillAfter:
-		n = len(m.queue)
-	default:
-		return 0, nil
+	w := m.waiting[account]
+	if w == nil {
+		return false // 等的人不在这个进程里（已经断开了，或者在别的撮合器上）
 	}
-	group := append([]*waiter(nil), m.queue[:n]...)
-	m.queue = m.queue[n:]
-	room := m.nextRoom
-	m.nextRoom++
-	return room, group
+	select {
+	case w.done <- r:
+	default: // 已经有过一个结果了：第一个算数。
+	}
+	delete(m.waiting, account)
+	return true
 }
 
-func (m *Matcher) start(room uint64, group []*waiter) {
+func (m *Matcher) start(room uint64, group []entry) {
 	seats := make([]Seat, m.seats) // 排队的人按先后坐 0、1、…，其余是 bot
-	for i, w := range group {
-		seats[i] = Seat{Account: w.account, Session: w.session}
+	for i, e := range group {
+		seats[i] = Seat{Account: e.account, Session: e.session}
 	}
 	as, err := m.open(room, seats)
-	for i, w := range group {
-		if err != nil {
-			w.done <- result{err: err}
+	for i, e := range group {
+		r := result{err: err}
+		if err == nil {
+			r = result{a: as[i]}
+		}
+		if m.hand(e.account, r) || m.mail == nil {
 			continue
 		}
-		w.done <- result{a: as[i]}
+		if err := m.mail.Send(e.account, r); err != nil {
+			// 开房的那一边说不出话：这里只能喊一声。等的人最后由客户端的超时收场。
+			m.logf("queue    account %d: cannot deliver its assignment: %v", e.account, err)
+		}
 	}
+}
+
+// ── 进程内的队 ───────────────────────────────────────────────────────────────
+
+// memLine 是一个撮合器自己的一条队：一个切片、一个房间号计数器。
+type memLine struct {
+	queue    []entry
+	nextRoom uint64
+}
+
+func (l *memLine) Join(e entry) error {
+	for _, q := range l.queue {
+		if q.account == e.account {
+			return ErrDuplicate
+		}
+	}
+	l.queue = append(l.queue, e)
+	return nil
+}
+
+func (l *memLine) Leave(account uint64) error {
+	for i, q := range l.queue {
+		if q.account == account {
+			l.queue = append(l.queue[:i], l.queue[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (l *memLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint64, []entry, error) {
+	n := 0
+	switch {
+	case len(l.queue) >= seats:
+		n = seats
+	case len(l.queue) > 0 && fillAfter > 0 && now.Sub(l.queue[0].since) >= fillAfter:
+		n = len(l.queue)
+	default:
+		return 0, nil, nil
+	}
+	group := append([]entry(nil), l.queue[:n]...)
+	l.queue = l.queue[n:]
+	room := l.nextRoom
+	l.nextRoom++
+	return room, group, nil
 }
