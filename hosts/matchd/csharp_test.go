@@ -26,6 +26,30 @@ import (
 )
 
 func TestCSharpClientPlaysAMatchOnBattled(t *testing.T) {
+	csharpSmoke(t)
+}
+
+// 重连：C# 客户端在 tick 300 上把连接掐掉，带着 have_tick 重新握手，把服务端的 Snapshot 装回去接着打，
+// 收场的那一行照样要和 battled 自己算的一样。重连那一段真的走过 —— 客户端日志里有"装了快照"，
+// 服务端日志里有"席位回来了"。
+//
+// 300 是试出来的：实测重连的空档只有 1–4 个 tick（480 Hz 下一次握手加一份 531 KB 的快照是几毫秒），而这一局
+// 的七个回合边界没有一个落在 300 附近的几个 tick 里 —— 真落进去的话客户端少报一个边界，下面"少报"那条断言
+// 会红，而它红的原因和重连本身无关。
+func TestCSharpClientRejoinsBattled(t *testing.T) {
+	out, c := csharpSmoke(t, "-rejoin-at", "300")
+	if !strings.Contains(out, "resume   loaded") {
+		t.Fatalf("the C# client never loaded the server's snapshot:\n%s", out)
+	}
+	if !strings.Contains(c.log("battled"), "seat 0 resumed at tick") {
+		t.Fatalf("battled never resumed seat 0:\n%s", c.log("battled"))
+	}
+}
+
+// csharpSmoke 起一条 gated + battled + matchd 的链，把 NetBridgeSmoke 带着额外参数跑一遍，核对收场的
+// 那一行和 roomcli 那条测试同样的几项。返回冒烟的全部输出。
+func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
+	t.Helper()
 	if runtime.GOOS != "windows" {
 		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
 	}
@@ -47,8 +71,9 @@ func TestCSharpClientPlaysAMatchOnBattled(t *testing.T) {
 	exe := buildCSharp(t, c)
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "-gate", gate, "-match", match, "-name", "csharp").
-		CombinedOutput()
+	args := []string{"-gate", gate, "-match", match, "-name", "csharp"}
+	args = append(args, extra...)
+	out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("NetBridgeSmoke: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", err, out, c.log("matchd"), c.log("battled"))
 	}
@@ -79,6 +104,7 @@ func TestCSharpClientPlaysAMatchOnBattled(t *testing.T) {
 	if strings.Contains(bl, "seat 0 reported") {
 		t.Errorf("battled's log says the C# client under-reported its turn boundaries:\n%s", bl)
 	}
+	return string(out), c
 }
 
 // csharpSources 是编进冒烟程序的全部文件：Unity 那边的桥（SimNative / SimMatch）、联机那一族

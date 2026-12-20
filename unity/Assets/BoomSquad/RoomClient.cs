@@ -31,7 +31,8 @@ namespace BoomSquad
     // 就是卡住的渲染。意图由调用方按 tick 交进来（`Pump` 带一个剧本，或者 `SendIntent` 一条），
     // `slot` 永远填 0 —— 席位归属由服务端盖。
     //
-    // 重连（Snapshot 装回去）不在这一版里：Snapshot 收到只校验、记一行。
+    // 掉线之后 `Reconnect(haveTick)`：带着 have_tick 重新握手，服务端回一份它**当前** tick 上的快照加上
+    // 之后的全部权威帧，装回去接着打（§7.2 第五层的客户端那一半）。
     public sealed class RoomClient : IDisposable
     {
         // 一条"在 tick X 生效"的意图提前多少 tick 发出去：服务端的调度窗口只许 tick > confirmedUpto，
@@ -42,11 +43,17 @@ namespace BoomSquad
         readonly byte seat;
         readonly byte[] ticket;
         readonly Action<string> log;
+        string addr;
         WireConn conn;
+        // 重连的握手已经过了、快照还没到：这时收到的 Snapshot 是要装的那一份，不是一条意外消息。
+        bool resuming;
 
         // 收帧线程和主线程之间的信箱：线程收一条塞一条，`Pump` 整批取走。`readerError` 是线程死掉的
         // 原因，留给下一次 `Pump` 在主线程上抛 —— 一条后台线程上的异常没人接，而"连接早就断了"
         // 必须变成主线程上的一次响亮失败。
+        //
+        // 线程记下自己读的是哪条连接：`Reconnect` 换掉 `conn` 之后，旧线程的 Recv 随之抛出的那个异常
+        // 不是故障（是我们掐的），不许记进 `readerError`。
         Thread reader;
         readonly object inboxGate = new object();
         readonly Queue<Frame> inbox = new Queue<Frame>();
@@ -85,29 +92,72 @@ namespace BoomSquad
         // 连上去走完一次握手。握手级拒绝抛 RoomRefusedException；线格式坏了抛 WireException。
         public void Connect(string addr)
         {
-            conn = new WireConn(addr, TimeSpan.FromSeconds(5));
-            // 票在 Hello 之前，而且**不等回执**：一张坏票换来的那条 Reject 会作为对 Hello 的回答被下面读到。
-            if (ticket != null)
-                conn.Send(Wire.Data(MsgType.Auth, ticket));
-            // 版本和行为哈希都问本地那份 sim：它就是这一局要跑的那份代码。
-            conn.Send(Wire.Data(MsgType.Hello,
-                Wire.Hello(SimNative.sim_version(), SimNative.sim_golden_hash(), room, seat, 0)));
-            Frame f = conn.Recv();
-            switch (f.Type)
+            Connect(addr, 0);
+        }
+
+        // `haveTick > 0` = 这是一次重连：Hello 里带上它，服务端回 Welcome 之后跟一份快照（见 `Reconnect`）。
+        void Connect(string addr, uint haveTick)
+        {
+            this.addr = addr;
+            // 重连时服务端可能还没收掉上一条连接（它要先看到 EOF），所以 `SeatTaken` 在这条路径上是
+            // **可重试**的，不是失败；等不到才是失败。认票的房间里同一个人的重连会顶掉旧连接，走不到这里。
+            for (int attempt = 0; attempt < 20; attempt++)
             {
-                case MsgType.Welcome:
-                    Welcome w;
-                    if (!Wire.TryDecodeWelcome(f.Payload, out w))
-                        throw new WireException("the Welcome is " + f.Payload.Length + " bytes and does not decode");
-                    if (w.Seat != seat)
-                        throw new WireException("the server seated us at " + w.Seat + ", we asked for " + seat);
-                    Open(w);
-                    return;
-                case MsgType.Reject:
-                    throw new RoomRefusedException(Wire.ParseReject(f.Payload));
-                default:
-                    throw new WireException("the server answered Hello with " + Wire.Name(f.Type));
+                if (attempt > 0)
+                    Thread.Sleep(150);
+                WireConn c;
+                try
+                {
+                    c = new WireConn(addr, TimeSpan.FromSeconds(5));
+                }
+                catch (WireException)
+                {
+                    if (attempt == 19)
+                        throw;
+                    continue;
+                }
+                bool keep = false;
+                try
+                {
+                    // 票在 Hello 之前，而且**不等回执**：一张坏票换来的那条 Reject 会作为对 Hello 的回答被下面读到。
+                    if (ticket != null)
+                        c.Send(Wire.Data(MsgType.Auth, ticket));
+                    // 版本和行为哈希都问本地那份 sim：它就是这一局要跑的那份代码。
+                    c.Send(Wire.Data(MsgType.Hello,
+                        Wire.Hello(SimNative.sim_version(), SimNative.sim_golden_hash(), room, seat, haveTick)));
+                    Frame f = c.Recv();
+                    switch (f.Type)
+                    {
+                        case MsgType.Welcome:
+                            Welcome w;
+                            if (!Wire.TryDecodeWelcome(f.Payload, out w))
+                                throw new WireException("the Welcome is " + f.Payload.Length + " bytes and does not decode");
+                            if (w.Seat != seat)
+                                throw new WireException("the server seated us at " + w.Seat + ", we asked for " + seat);
+                            if (haveTick == 0)
+                                Open(w);
+                            else
+                                resuming = true;
+                            lock (inboxGate)
+                                conn = c;
+                            keep = true;
+                            return;
+                        case MsgType.Reject:
+                            RejectReason r = Wire.ParseReject(f.Payload);
+                            if (r == RejectReason.SeatTaken && haveTick > 0)
+                                break;
+                            throw new RoomRefusedException(r);
+                        default:
+                            throw new WireException("the server answered Hello with " + Wire.Name(f.Type));
+                    }
+                }
+                finally
+                {
+                    if (!keep)
+                        c.Dispose();
+                }
             }
+            throw new WireException("seat " + seat + " was still taken after 20 attempts");
         }
 
         // 按服务端给的那 24 个字节和 320 个字节建局。客户端不自己拼 spec：差一个字节的症状就是整局不同步。
@@ -133,7 +183,8 @@ namespace BoomSquad
             conn.Send(Wire.Data(MsgType.Ready, new byte[0]));
         }
 
-        // 起收帧线程。之后服务端的消息只从 `Pump` 出来；在这之前收到的 Welcome 已经在 `Connect` 里读掉了。
+        // 起收帧线程。之后服务端的消息只从 `Pump` 出来；在这之前收到的 Welcome（重连时还有快照和
+        // 紧跟的那条 Confirm）已经在 `Connect` / `PickUpState` 里读掉了。
         public void StartReceiving()
         {
             if (reader != null)
@@ -141,27 +192,32 @@ namespace BoomSquad
             if (conn == null)
                 throw new InvalidOperationException("Connect before receiving.");
             // IsBackground：一条卡在 Recv 上的线程不许拦住进程退出。
-            reader = new Thread(ReadLoop) { IsBackground = true, Name = "RoomClient reader" };
+            reader = new Thread(() => ReadLoop(conn)) { IsBackground = true, Name = "RoomClient reader" };
             reader.Start();
         }
 
-        void ReadLoop()
+        void ReadLoop(WireConn from)
         {
             try
             {
                 while (true)
                 {
-                    Frame f = conn.Recv();
+                    Frame f = from.Recv();
                     lock (inboxGate)
+                    {
+                        if (from != conn)
+                            return;
                         inbox.Enqueue(f);
+                    }
                 }
             }
             catch (Exception e)
             {
                 // 服务端在 Bye 之后关连接是正常的收场；在 Bye 之前关是故障。哪一种由 `Pump` 判 ——
-                // 那时它知道 Bye 处理过没有。
+                // 那时它知道 Bye 处理过没有。这条连接已经被 `Reconnect` 换掉的那些不算：那是我们掐的。
                 lock (inboxGate)
-                    readerError = e;
+                    if (from == conn)
+                        readerError = e;
             }
         }
 
@@ -227,11 +283,16 @@ namespace BoomSquad
 
                 case MsgType.Snapshot:
                 {
-                    // 重连那一半不在这一版里：装回去（LoadState）是下一刀。这里只确认它解得开。
                     uint tick;
                     byte[] state;
                     if (!Wire.TryDecodeSnapshot(f.Payload, out tick, out state))
                         throw new WireException("a Snapshot from the server does not decode (" + f.Payload.Length + " bytes)");
+                    // 只有重连的握手之后跟着的那一份是要装的；别的时候到的快照不在这一版的词典里，记一行。
+                    if (resuming)
+                    {
+                        Load(tick, state);
+                        break;
+                    }
                     if (log != null)
                         log("snapshot tick=" + tick + " (" + state.Length + " bytes, not loaded)");
                     break;
@@ -376,6 +437,70 @@ namespace BoomSquad
                 throw new InvalidOperationException("Connect before sending intents.");
             conn.Send(Wire.Data(MsgType.Intent, Wire.Intent(ref intent)));
             IntentsSent++;
+        }
+
+        // 掉线之后回来：带着 `haveTick`（本地走到了哪里）重新握手，把服务端的快照装回去，接着打。
+        //
+        // 服务端在这期间**继续 step**：重连拿到的不是一份暂停的世界，是一份已经往前走了的世界。
+        // 剧本和已发到哪一条都留着 —— 重连之后 `Pump` 照旧把到期的意图发出去，而服务端早就把这个席位
+        // 记成 ready 了，这里不再发 Ready。
+        //
+        // 整个过程压在调用它的那一帧里（和 roomcli 的 rejoin 一样是同步的）：握手、快照、紧跟的 Confirm
+        // 都在主线程上直接读，读完再起收帧线程。
+        public void Reconnect(uint haveTick)
+        {
+            if (conn == null)
+                throw new InvalidOperationException("Connect before reconnecting.");
+            if (Done)
+                throw new InvalidOperationException("the match is over; there is nothing to reconnect to.");
+            WireConn old;
+            lock (inboxGate)
+            {
+                old = conn;
+                // 先把 `conn` 摘掉再关：旧收帧线程的 Recv 随之抛出，它看见这条连接已经不是当前的了，安静退出。
+                conn = null;
+                reader = null;
+                readerError = null;
+                inbox.Clear();
+            }
+            if (log != null)
+                log("rejoin   dropping the connection at tick " + haveTick);
+            old.Dispose();
+            Connect(addr, haveTick);
+            PickUpState();
+            StartReceiving();
+        }
+
+        // 读到重连那一刻的 Snapshot + Confirm 为止。
+        //
+        // 这两条是服务端在 Resume 里一起发的，所以这里刻意**不**回主循环：主循环收到 Confirm 之后会
+        // 立刻 step，而那要求状态已经装好了。
+        void PickUpState()
+        {
+            while (resuming || Upto < Tick)
+            {
+                Frame f = conn.Recv();
+                if (f.Channel != Channel.Data)
+                    throw new WireException("the server used channel " + (int)f.Channel + ", which this client does not speak");
+                Handle(f);
+                if (Done)
+                    return;
+            }
+        }
+
+        // 装一份服务端快照。装之前把 scratch 刷成垃圾：一份快照要能在一个**脏实例**上接着跑。
+        void Load(uint tick, byte[] state)
+        {
+            Match.FillScratch();
+            Match.LoadState(state);
+            if (Match.Tick != tick)
+                throw new WireException("the snapshot says tick " + tick + " but the State in it says " + Match.Tick);
+            Tick = tick;
+            resuming = false;
+            Upto = (long)tick - 1;
+            frames.Clear();
+            if (log != null)
+                log("resume   loaded " + state.Length + " bytes at tick " + tick);
         }
 
         static SimInput[] Decode(List<byte> bucket)

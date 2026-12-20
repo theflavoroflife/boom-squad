@@ -130,6 +130,20 @@ namespace BoomSquad
             GC.KeepAlive(scratch);
         }
 
+        // 服务端快照里的整份 State，原样拷进来（roomcli 的 `in.LoadState`）。快照是服务端在它**当前**的 tick
+        // 上拍的，所以装完之后 `Tick` 就是那个 tick —— 调用方要拿它对自己的 tick 计数（roomcli 的 `load`）。
+        // 字节数不是 sim_state_size 的那份快照不装：一份截了尾的 State 接着跑出来的局面没有任何人认可。
+        public void LoadState(byte[] bytes)
+        {
+            uint size = SimNative.sim_state_size();
+            if (bytes == null || bytes.LongLength != size)
+                throw new InvalidOperationException("A snapshot State is " + (bytes == null ? 0 : bytes.LongLength) +
+                    " bytes, want " + size + ".");
+            Marshal.Copy(bytes, 0, BufferAddress(state), checked((int)size));
+            GC.KeepAlive(state);
+            RefreshView();
+        }
+
         // The 24 spec bytes from a Welcome, decoded field by field and changed in no way.
         // Keeps this file free of the wire code so the simulator bridge still compiles on its own.
         public static SimSpec SpecFromBytes(byte[] b)
