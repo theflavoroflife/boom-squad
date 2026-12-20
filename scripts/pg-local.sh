@@ -116,7 +116,7 @@ gates)
 pairs)
 	own
 	fresh
-	PSQL=$PGBIN/psql$EXE PG_TEST_URL=$URL PG_REQUIRED=1 bash scripts/econ-pairs.sh "$@"
+	PG_TEST_URL=$URL PG_REQUIRED=1 bash scripts/econ-pairs.sh "$@"
 	;;
 test)
 	own

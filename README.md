@@ -2082,7 +2082,11 @@ A2 有不符不记 WARNING → `TestReconcileLoopKeepsGoing` 红；A3 没录像�
 试过（一个命中不了的模式、一个配错了对的测试，各退 1 一次）。写的时候踩到的：开发机上 git 检出的
 是 CRLF，perl 模式里的 `\n` 要写成 `\r?\n`，不然整份文件的行尾混了、`git diff` 成了整份文件；
 E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参数类型、每一条购买都报错 —— 红是红了，
-但红的原因不对。GitLab 那份 CI 没接这一步（它的闸表镜像里有没有 `psql` 没查过）。
+但红的原因不对。清库原来是 `psql`，2026-12-21 改成 `scripts/pgreset.go`（一个 `go run` 的小程序，
+`//go:build ignore`，不进任何包）：GitHub 的 ubuntu-26.04 镜像里有 PostgreSQL 18.7，但 GitLab 的
+`golang:1.25-bookworm` 镜像里没有 `psql` —— 改完之后两边的 CI 都跑这一步（GitLab 那份接在闸表之后；
+它那边跑没跑过还没看过）。本机 `scripts/pg-local.sh pairs` 用 Go 这一版：13 条全红、退 0；连不上库的
+时候报 "cannot reset the database at …"、退 2，被改的文件都还原。
 
 ### 待验证（"先快速开发、验证靠后"欠下的）
 

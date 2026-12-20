@@ -14,8 +14,9 @@
 #
 # 要求：被改的那四个文件没有未提交的改动（脚本会把它们还原到提交过的版本）；`PG_TEST_URL` 指着一个
 # **可以随便清空的库** —— 每条之间 `DROP SCHEMA public CASCADE`，迁移由测试自己重跑（上一条变异留下的
-# 行不能让下一条莫名其妙地红，比如对账看到一堆没流水的钱包）。清库用 `psql`（`PSQL=` 可指到别处）。
-# CI 的闸表作业每次都跑（postgres:17 容器）；本机 `scripts/pg-local.sh pairs`。
+# 行不能让下一条莫名其妙地红，比如对账看到一堆没流水的钱包）。清库用 `scripts/pgreset.go`（一个
+# `go run` 的小程序，不依赖机器上有没有 `psql`：GitHub 的 runner 有，GitLab 的 golang 镜像没有）。
+# 两边的 CI 每次都跑（postgres:17 容器）；本机 `scripts/pg-local.sh pairs`。
 # 每条是 perl 的一行替换，**模式要正好命中一处**（没命中报 "MUTATION DID NOT APPLY"，改完编不过报
 # "MUTATION DID NOT COMPILE"，都算不上一次验证）。模式里的换行写成 `\r?\n`：开发机上 git 检出的是
 # CRLF（autocrlf），CI 的 runner 上是 LF；替换里不要凭空写 `\n`（会写出混合行尾，diff 就成了整份文件）。
@@ -28,7 +29,6 @@ ECON=svc/econ/econ.go
 BATTLE=svc/econ/battle.go
 COSMETIC=svc/econ/cosmetic.go
 APID=hosts/apid/main.go
-PSQL=${PSQL:-psql}
 ONLY=("$@")
 
 [ -n "${PG_TEST_URL:-}" ] || { echo "econ-pairs: PG_TEST_URL is not set (CI, or scripts/pg-local.sh pairs on the dev machine)" >&2; exit 2; }
@@ -46,8 +46,8 @@ trap 'git checkout -q -- "$ECON" "$BATTLE" "$COSMETIC" "$APID" 2>/dev/null' EXIT
 # reset 把库清成一张白纸；schema_version 一起没了，下一次 pgschema.Open 把迁移从头跑一遍。
 reset() {
 	local err
-	err=$("$PSQL" "$PG_TEST_URL" -q -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' 2>&1 >/dev/null) ||
-		{ echo "econ-pairs: cannot reset the database with '$PSQL': $err" >&2; exit 2; }
+	err=$(go run scripts/pgreset.go "$PG_TEST_URL" 2>&1 >/dev/null) ||
+		{ echo "econ-pairs: cannot reset the database at $PG_TEST_URL: $err" >&2; exit 2; }
 }
 
 # gotest 跑一个包里名字匹配的那些测试，回 0 = 红（有 --- FAIL），1 = 全绿，2 = 没编过 / 没跑起来。

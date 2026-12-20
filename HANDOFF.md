@@ -1688,15 +1688,17 @@ grpc-go 的 `GracefulStop` 最后卡在 `handlersWG.Wait()` 上（等处理函�
 配对验证」）："一个永远通过的测试和没有测试是一回事" —— 这条在经济那边欠着（上面「欠下的验证」）。脚本一处一处拆
 机制（条件 UPDATE、订单 / 收据的幂等闸门、写流水、结算闸门、bot 不拿钱、已拥有不再买、对账循环不停 / 有不符记
 WARNING / 没录像才标 aborted / 放不出来的录像不结算、`-allow-dev-iap`、幂等键必填），每条只跑和它配对的那条测试，
-必须红；开头先在没改过的源码上跑一遍（不绿就停），每条之间 `psql` 清库（`Reconcile` 看全库，上一条留下的行会
-让下一条红得莫名其妙），不管怎么退出被改的四个文件都还原（`trap`）。本机 `scripts/pg-local.sh pairs`（新加的模式）：
-13 条全红、退 0，每条约 3–8 秒；脚本自己的两条失败路也试过 —— 命中不了的模式报 `MUTATION DID NOT APPLY`、把 E1 配给
-不看它的 `TestElo` 报 `all green`，各退 1。CI：闸表作业在 `-race` 那一步之后多一步（`ci.yml`），**假设 ubuntu runner
-自带 `psql`** —— 第 71 次运行红在它前面那一步（见下一段），所以还没在 CI 里跑过；查过 runner-images 的
-`Ubuntu2604-Readme.md`（2026-12-21）：镜像里装了 PostgreSQL 18.7，`psql` 应该在；没有的话改成 Go 写一个小工具清库。踩到的：开发机
+必须红；开头先在没改过的源码上跑一遍（不绿就停），每条之间清库（`Reconcile` 看全库，上一条留下的行会
+让下一条红得莫名其妙；先是 `psql`，同日改成 `scripts/pgreset.go` —— 一个 `go run` 的小程序、`//go:build ignore`，
+不依赖机器上有没有 `psql`：GitHub 的 ubuntu-26.04 镜像里有 PostgreSQL 18.7，GitLab 的 `golang:1.25-bookworm` 里没有，
+所以 `.gitlab-ci.yml` 的 `roomd:gates` 也接上了这一步、排在闸表之后 —— 那边跑没跑过还没看过），不管怎么退出被改的四个文件都还原（`trap`）。本机 `scripts/pg-local.sh pairs`（新加的模式）：
+13 条全红、退 0，每条约 3–8 秒（换成 Go 清库之后又跑了一遍，13 条全红、退 0；连不上库的时候报 "cannot reset the
+database at …"、退 2）；脚本自己的两条失败路也试过 —— 命中不了的模式报 `MUTATION DID NOT APPLY`、把 E1 配给
+不看它的 `TestElo` 报 `all green`，各退 1。CI：闸表作业在 `-race` 那一步之后多一步（`ci.yml`）——
+第 71 次运行红在它前面那一步（见下一段），所以还没在 CI 里跑过，结果记在下一段交接里。踩到的：开发机
 检出的是 CRLF，perl 模式里的 `\n` 要写 `\r?\n`（E2 第一版把 `\n` 吃了留下 `\r`，整份文件行尾混了）；E4 的替换
 `SELECT $1 … WHERE false` 要带 `::bigint` / `::text`，不然 pgx 推不出参数类型、每条购买都报错 —— 红了，但红的原因
-不对（第一版就是这样，看日志才发现）。跳过的：GitLab 那份 CI 没接（镜像里有没有 `psql` 没查）；没有为 `AbortBattle`
+不对（第一版就是这样，看日志才发现）。跳过的：没有为 `AbortBattle`
 的闸门、`rate()` 的"只有真人局计分"配对（各自有测试看着，但没做变异）。
 
 **battled 收场时 gRPC 硬停的死锁**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 71 次运行抓到的，见 §3）：
@@ -1912,7 +1914,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   roomd 端到端结算链路没有测试~~ ✅ 2026-12-18 有了（`hosts/matchd/settle_test.go`，见 §5；
   真 apid + PG 那一条第 43 次运行在 CI 里过了；2026-12-18 起本机 `scripts/pg-local.sh` 也跑）；~~没有走 battled 的版本~~ ✅ 2026-12-21
   （`TestBattledSettlementReachesTheDatabase`，本机绿、三处变异红，CI 等下一次推送）；**econ-pairs 在 CI 里那一步还没真跑过**
-  （第 71 次运行红在它前面那一步；`psql` 在 runner 上有没有也还没验）。对账和标 aborted（2026-12-18）：PG 那四条
+  （第 71 次运行红在它前面那一步；清库 2026-12-21 起用 `scripts/pgreset.go`，不再依赖 `psql`；GitLab 那份也接上了，
+  那边跑没跑过还没看过）。对账和标 aborted（2026-12-18）：PG 那四条
   （`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、`TestReconcileSettlesAStuckBattleFromItsReplay`、
   `TestAbortedBattlePaysNothing`）和迁移 `006` 第 48 次运行在 CI 里过了（第 47 次红在 SQL 少引号，已修），
   本机 `scripts/pg-local.sh` 也跑；定时跑的接线 `TestReconcileLoopSettlesAndAbortsStuckBattles` 本机绿、CI 第 50 次

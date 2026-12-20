@@ -365,3 +365,8 @@ roomd:gates:
 
     # 二十条绿 + 二十条**必须红**。
     - bash scripts/roomd-gates.sh
+
+    # §20.10 经济那几道闸的配对验证：机制一处一处拆掉，配对的测试必须变红（13 条）。清库用的是
+    # `scripts/pgreset.go`（go run），这个镜像里没有 psql 也能跑；放在闸表之后 —— 它会清库，闸表
+    # 用的账号表不能在它前面没了。
+    - bash scripts/econ-pairs.sh
