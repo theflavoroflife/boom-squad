@@ -32,7 +32,10 @@ func TestMatchdOpensRoomsOnBattledOverGRPC(t *testing.T) {
 	matchOnBattled(t, "grpc")
 }
 
-func matchOnBattled(t *testing.T, via string) {
+// buildHosts 编这条链路要的四个程序（gated / matchd / battled / roomcli）；缺 wasm 或
+// bot-seat 就跳过。
+func buildHosts(t *testing.T) (*chain, map[string]string) {
+	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
 			msg := filepath.ToSlash(p) + " is missing; build it with: " +
@@ -60,25 +63,45 @@ func matchOnBattled(t *testing.T, via string) {
 		}
 		bin[name] = out
 	}
-	c := &chain{dir: dir, exe: exe}
+	return &chain{dir: dir, exe: exe}, bin
+}
 
-	// 钥匙和服务凭据都由 gated 生成。battled 认这把钥匙，所以 matchd 签的每一张票
-	// （人的、bot 的）在房间里都验得过；凭据是 matchd 向 battled 证明"我是撮合器"的。
-	key := filepath.Join(dir, "gate.key")
-	token := filepath.Join(dir, "service.token")
+// gateKeys 让 gated 生成一把钥匙和一份服务凭据。battled 认这把钥匙，所以 matchd 签的
+// 每一张票（人的、bot 的）在房间里都验得过；凭据是 matchd 向 battled 证明"我是撮合器"的。
+func gateKeys(t *testing.T, bin map[string]string, dir string) (key, token string) {
+	t.Helper()
+	key = filepath.Join(dir, "gate.key")
+	token = filepath.Join(dir, "service.token")
 	for _, args := range [][]string{{"-genkey", key}, {"-gen-service-token", token}} {
 		if out, err := exec.Command(bin["gated"], args...).CombinedOutput(); err != nil {
 			t.Fatalf("gated %v: %v\n%s", args, err, out)
 		}
 	}
+	return key, token
+}
+
+// battlePorts 是一个起好的 battled 的三个地址。
+type battlePorts struct{ game, control, grpc string }
+
+// startBattled 起一个 battled（HTTP 控制端口和 gRPC 端口各一个），等到控制接口应答。
+func startBattled(t *testing.T, c *chain, bin map[string]string, name, key, token string) battlePorts {
+	t.Helper()
+	p := battlePorts{game: freePort(t), control: freePort(t), grpc: freePort(t)}
+	c.start(t, name, bin["battled"], "-listen", p.game, "-control", p.control, "-grpc", p.grpc,
+		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
+	waitHTTP(t, "http://"+p.control+"/v1/rooms", http.StatusUnauthorized)
+	return p
+}
+
+func matchOnBattled(t *testing.T, via string) {
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
 	gate := "http://" + freePort(t)
 	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
-	game, control, gport := freePort(t), freePort(t), freePort(t)
-	c.start(t, "battled", bin["battled"], "-listen", game, "-control", control, "-grpc", gport,
-		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
-	waitHTTP(t, "http://"+control+"/v1/rooms", http.StatusUnauthorized)
+	bp := startBattled(t, c, bin, "battled", key, token)
+	game, control, gport := bp.game, bp.control, bp.grpc
 
 	battle := "http://" + control
 	if via == "grpc" {
@@ -131,4 +154,59 @@ func matchOnBattled(t *testing.T, via string) {
 	// 房间收场那一行在客户端看到 `Bye` 之后才打：等它，然后核对三个数是 battled
 	// 自己算出来的那几个。
 	c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", fin[4], fin[3]))
+}
+
+// 几个 battle 进程：`-battle` 给一个逗号分隔的地址表（http 和 grpc 混着也行），房间轮着开；
+// 表里连不上的那个跳过，这一局还是开在活着的那个上面。
+func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
+	gate := "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
+
+	// 表里 A 只有 HTTP 控制端口，B 只有 gRPC；表头两个是没人听的端口（端口 1：不占它，
+	// 所以也不会被这一局里的谁顺手拿到），一个走 HTTP 一个走 gRPC —— 两条路的"连不上"
+	// 都要认得。
+	a := startBattled(t, c, bin, "battledA", key, token)
+	b := startBattled(t, c, bin, "battledB", key, token)
+	dead := "127.0.0.1:1"
+	battles := "http://" + dead + ",grpc://" + dead + ",grpc://" + b.grpc + ",http://" + a.control
+	match := "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
+		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+
+	// 两局，各一个人排队、bot 补位。第一局从表头开始：两个没人听的跳过，开在 B 上；
+	// 下一局从 B 的后面开始，开在 A 上。
+	for _, account := range []string{"21", "22"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		out, err := exec.CommandContext(ctx, bin["roomcli"], "-match", match, "-account", account, "-expect", "").
+			CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("roomcli %s: %v\n%s\n--- matchd:\n%s", account, err, out, c.log("matchd"))
+		}
+	}
+	ml := c.log("matchd")
+	for _, want := range []string{
+		"battle   opening rooms on " + battles,
+		"room 1 on " + b.game + " (battled), seats [21 bot]",
+		"room 2 on " + a.game + " (battled), seats [22 bot]",
+	} {
+		if !strings.Contains(ml, want) {
+			t.Errorf("matchd's log has no %q:\n%s", want, ml)
+		}
+	}
+	if n := strings.Count(ml, dead+" did not answer"); n != 2 {
+		t.Errorf("matchd's log names a dead battle %d times, want 2 (the two at the head of the table, once each):\n%s", n, ml)
+	}
+	for name, want := range map[string]string{
+		"battledB": "room 1 opened by matchd: seats=2 ticks=20000 bots=2",
+		"battledA": "room 2 opened by matchd: seats=2 ticks=20000 bots=2",
+	} {
+		if bl := c.log(name); !strings.Contains(bl, want) {
+			t.Errorf("%s's log has no %q:\n%s", name, want, bl)
+		}
+	}
 }

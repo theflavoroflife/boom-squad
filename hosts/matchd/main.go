@@ -14,9 +14,10 @@
 // 不带 `-battle`：§6.5 的 `match → battle` 的**替身** —— 一局一个 roomd 子进程，
 // 开局契约走命令行参数。
 //
-// 带 `-battle http://…`：开房的是另一个进程（`hosts/battled`），开局契约是
-// 一次带服务凭据的 HTTP POST。接口的形状一样（"开一局：这些席位、这些票"）；
-// §6.5 里那是一次 gRPC `StartBattle`，这里是它的首个实现。
+// 带 `-battle http://…` 或 `-battle grpc://…`：开房的是另一个进程（`hosts/battled`），
+// 开局契约是一次带服务凭据的请求 —— gRPC 的 `StartBattle` 是 §6.5 的正式形状，HTTP POST
+// 是替身（闸表、curl 走它）。逗号分开是一个地址表：几个 battle 进程，房间轮着开，
+// 连不上的跳过。
 // 速率、wasm、规则文件、录像目录、bot 的搜索开关都是**那一边**的启动参数 ——
 // 撮合器只说这一局是谁、多少 tick、什么种子、报给谁。
 //
@@ -101,12 +102,11 @@ type launcher struct {
 	recordDir   string
 	workDir     string
 	nextPort    atomic.Int64
-	// battle 非空 = 房间由那个 battle 服务开（`-battle`，见 battle.go）；
+	// battles 非空 = 房间由表里的 battle 服务开（`-battle`，见 battle.go），轮着来；
 	// 空 = 一局一个 roomd 子进程。
-	battle string
-	// rpc 非空 = `-battle grpc://…`：开房走 gRPC 的 `StartBattle`；空 = HTTP 那条替身。
-	rpc battlepb.BattleClient
-	dev bool
+	battles    []battleRef
+	nextBattle atomic.Int64
+	dev        bool
 	// service 是服务凭据：账号模式下向 gated 要 **bot** 票用它，`-battle` 下向
 	// battle 证明"我是撮合器"也用它。nil = `-dev` 且不带 `-battle`：gated 谁问
 	// 就给谁签，matchd 直接报账号号码。
@@ -171,7 +171,7 @@ func (l *launcher) record(s *seating, seats []Seat) error {
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
 // 带了 `-battle` 的话房间不在这儿起（`openRemote`）。
 func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
-	if l.battle != "" {
+	if len(l.battles) > 0 {
 		return l.openRemote(room, seats)
 	}
 	s, err := l.seat(room, seats)
@@ -353,9 +353,10 @@ func main() {
 	ticketKey := flag.String("ticket-key", "", "the gate's public key file, passed on to every room")
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
 	battle := flag.String("battle", "",
-		"open rooms on this battle service's control port (http://…) instead of starting roomd "+
-			"processes; matchd must present -service-token to it, and the rate, wasm, rules, "+
-			"recordings and bot options are that service's own flags")
+		"open rooms on a battle service instead of starting roomd processes: http://host:port (the control "+
+			"port) or grpc://host:port (StartBattle); a comma-separated table spreads rooms round-robin over "+
+			"several battles and skips one that does not answer. matchd must present -service-token to it, "+
+			"and the rate, wasm, rules, recordings and bot options are that service's own flags")
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
 	botPreludes := flag.Bool("bot-preludes", true,
@@ -395,6 +396,7 @@ func main() {
 	if *ticks > uint(^uint32(0)) {
 		die("-ticks must fit in 32 bits")
 	}
+	var refs []battleRef
 	if *battle != "" {
 		// 速率、wasm、规则、录像目录都是那一边的启动参数：这里给了也不会被用到，
 		// 安静忽略的话，一个以为设了录像目录的 matchd 会在对账时找不到录像。
@@ -403,11 +405,27 @@ func main() {
 				die("%s is the battle's own flag when -battle is given (see battled)", name)
 			}
 		}
-		// 两种传输：`http://` 是控制接口的 POST（替身），`grpc://` 是 §6.5 的 `StartBattle`。
-		if !strings.HasPrefix(*battle, "http://") && !strings.HasPrefix(*battle, "grpc://") {
-			die("-battle must start with http:// or grpc://")
+		// 两种传输：`http://` 是控制接口的 POST（替身），`grpc://` 是 §6.5 的 `StartBattle`；
+		// 逗号分开的是一个表，房间在表里轮着开。
+		var addrs []string
+		for _, a := range strings.Split(*battle, ",") {
+			a = strings.TrimRight(strings.TrimSpace(a), "/")
+			if !strings.HasPrefix(a, "http://") && !strings.HasPrefix(a, "grpc://") {
+				die("-battle must start with http:// or grpc:// (got %q)", a)
+			}
+			addrs = append(addrs, a)
+			ref := battleRef{addr: a}
+			if addr, ok := strings.CutPrefix(a, "grpc://"); ok {
+				// grpc.NewClient 不连：连不连得上在第一次 StartBattle 时才知道（有上限）。
+				conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+				if err != nil {
+					die("-battle %s: %v", a, err)
+				}
+				ref.rpc = battlepb.NewBattleClient(conn)
+			}
+			refs = append(refs, ref)
 		}
-		*battle = strings.TrimRight(*battle, "/")
+		*battle = strings.Join(addrs, ",")
 	} else {
 		for name, v := range map[string]string{"-ticket-key": *ticketKey, "-roomd": *roomd, "-bot-seat": *botSeat} {
 			if v == "" {
@@ -439,19 +457,15 @@ func main() {
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
 		botSeat: *botSeat, botPreludes: *botPreludes, botReply: *botReply, botRope: *botRope, botNodes: *botNodes,
 		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
-		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work, battle: *battle, dev: *dev}
+		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work, battles: refs, dev: *dev}
 	if l.recordDir != "" {
 		logf("record  saving completed rooms to %s", l.recordDir)
 	}
-	if l.battle != "" {
-		logf("battle   opening rooms on %s", l.battle)
-		if addr, ok := strings.CutPrefix(l.battle, "grpc://"); ok {
-			// grpc.NewClient 不连：连不连得上在第一次 StartBattle 时才知道（有上限）。
-			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-			if err != nil {
-				die("-battle %s: %v", l.battle, err)
-			}
-			l.rpc = battlepb.NewBattleClient(conn)
+	if len(l.battles) > 0 {
+		logf("battle   opening rooms on %s", *battle)
+		if len(l.battles) > 1 {
+			logf("battle   %d battle services in the table; rooms go round-robin, one that does not answer is skipped",
+				len(l.battles))
 		}
 	}
 	if *rules != "" {

@@ -11,12 +11,16 @@ package main
 // 两种传输：`-battle grpc://host:port` 是 OVERVIEW §6.5 那次 gRPC `StartBattle`
 // （正式形状，`proto/battle/v1`）；`-battle http://…` 是控制接口的一次 POST（替身，
 // 闸表和 curl 调试还走它）。两条路交的是同一份契约。
+//
+// `-battle` 还可以是一个逗号分隔的地址表（几种传输混着也行）：房间在表里轮着开，
+// 连不上的那个跳过 —— 几个 battle 进程就是这样用的。
 
 import (
 	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -92,18 +97,62 @@ func (l *launcher) openRemote(room uint64, seats []Seat) ([]Assignment, error) {
 	return out, nil
 }
 
-// postStart 把开局契约交给 battle：`-battle grpc://…` 走 gRPC 的 `StartBattle`（正式形状），
-// 否则 `POST /v1/room/start`（替身）。两条都要带服务凭据，都要回这一局的入口地址；
-// 房间号开着、正文有毛病都是开不了这一局的理由，原样报给撮合器。
+// battleRef 是 `-battle` 表里的一个：地址，和（`grpc://` 时）现成的客户端。
+type battleRef struct {
+	addr string
+	rpc  battlepb.BattleClient
+}
+
+// battleDown 是"这个 battle 没答应"（连不上、挂了）：`postStart` 据此试表里的下一个。
+// 其余的错（房间号开着、正文有毛病、超时）都是 battle 给的答案，不换人。
+type battleDown struct {
+	addr string
+	err  error
+}
+
+func (d *battleDown) Error() string { return fmt.Sprintf("battle %s: %v", d.addr, d.err) }
+
+// postStart 把开局契约交给 battle，回这一局的入口地址：`grpc://` 走 gRPC 的 `StartBattle`
+// （正式形状），`http://` 走 `POST /v1/room/start`（替身）。两条都要带服务凭据；
+// 房间号开着、正文有毛病都是开不了这一局的理由，原样报给撮合器。表里有几个的时候从
+// 上一次的下一个开始轮，连不上的跳过。
 func (l *launcher) postStart(req startRequest) (string, error) {
-	if l.rpc != nil {
-		return l.rpcStart(req)
+	n := len(l.battles)
+	if n == 0 {
+		return "", errors.New("battle: no -battle given")
 	}
-	return l.httpStart(req)
+	first := int(l.nextBattle.Add(1)-1) % n
+	var last error
+	for i := range n {
+		k := (first + i) % n
+		ref := l.battles[k]
+		addr, err := l.startOn(ref, req)
+		if err == nil {
+			// 下一局从答应的那个的后面开始：跳过的那个不占轮次（表头死了的时候两个
+			// 活着的交替开，而不是连着两次开在同一个上）。几个房间同时开的时候各数各的，
+			// 轮转只是尽量均匀。
+			l.nextBattle.Store(int64(k + 1))
+			return addr, nil
+		}
+		var down *battleDown
+		if !errors.As(err, &down) {
+			return "", err
+		}
+		last = err
+		logf("battle   %s did not answer: %v", ref.addr, down.err)
+	}
+	return "", last
+}
+
+func (l *launcher) startOn(ref battleRef, req startRequest) (string, error) {
+	if ref.rpc != nil {
+		return l.rpcStart(ref, req)
+	}
+	return l.httpStart(ref.addr, req)
 }
 
 // rpcStart 是 gRPC 的 `StartBattle`：和 HTTP 那次 POST 一样的上限（15 秒），凭据放 metadata。
-func (l *launcher) rpcStart(req startRequest) (string, error) {
+func (l *launcher) rpcStart(ref battleRef, req startRequest) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), battleTimeout)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+hex.EncodeToString(l.service))
@@ -112,24 +161,27 @@ func (l *launcher) rpcStart(req startRequest) (string, error) {
 	for _, b := range req.Bots {
 		in.Bots = append(in.Bots, &battlepb.BotSeat{Seat: int32(b.Seat), Ticket: b.Ticket, Fill: b.Fill})
 	}
-	got, err := l.rpc.StartBattle(ctx, in)
+	got, err := ref.rpc.StartBattle(ctx, in)
 	if err != nil {
-		return "", fmt.Errorf("battle: start room %d: %s", req.Room, status.Convert(err).Message())
+		if status.Code(err) == codes.Unavailable {
+			return "", &battleDown{ref.addr, err}
+		}
+		return "", fmt.Errorf("battle %s: start room %d: %s", ref.addr, req.Room, status.Convert(err).Message())
 	}
 	if got.Addr == "" {
-		return "", fmt.Errorf("battle: start room %d answered without an address", req.Room)
+		return "", fmt.Errorf("battle %s: start room %d answered without an address", ref.addr, req.Room)
 	}
 	return got.Addr, nil
 }
 
 // httpStart 是 `POST /v1/room/start`：带服务凭据，要回 200 和这一局的入口地址。
 // 409（房间号开着）、400（正文有毛病）都是开不了这一局的理由，原样报给撮合器。
-func (l *launcher) httpStart(req startRequest) (string, error) {
+func (l *launcher) httpStart(addr string, req startRequest) (string, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
 	}
-	r, err := http.NewRequest(http.MethodPost, l.battle+"/v1/room/start", bytes.NewReader(body))
+	r, err := http.NewRequest(http.MethodPost, addr+"/v1/room/start", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -137,7 +189,7 @@ func (l *launcher) httpStart(req startRequest) (string, error) {
 	r.Header.Set("Content-Type", "application/json")
 	resp, err := battleClient.Do(r)
 	if err != nil {
-		return "", fmt.Errorf("battle: %w", err)
+		return "", &battleDown{addr, err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
