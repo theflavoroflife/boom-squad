@@ -8,6 +8,7 @@
 #   scripts/pg-local.sh down             关掉
 #   scripts/pg-local.sh psql             用 psql 连上这个库
 #   scripts/pg-local.sh gates            用这个库跑 scripts/roomd-gates.sh（第 32–37 条的账号走 PG）
+#   scripts/pg-local.sh pairs            用这个库跑 scripts/econ-pairs.sh（§20.10 的配对验证：拆掉机制，测试必须红）
 #
 # 第一次跑会下载 EDB 的二进制包（约 330 MB，只解出 bin / lib / share）到 target/pg/、
 # initdb 一次（target/pg-data/）；之后一秒内起来。库只听 127.0.0.1:5499（PG_LOCAL_PORT
@@ -82,7 +83,7 @@ fresh() {
 
 MODE=${1:-test}
 case "$MODE" in
-up | down | psql | gates) shift ;;
+up | down | psql | gates | pairs) shift ;;
 *) MODE=test ;; # 没有参数，或者第一个参数就是包名
 esac
 
@@ -111,6 +112,11 @@ gates)
 	own
 	fresh
 	GATED_DB=$URL PG_TEST_URL=$URL PG_REQUIRED=1 bash scripts/roomd-gates.sh
+	;;
+pairs)
+	own
+	fresh
+	PSQL=$PGBIN/psql$EXE PG_TEST_URL=$URL PG_REQUIRED=1 bash scripts/econ-pairs.sh "$@"
 	;;
 test)
 	own

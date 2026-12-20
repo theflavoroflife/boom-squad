@@ -2053,6 +2053,25 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 照样记（`rated = false`）。`GET /v1/profile` 返回 `mmr` / `games` / `wins`。读分用
 `FOR UPDATE`：同一个人的两局同时结算时，后一局读到的是前一局之后的分。
 
+**§20.10 的配对验证**（`scripts/econ-pairs.sh`，2026-12-21；CI 的闸表作业每次都跑，本机
+`scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，
+只跑和它配对的那条测试，**必须变红**，再把源码还原；开头先在没改过的源码上跑一遍同样的测试
+（那一遍不绿，后面的红说明不了什么），每条之间把库清空（上一条留下的行不能让下一条莫名其妙地红，
+`Reconcile` 看的是全库）。十三条全红：E1 去掉条件 UPDATE 的 `AND 余额 + delta >= 0` →
+`TestConcurrentPurchase` 红（49 路撞到表上的 `CHECK (gems >= 0)`，错误不是 `ErrInsufficient`——
+条件 UPDATE 没了，最后一道机制顶上来，测试分得清这两种红）；E2 / E3 去掉订单、收据的
+`ON CONFLICT DO NOTHING` → `TestDuplicateDelivery` 红（变成唯一约束错误，不是 `ErrDuplicate`）；
+E4 不写流水 → `TestReconcileAfterWorkload` 红（9 个钱包的余额和流水不符）；E5 结算闸门去掉
+`WHERE status = 'running'` → `TestSettleOnce` 红（第二次结算撞到 `player_battle_stats` 的主键）；
+E6 bot 席位也发金币 → 外键错；E7 买过的还能买 → `TestBuyCosmetic` 红；A1 对账循环出错就停、
+A2 有不符不记 WARNING → `TestReconcileLoopKeepsGoing` 红；A3 没录像的不标 aborted、A4 放不出来
+的录像也拿去结算 → 各自的测试红；A5 `-allow-dev-iap` 不看、A6 没带幂等键的购买不拒 →
+`TestSessionEndpointsAnswers` 红。一条没红（全绿、模式没命中、改完编不过）脚本退 1 —— 这两条路也
+试过（一个命中不了的模式、一个配错了对的测试，各退 1 一次）。写的时候踩到的：开发机上 git 检出的
+是 CRLF，perl 模式里的 `\n` 要写成 `\r?\n`，不然整份文件的行尾混了、`git diff` 成了整份文件；
+E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参数类型、每一条购买都报错 —— 红是红了，
+但红的原因不对。GitLab 那份 CI 没接这一步（它的闸表镜像里有没有 `psql` 没查过）。
+
 ### 待验证（"先快速开发、验证靠后"欠下的）
 
 - [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
@@ -2069,8 +2088,9 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
       `scripts/pg-local.sh` 绿；CI 第 50 次运行红在它的接线，已修，等下一次推送）；
       `-reconcile-every` 没有在真跑的服务里开着看过（每轮的耗时、日志量都没量）；
       `-reconcile-age` 和一局最长多久的关系没量
-- [ ] §20.10 的配对验证：拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
-      对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`
+- [x] §20.10 的配对验证：~~拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
+      对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`~~（✅ 2026-12-21
+      `scripts/econ-pairs.sh`，十三条全红，见上面；CI 的闸表作业从第 71 次运行起跑，结果记在 HANDOFF）
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
 - [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：优雅收场 2026-12-21 有了（上面

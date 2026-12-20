@@ -6,10 +6,14 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**CI 的 Windows 列跑 C# 联机测试**：`ci.yml` 的
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**§20.10 的配对验证 `scripts/econ-pairs.sh`**：把条件 UPDATE /
+   幂等闸门 / 写流水 / 结算闸门……一处一处拆掉，配对的测试必须变红，13 条全红；闸表作业在 `-race` 之后多一步，本机
+   `scripts/pg-local.sh pairs`，2026-12-21，见 §5；第 71 次运行是它在 CI 里第一次跑，结果记在下一段交接里 —— 这一步假设
+   ubuntu runner 自带 `psql`）。
+   它前面是 `0d0a616`（**CI 的 Windows 列跑 C# 联机测试 + 闸表作业跑 `-race`** 的交接，和 `dd90923` 同一次推送：`ci.yml` 的
    `native x86_64-pc-windows-msvc` 在桥的冒烟之后多一步 `go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
-   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；同一次推送起闸表作业对三个包跑 `-race`，第 69 次运行全绿，闸表作业 8 分 54 秒，`-race` 那一步 worms 9.2 / battled 20.3 / taskqueue 18.6 秒，见 §3）。
-   它前面是 `6e6f25f`（**`BeginAsync`** 的交接，和 `55c2065` 同一次推送；第 67 次运行全绿，闸表作业 7 分 26 秒，见 §3）；再前面是 `358dc22`
+   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；第 69 次运行全绿，闸表作业 8 分 54 秒，`-race` 那一步 worms 9.2 / battled 20.3 / taskqueue 18.6 秒，见 §3）。
+   再前面是 `6e6f25f`（**`BeginAsync`** 的交接，和 `55c2065` 同一次推送；第 67 次运行全绿，闸表作业 7 分 26 秒，见 §3）；再前面是 `358dc22`
    （**Unity 场景里的壳**：一局联机的流程抽成纯 C# 的 `OnlineSession`，加三个 MonoBehaviour（`BoomSquadRunner` / `TerrainPainter` / `WormDrawer`）
    和地形改动事件 `CarvedThisFrame` / `TerrainDirty`；本机没有 Unity，三个 MonoBehaviour 只拿手写的 UnityEngine 替身编过一遍，没在编辑器里
    跑过，2026-12-21，见 §5；第 66 次运行全绿，闸表作业 7 分 52 秒）；再前面是 `631e3be`（**两个 C# 客户端对打**：没有 bot，两边都打 golden 剧本，终局必须是 golden 哈希，顺带补上了服务端"`Bye` 之后再收半秒
@@ -1664,6 +1668,20 @@ grpc-go 的 `GracefulStop` 最后卡在 `handlersWG.Wait()` 上（等处理函�
 本机：`go test ./hosts/battled ./hosts/matchd ./hosts/roomd`、`go vet`、gofmt。跳过的：没有重跑 CI（要用户点头），
 修法随下一次推送验证；`-race` 没跑。
 
+**§20.10 的配对验证：`scripts/econ-pairs.sh`**（2026-12-21，模型自己排的下一刀；说明见 `README.md`「经济 → §20.10 的
+配对验证」）："一个永远通过的测试和没有测试是一回事" —— 这条在经济那边欠着（上面「欠下的验证」）。脚本一处一处拆
+机制（条件 UPDATE、订单 / 收据的幂等闸门、写流水、结算闸门、bot 不拿钱、已拥有不再买、对账循环不停 / 有不符记
+WARNING / 没录像才标 aborted / 放不出来的录像不结算、`-allow-dev-iap`、幂等键必填），每条只跑和它配对的那条测试，
+必须红；开头先在没改过的源码上跑一遍（不绿就停），每条之间 `psql` 清库（`Reconcile` 看全库，上一条留下的行会
+让下一条红得莫名其妙），不管怎么退出被改的四个文件都还原（`trap`）。本机 `scripts/pg-local.sh pairs`（新加的模式）：
+13 条全红、退 0，每条约 3–8 秒；脚本自己的两条失败路也试过 —— 命中不了的模式报 `MUTATION DID NOT APPLY`、把 E1 配给
+不看它的 `TestElo` 报 `all green`，各退 1。CI：闸表作业在 `-race` 那一步之后多一步（`ci.yml`），**假设 ubuntu runner
+自带 `psql`** —— 第一次跑是第 71 次运行，结果记在下一段交接里；没有的话改成 Go 写一个小工具清库。踩到的：开发机
+检出的是 CRLF，perl 模式里的 `\n` 要写 `\r?\n`（E2 第一版把 `\n` 吃了留下 `\r`，整份文件行尾混了）；E4 的替换
+`SELECT $1 … WHERE false` 要带 `::bigint` / `::text`，不然 pgx 推不出参数类型、每条购买都报错 —— 红了，但红的原因
+不对（第一版就是这样，看日志才发现）。跳过的：GitLab 那份 CI 没接（镜像里有没有 `psql` 没查）；没有为 `AbortBattle`
+的闸门、`rate()` 的"只有真人局计分"配对（各自有测试看着，但没做变异）。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1844,7 +1862,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 **欠下的验证**（"先快速开发、验证靠后"时期留下的）：
 
 - 经济 / 结算 / 等级分 / 装饰物（清单在 `README.md`「经济 → 待验证」）：PG 测试只在 CI 跑；
-  §20.10 的配对验证（拆掉机制必须变红）没有为经济做；~~`apid` 的 HTTP 层没有测试~~ ✅
+  ~~§20.10 的配对验证（拆掉机制必须变红）没有为经济做~~ ✅ 2026-12-21（`scripts/econ-pairs.sh`，13 条全红，见 §5）；~~`apid` 的 HTTP 层没有测试~~ ✅
   2026-12-18（`hosts/apid/main_test.go`，假的经济库，本机跑，见 §5）；~~matchd → apid →
   roomd 端到端结算链路没有测试~~ ✅ 2026-12-18 有了（`hosts/matchd/settle_test.go`，见 §5；
   真 apid + PG 那一条第 43 次运行在 CI 里过了；2026-12-18 起本机 `scripts/pg-local.sh` 也跑）。对账和标 aborted（2026-12-18）：PG 那四条

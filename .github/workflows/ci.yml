@@ -269,6 +269,13 @@ jobs:
       - name: go test -race (worms, battled, taskqueue)
         run: go test -race -count=1 ./worms/ ./hosts/battled/ ./hosts/internal/taskqueue/
 
+      # §20.10 的配对验证（OVERVIEW 末段："一个永远通过的测试和没有测试是一回事"）：把条件 UPDATE、
+      # 幂等闸门、写流水、结算闸门、对账循环……各拆掉一处，和它配对的测试必须变红；一条没红这一步就红。
+      # 每条之间把库清空（`psql` 在 runner 上自带），所以放在 go test 之后、闸表之前 —— 闸表用的账号表
+      # 由 gated 启动时自己迁移回来。本机是 `scripts/pg-local.sh pairs`。
+      - name: econ pairs (remove the mechanism, the paired test must go red)
+        run: bash scripts/econ-pairs.sh
+
       # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
       - name: core must not import game logic
         run: |
