@@ -6,8 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 收场时 gRPC 硬停的竞态**：CI 第 62 次运行抓到的，`gs.Stop()` → `GracefulStop` + 5 秒兜底，
-   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `796cf54`（**C# 重连**的交接，和 `1d9b1dc` 同一次推送，同一天；第 62 次运行红在上面那条竞态上，见 §3，和那一刀的改动无关）；再前面是 `03f91a1`（**Unity 主循环接法**的交接，和 `b8d9eec` 同一次推送，同一天；第 61 次运行全绿，闸表作业 7 分 31 秒，见 §3）；再前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行全绿，闸表作业 7 分 44 秒，见 §3）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**两个 C# 客户端对打**：没有 bot，两边都打 golden 剧本，终局必须是 golden 哈希，
+   2026-12-21；顺带补上了服务端"`Bye` 之后再收半秒自报"的洞，`core.settleReports`；它的 CI 结果记在下一次交接里）。它前面是 `44acdc0`（**battled 收场时 gRPC 优雅停**的交接，和 `783480d` 同一次推送，同一天；第 63 次运行全绿，闸表作业 7 分 29 秒，见 §3）；再前面是 `796cf54`（**C# 重连**的交接，和 `1d9b1dc` 同一次推送，同一天；第 62 次运行红在 `hosts/battled` 一条 gRPC 收场的竞态上，见 §3，和那一刀的改动无关，下一刀修了）；再前面是 `03f91a1`（**Unity 主循环接法**的交接，和 `b8d9eec` 同一次推送，同一天；第 61 次运行全绿，闸表作业 7 分 31 秒，见 §3）；再前面是 `3af7545`（**服务端数少报的哈希 + 闸表第 43 条 `silent-client`**的交接，和 `40406d0` 同一次推送，同一天；第 60 次运行全绿，闸表作业 7 分 44 秒，见 §3）；再前面是 `e961001`（**Unity 客户端联机（第一版）**的交接，和 `3d8abb5` 同一次推送，同一天；第 59 次运行全绿，闸表作业 7 分 37 秒，见 §3）；再前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -67,7 +67,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `03f91a1`（第 61 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，已修、见 §3；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `44acdc0`（第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -383,6 +383,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-20，`44acdc0`（battled 收场时 gRPC 优雅停的交接，和 `783480d` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 63 次运行，run id 50661313234，第 1 次尝试就绿；第 62 次红的那条 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC`
+  在 Ubuntu 上过了）：闸表作业 18:10:39→18:18:08Z（**7 分 29 秒**），**43 条**全过（23 绿 + 20 必须红）；`go test`
+  那一步 `hosts/matchd` 129.9 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled` 18.4 秒、`worms` 6.0 秒、
+  `hosts/botworker` 5.5 秒、`hosts/apid` 0.4 秒、`svc/econ` 0.3 秒、`hosts/gated` 0.1 秒、`core/wire` 0.04 秒、
+  `hosts/internal/roomutil` 0.009 秒；fmt + clippy 18:10:40→18:11:02Z、Linux 原生列 18:10:40→18:12:41、Windows
+  18:10:36→18:13:33、wasm 18:10:44→18:11:18、Apple 18:10:36→18:12:27、矩阵作业 18:13:40→18:13:42 —— 第一个作业
+  18:10:36 开跑、最后一个 18:18:08 结束，整次约 7 分半。
 - **2026-12-20，`796cf54`（C# 重连那一半的交接，和 `1d9b1dc` 同一次推送）在 GitHub Actions 上没有全绿**（第 62 次运行，
   run id 50659780737）：闸表作业红在 `go test` 那一步，`hosts/battled` 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC`：
   `AbortBattle room 7 while draining: rpc error: code = Unavailable desc = error reading from server: EOF aborted=false, want aborted`
@@ -1454,10 +1462,10 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 「服务端数少报的哈希」）、`confirm-upto-off-by-one`（客户端每个窗口慢一 tick，
 终局哈希一样）。本机：gofmt、`go vet ./...`、`unity-bridge-smoke.ps1`（桥的冒烟还是 `0xfafc2545691994d2`）。
 跳过的：`hosts/matchd` 整包没重跑（只加了一个测试文件）；CI 不跑这条（Windows 列没有 Go / wasm / bot-seat）；
-内容表装错看不出（这一局服务端给的就是默认内容）；~~重连（Snapshot → `LoadState`）没做~~（✅ 同日，见下面「C# 重连」）；两个 C# 客户端对打
-没做；Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
+内容表装错看不出（这一局服务端给的就是默认内容）；~~重连（Snapshot → `LoadState`）没做~~（✅ 同日，见下面「C# 重连」）；~~两个 C# 客户端对打没做~~（✅ 同日，见下面「两个 C# 客户端对打」）
+Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
 （工具链在 `C:\Rust`：`PATH=/c/Rust/cargo/bin`、`CARGO_HOME=C:\Rust\cargo`、`RUSTUP_HOME=C:\Rust\rustup`）。
-**下一步**：~~服务端数少报的哈希~~（✅ 同日）；~~Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）~~（✅ 同日，见下一段）；~~重连那一半~~（✅ 同日，见「C# 重连」）；两个 C# 客户端对打。
+**下一步**：~~服务端数少报的哈希~~（✅ 同日）；~~Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）~~（✅ 同日，见下一段）；~~重连那一半~~（✅ 同日，见「C# 重连」）；~~两个 C# 客户端对打~~（✅ 同日，见「两个 C# 客户端对打」）。
 
 **服务端数少报的哈希 + 闸表第 43 条 `silent-client`**（2026-12-21，`worms/room.go`、`hosts/roomcli/main.go`、
 `scripts/roomd-gates.sh`、`.github/workflows/ci.yml`）：`judge` 原来只数"报了的"（一致或者分叉），一个从不自报的
@@ -1497,7 +1505,7 @@ Bye 之前断，这条路径没有健康的办法验）。**顺带发现**：`no
 这条变异从此是时序的，`Ready` 里那次预发仍然是保证。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、桥的冒烟
 不受影响（它不编 `RoomClient.cs`）。跳过的：Unity 编辑器里没有 MonoBehaviour / 场景 / UI（`Pump` 每帧一次的形状已定，
 接的时候 `Update` 里调 `Pump`、渲染读 `Match`）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
-两个 C# 客户端对打没做。**下一步**：~~C# 重连那一半（Snapshot → `LoadState`）~~（✅ 同日，见下一段）；MonoBehaviour 壳（一个场景：连上、按帧 `Pump`、把 `RenderView` 画出来）；两个 C# 客户端对打；
+~~两个 C# 客户端对打没做~~（✅ 同日，见下一段）。**下一步**：~~C# 重连那一半（Snapshot → `LoadState`）~~（✅ 同日，见下一段）；MonoBehaviour 壳（一个场景：连上、按帧 `Pump`、把 `RenderView` 画出来）；~~两个 C# 客户端对打~~（✅ 同日）；
 Steam 票。
 
 **C# 重连（Snapshot → `LoadState`）**（2026-12-21，`unity/Assets/BoomSquad/RoomClient.cs` / `SimMatch.cs`、
@@ -1528,7 +1536,30 @@ step 之前处理完）；**三条是时序的**：不装快照（`resume-no-loa
 跳过的：`hosts/matchd` 整包没重跑（只跑了 `TestCSharpClient*` 两条）；`SeatTaken` 重试那条路没走到（认票的
 房间直接顶掉旧连接）；不认票的房间里的重连没试；重连只在"服务端好好地在跑"时验过；`Reconnect` 里的
 `Thread.Sleep(150)` 在 Unity 主线程上会卡一帧（只在重试时发生，真要避免得把重连也挪到后台线程 —— 没做）；
-两个 C# 客户端对打没做；Unity 编辑器里没有 MonoBehaviour / 场景 / UI。
+~~两个 C# 客户端对打没做~~（✅ 同日，见下面）；Unity 编辑器里没有 MonoBehaviour / 场景 / UI。
+
+**两个 C# 客户端对打 golden + `Bye` 之后的自报**（2026-12-21，`hosts/matchd/csharp_test.go`、`core/host.go`、
+`worms/room.go`、`worms/room_test.go`）：`TestTwoCSharpClientsPlayGoldenOnBattled` 起一条 `-ticks 1000`、
+`-fill-after 5s` 的链（`csharpChain(t, ticks, fillAfter)`，从 `csharpSmoke` 里抽出来的；补位等 5 秒是让两个账号先都
+坐下、bot 不插队），跑两个 `NetBridgeSmoke` 进程（`csharp-a` / `csharp-b`），没有 bot，各打 golden 剧本里属于自己席位的
+输入。断言：两个进程 exit 0、哈希都等于 `goldenHash(t)`（从本地那份 wasm 问 `sim_golden_hash`，不是写死的）、
+tick=1000、turns=7、rejects=0、席位是 {0,1}、battled 的收场一行 `winner=-1 hash=golden`、日志里没有"自报对不上"也没有
+"少报"。绿：10 秒一局，两跑都绿。变异（`target/hv/mut-two.py`）：剧本筛选改成 `f.Slot == 0`（席位 1 也打席位 0 的
+输入）→ 席位 1 算出 `0x5db6d0f0b5ad33f9`、红；两边都把全部输入发一遍 → 还是绿（sim 自己丢掉轮不到的席位发来的意图，按设计）。
+**顺带抓到一个服务端的洞**：第一跑 battled 说 `seat 1 reported 6 of 7 turn boundaries`（第二跑两个席位都少报），而两边客户端
+都比过了 7 个边界 —— 丢的是最后一个边界（tick 994）那条自报。成因：按帧推进的客户端（16 ms 一帧 = 480 Hz 下 8 个 tick）
+常常在**同一条 `Pump` 里**先拿到最后几条 `Confirm`、再拿到 `Bye`，然后才 step 过最后一个边界、才发自报；而 `core` 的 `loop`
+在发 `Bye` 之前就回来了、回来就不再排空入站队列。收场前留给它的窗口只有 `Delay`（6）个 tick = 12.5 ms，所以能不能判到全看
+运气（本机 61、63 次的单客户端测试之所以绿，是那一局最后一个边界离收场远）。修法在 `core`：`Run` 里 `flush` 之后加
+`settleReports(LateReportGrace)`（500 ms）—— 再排空一小会儿入站，**只收 `HashReport`**（意图 / Ready / 握手照旧丢，也不回
+Reject —— 客户端已经拿到 Bye 了）；三个出口：没有**在线**的席位还在少报（`LockstepRoom.UnderReported`，`underReported`
+改名导出；`core` 用可选接口 `underReporter` 问，`RoomLogic` 接口本身不变）、连接全断、到点。先红的测试：
+`worms.TestLateHashReportsAfterByeAreJudged` —— 一个把全部自报压到 `Bye` 之后才发的客户端（`lateReportingClient`，1000 tick
+无输入 2 个边界），修之前红在 `seat 0 reported 0 of 2`，修之后绿，十跑全绿。本机：`go test ./core/... ./worms/...`、
+三条 C# 测试各两遍、`go test ./hosts/... ./core/... ./worms/...` 整体绿（matchd 整包 204 秒，这次重跑了）、`go vet ./...`、gofmt。
+跳过的：`expected`（"该报的数"）仍然不含终局那个 tick 上的边界（要客户端 step 过终局 tick 才报得出来，一个收到 Bye 就停的
+客户端报不了 —— 没动）；500 ms 这个数没有量过真实 Unity 客户端的帧时间（16 ms 下一帧绰绰有余，卡顿超过半秒的自报照样丢，
+会以"少报"留痕）；闸表脚本 `scripts/roomd-gates.sh` 本机没重跑（CI 跑）；`-race` 没跑。
 
 **battled 收场时 gRPC 硬停的竞态**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 62 次运行抓到的，
 见 §3）：收场的最后一步原来是 `gs.Stop()`。`TestABattleThatIsDrainingRefusesStartBattleOverGRPC` 里那条
