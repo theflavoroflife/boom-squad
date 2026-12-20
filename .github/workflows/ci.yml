@@ -263,6 +263,12 @@ jobs:
           WORMS_REQUIRE_WASM: "1"
           PG_REQUIRED: "1"
 
+      # 并发最多的三个包再在竞态检测器下跑一遍（本机 2026-12-21 对 `core/... worms/... hosts/... svc/...`
+      # 全绿，见 HANDOFF §3）。`hosts/matchd` 在 -race 下要三四分钟，先不进 CI；它的端到端在 battled 那边
+      # 也有一份。
+      - name: go test -race (worms, battled, taskqueue)
+        run: go test -race -count=1 ./worms/ ./hosts/battled/ ./hosts/internal/taskqueue/
+
       # §18 的依赖方向：`core/ ← worms/ ← hosts/`，箭头只朝一个方向。
       - name: core must not import game logic
         run: |

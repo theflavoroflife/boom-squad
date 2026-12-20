@@ -2074,8 +2074,8 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
 - [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：优雅收场 2026-12-21 有了（上面
-      「battled 优雅收场」；SIGTERM / 第二个 Ctrl-C 没在测试里发过）；`-race` 只在 `worms/battle_test.go` 上
-      跑过，没在 `hosts/battled` 上跑；
+      「battled 优雅收场」；SIGTERM / 第二个 Ctrl-C 没在测试里发过）；~~`-race` 没在 `hosts/battled` 上跑过~~（✅ 2026-12-21 本机对 `core/... worms/... hosts/... svc/...` 全绿；
+      CI 的闸表作业从同日起对 `worms` / `hosts/battled` / `hosts/internal/taskqueue` 跑 `-race`）；
       控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；真 apid + PostgreSQL
       的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本；
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
