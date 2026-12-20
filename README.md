@@ -208,7 +208,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
-| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled） |
+| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用 |
 | `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST），收场后结算 |
 | `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
 | `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
@@ -1470,7 +1470,7 @@ match）：
 
 **还是替身的东西**（都写在代码注释里）：多房间 battle 有了第一版（下面
 「多房间的 battle」），但 `StartBattle` 是 HTTP 不是 gRPC；bot 走 Redis Stream 有了（`battled -bot-queue` + `hosts/botworker`，
-2026-12-20，下面「bot 走队列」；roomd 自己开房时 bot 还是本机 `exec`）；队列在内存里（`matchd` 重启 = 队列清空）；未指定地图种子或规则时使用
+2026-12-20，下面「bot 走队列」；roomd 自己开房时 bot 还是本机 `exec`）；队列默认在内存里（`matchd` 重启 = 队列清空；`-queue redis://…` 让几个 matchd 共用一条队，2026-12-20，下面「撮合队列放进 Redis」）；未指定地图种子或规则时使用
 golden 开局；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
 
@@ -1597,6 +1597,47 @@ battled + botworker + miniredis，两个 bot 从队列里来、打完一局、�
 只有 miniredis）；带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
 botworker 挂在 bot 起来之前、另一个 botworker 接手那条只有队列层的测试，没有进程级的；
 `-race` 没跑。
+
+### 撮合队列放进 Redis：`matchd -queue redis://…`（2026-12-20 起）
+
+不带 `-queue` 的 matchd 把排队的人记在自己进程里：重启就清空，两个 matchd 各排各的、互相看不见。
+带了 `-queue redis://host:port`，队放在 Redis 里（`hosts/matchd/redisqueue.go`）：
+
+| 键 | 放什么 |
+|---|---|
+| `match-queue` | 有序集合：成员是账号，分是排队序号（谁先来谁在前） |
+| `match-queue:since` / `match-queue:session` | 哈希：账号 → 从什么时候开始等（微秒）/ 会话（hex） |
+| `match-queue:seq` / `match-queue:room` | 计数器：下一个排队序号 / 下一个房间号（几个 matchd 共用，所以不重号） |
+| `match-results` | 流：开好的局的结果，`XADD … MAXLEN ~ 10000`；每个 matchd 从流的末尾开始、各自记着读到了哪，不用消费组 —— 所有结果每个 matchd 都看得到，各自挑出自己这里有人在等的 |
+
+排队、离队、凑一局各是一段 Lua，所以几个 matchd 同时动手的时候一个人只会被凑进一局、一个房间号
+只发一次：排队是 `ZSCORE` 查重 → `INCR` 序号 → `ZADD` + `HSET`（已经在队里就回"重复"）；凑一局是
+`ZCARD` 看人数，凑得满就取前 N 个，凑不满但队头等够了 `-fill-after` 就整队开一局（剩下的席位给 bot），
+取走的人 `INCR` 一个房间号、`ZREMRANGEBYRANK` + `HDEL` 拿掉；离队是三个键一起删。开房的 matchd
+把结果直接交给在自己这里等的人；等的人在别的 matchd 上，就写进 `match-results`，那边的下一轮
+`Tick`（100 ms）取走。同一个账号在任何一个 matchd 上再排是 `409`；Redis 不答应排队请求是 `503`
+（顺手修的：`Enqueue` 回非重复错误时 handler 原来会解一个 nil 指针 —— 进程内的队永远不会走到那里）。
+
+```bash
+go run ./hosts/matchd -dev -battle http://127.0.0.1:7851 -service-token service.token \
+    -gate http://127.0.0.1:7900 -queue redis://127.0.0.1:6379 -listen 127.0.0.1:7950 &
+go run ./hosts/matchd -dev -battle http://127.0.0.1:7851 -service-token service.token \
+    -gate http://127.0.0.1:7900 -queue redis://127.0.0.1:6379 -listen 127.0.0.1:7951 &
+# 两个 roomcli 各排在一个 matchd 上（-fill-after 0），被凑进同一局
+```
+
+验的是：`hosts/matchd/redisqueue_test.go`（两个 `Matcher` 共用一条 miniredis 里的队：各排一个人凑成
+同一局、会话原样过一遍 Redis、另一个上的重复排队被拒、在一个上离开就从共用的队里消失、共用的队也遵守
+`fill-after`、重启的 matchd 看到谁还在等、房间号不重、两个同时 `Tick` 每个人只进一局且没人被扣在队里、
+写不进去的队回 503）和 `hosts/matchd/redisqueue_e2e_test.go`（`TestTwoMatchdProcessesShareAQueueInRedis`：
+两个真的 matchd 进程 + miniredis + battled，两个 roomcli 各排在一个上、`-fill-after 0`，被打进同一局 ——
+同一个终局哈希、席位 0 / 1）。变异（5 条全红）：排队不查重、凑一局不看 `fill-after`、结果不写进流、
+房间号不用共用计数器、凑一局不原子。**中途抓到的两个**：go-redis 的 `XRead` 零值 `Block` 是 0 =
+**永远等下去**，不带 `Block: -1` 的第一版让 `Tick` 卡死（本机第一次跑整个包 10 分钟超时）；没有会话的人
+（`-dev`）过一遍 Redis 回来是空的 `[]byte` 而不是 nil，开房的那边以为他有会话、向 gated 要票时没带账号
+（端到端第一次红在这里）。**没验的**：真 Redis 没跑过（同「bot 走队列」那条）；结果读漏（被 `MAXLEN`
+挤掉之前一直没读）只有设计没有测试；Redis 中途挂掉之后（排队 503、`Tick` 每轮记一条日志、恢复后继续）
+没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 roomd）。
 
 ## 账号（M5 第三刀）
 

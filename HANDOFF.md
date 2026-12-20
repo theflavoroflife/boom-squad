@@ -6,8 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `37f513c`（**多房间的 battle** 的交接，和 `887d15b` 同一次推送，2026-12-20；第 52 次运行
-   全绿，闸表作业 6 分 06 秒，见 §3）；它前面是 `8ba3f21`（**本机跑 PG 测试**的交接，和 `c271997` 同一次推送，2026-12-18；第 51 次运行
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。远端最新是 `52f32aa`（**bot 走 Redis Stream** 的交接，和 `14d8a10` 同一次推送，2026-12-20；第 53 次运行
+   全绿，闸表作业 6 分 52 秒，见 §3）；它前面是 `37f513c`（**多房间的 battle** 的交接，和 `887d15b` 同一次推送，
+   同一天；第 52 次运行全绿，闸表作业 6 分 06 秒，见 §3）；再前面是 `8ba3f21`（**本机跑 PG 测试**的交接，和 `c271997` 同一次推送，2026-12-18；第 51 次运行
    全绿，闸表作业 6 分 04 秒，见 §3）；再前面是 `2702a85`（**对账定时跑**的交接，和 `4876434` 同一次推送，
    同一天；第 50 次运行红了一条 —— 定时跑那条端到端的接线里 apid 没带 `-record-dir`，修在 `c271997`，
    第 51 次运行绿了，见 §3）；再前面是 `364046a`（记 CI 第 47、48 次运行和
@@ -60,7 +61,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端全绿到
-   `37f513c`（第 52 次运行；上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `52f32aa`（第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -374,6 +375,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-20，`52f32aa`（bot 走 Redis Stream 的交接，和 `14d8a10` 同一次推送）在 GitHub Actions 上
+  全绿**（7 个作业，第 53 次运行，run id 50643934307，第 1 次尝试就绿）：闸表作业
+  15:28:37→15:35:29Z（**6 分 52 秒**），**42 条**全过（22 绿 + 20 必须红）；`go test` 那一步
+  `hosts/matchd` 60.6 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled` 7.3 秒、`hosts/botworker`
+  5.5 秒（它的端到端第一次在 Linux runner 上跑）、`worms` 4.1 秒、`hosts/apid` 0.8 秒、`svc/econ`
+  0.3 秒、`core/wire` 0.1 秒、`hosts/gated` 0.1 秒、`hosts/internal/roomutil` 0.01 秒；fmt + clippy
+  15:28:36→15:28:57Z、Linux 原生列 15:28:36→15:30:31、Windows 15:28:31→15:30:09、wasm 15:28:50→15:29:50、
+  Apple 15:28:32→15:30:31、矩阵作业 15:30:39→15:30:42 —— 第一个作业 15:28:31 开跑、最后一个
+  15:35:29 结束，整次约 7 分钟。
 - **2026-12-20，`37f513c`（多房间的 battle 的交接，和 `887d15b` 同一次推送）在 GitHub Actions 上
   全绿**（7 个作业，第 52 次运行，run id 50637012548，第 1 次尝试就绿）：闸表作业
   14:23:48→14:29:54Z（**6 分 06 秒**），**42 条**全过（22 绿 + 20 必须红）；`go test` 那一步
@@ -624,8 +634,8 @@ bot 那几刀不碰 `sim`。
    （Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key。
 3. **服务端的几处简化版**：多房间 battle 有了第一版（`core.Battle` + `hosts/battled`，2026-12-18 / 20，
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
-   但 `StartBattle` 还是 HTTP 不是 gRPC、多个 battle 进程之间怎么分房间没做；撮合队列在内存里
-   （`matchd` 一重启就清空）；走队列的 bot 只在 miniredis 上验过，真 Redis 没跑过。
+   但 `StartBattle` 还是 HTTP 不是 gRPC、多个 battle 进程之间怎么分房间没做；撮合队列放进 Redis 2026-12-20
+   也有了（`matchd -queue redis://…`）；走队列的 bot 和撮合队列只在 miniredis 上验过，真 Redis 没跑过。
 4. **手感调参** —— 用户明确说放最后。
 5. **bot 还能做的**：见 §8。
 6. **玩法内容**：现在 9 把武器（火箭、手雷、迫击炮、集束炸弹、空袭、传送、绳索、钢梁横放、
@@ -1259,7 +1269,26 @@ gofmt、`go test ./...` 全绿一次（matchd 81 秒、taskqueue 22 秒、battle
 只有 miniredis）；带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
 "botworker 挂在 bot 起来之前、另一个 botworker 接手"只有队列层的测试，没有进程级的；botworker 的
 Ctrl-C 收场没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 roomd）。**下一步**（按大小）：撮合队列
-放进 Redis、`StartBattle` 换成 gRPC。
+放进 Redis（见下一段）、`StartBattle` 换成 gRPC。CI 第 53 次运行全绿（§3）。
+
+**撮合队列放进 Redis**（2026-12-20；模型自己排的下一刀；说明见 `README.md`「撮合队列放进 Redis」）：
+`hosts/matchd/queue.go` 把"队"和"结果怎么送"抽成两个接口 —— `line`（`Join` / `Leave` / `Take`；进程内的
+`memLine` 是原来那个切片 + 房间号计数器，`redisqueue.go` 的 `redisLine` 是 Redis 里的有序集合 + 两个哈希 +
+两个计数器，排队 / 离队 / 凑一局各一段 Lua）和 `mailbox`（`Send` / `Receive`；进程内为 nil = 直接塞通道，
+`redisMailbox` 是 `match-results` 流，每个 matchd 从流的末尾开始、各自记着读到了哪，不用消费组）。
+`Matcher` 多了一张 `waiting` 表（这个进程里还在等结果的人）；开房的 matchd 把结果先交给本地等的，不在
+本地的才写进流。`main.go` 多了 `-queue redis://…`（启动时连不上就退出）。先写的测试（都先看过红）：
+`redisqueue_test.go` 九条（红在 `undefined: newMatcher` / `onRedis` 这类编译错上）、
+`redisqueue_e2e_test.go` 的 `TestTwoMatchdProcessesShareAQueueInRedis`（两个真进程 + miniredis + battled，
+两个 roomcli 各排在一个上、`-fill-after 0`，同一局、同一个哈希）、`TestAQueueThatCannotBeWrittenAnswers503`
+（红在 handler 解 nil 指针 —— `Enqueue` 回非重复错误时 `wt` 是 nil，进程内的队永远走不到那里）。
+变异（5 条全红，`target/hv/mut-redisqueue.py`）：排队不查重、凑一局不看 `fill-after`、结果不写进流、
+房间号不用共用计数器、凑一局不原子。**中途抓到的两个**：go-redis 的 `XRead` 零值 `Block` 是 0 = 永远等，
+第一版 `Tick` 卡死（整个包 10 分钟超时）—— 显式 `Block: -1`；没有会话的人（`-dev`）过一遍 Redis 回来是空的
+`[]byte` 不是 nil，开房那边以为他有会话、向 gated 要票没带账号（端到端第一次红在这里）。本机：gofmt、
+`go vet ./...`、`go test ./...` 全绿一次（matchd MATCHD_TEST_TIME 秒，含 55 秒的端到端）。跳过的：**真 Redis
+没跑过**（只有 miniredis）；结果读漏、Redis 中途挂掉都没有测试；`-race` 没跑；闸表没重跑（这一刀没碰
+roomd）。**下一步**（按大小）：`StartBattle` 换成 gRPC（要 protobuf / grpc-go 工具链）。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -1654,8 +1683,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 ## 7. 和用户合作的方式
 
 - 用户用中文交流；程序的用户可见输出是英文 + `loc` 表里的中文
-- **每次推送都要用户点头**（"推送"）。如果新的工作环境允许写入 `.git`，本地提交
-  可以直接做在 `main`。接手先保留和检查现有的未提交工作。
+- **推送不用问**（2026-12-20 用户说"以后直接推送，不要问我"，替换掉原来的"每次推送都要用户点头"）：
+  一刀的提交做完就 `git push origin main`，后台轮询 CI，结果记进 §3。**重跑 CI 作业仍然每次都要用户
+  点头**（§6 第 8 条）。如果新的工作环境允许写入 `.git`，本地提交可以直接做在 `main`。接手先保留和检查现有的未提交工作。
 - 用户希望连续开发、少停下来问：一整刀做完实现、测试、文档和本地提交后继续推进。
   已同意按交接顺序持续开发。客户端或发布这类需要另定范围的大方向仍单独讨论。
 - 现阶段"先快速开发、验证靠后"：编译 + 现有测试 + 最少量新测试 + 提交；跳过的验证写进
@@ -1750,7 +1780,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端剩下的几处简化版换成
-正式版（撮合队列放进 Redis、`StartBattle` 换成 gRPC；多房间 battle 2026-12-18 / 20、bot 走 Redis Stream
+正式版（`StartBattle` 换成 gRPC；多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis
 2026-12-20 有了）。
 
 **早先记下的零散入口**：
