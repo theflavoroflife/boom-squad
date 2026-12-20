@@ -1879,7 +1879,13 @@ curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.
 `TestGRPCStopLetsAnInFlightRPCFinish`（处理函数卡住不回时 `stopGRPC` 不许返回，放行后客户端拿到 `[7]`、
 `stopGRPC` 才返回；硬停那一版红在"stop returned while an RPC was still being handled"）和
 `TestGRPCStopGivesUpOnAnRPCThatNeverAnswers`（处理函数永远不回时按时硬停，客户端那边是一次失败；硬停之后
-不等 `GracefulStop` 的那个 goroutine —— 它卡在 `handlersWG.Wait()` 上，`Stop()` 解不开）。
+不等 `GracefulStop` 的那个 goroutine —— 它卡在 `handlersWG.Wait()` 上）。**第 71 次运行（2026-12-20 UTC）红在
+这条上**：硬停原来调 `gs.Stop()`，而 grpc-go 的 `stop()` 是握着服务器的锁等处理函数回来的（`handlersWG.Wait()`
+在 `s.mu` 里面）—— `GracefulStop` 等连接都收完之后，`Stop()` 就永远卡在拿锁上，谁先拿到锁看调度，所以是
+偶发的。现在硬停由我们自己掐断每一条连接（`trackedListener` 记下 listener 接进来的连接），**不调 `Stop()`**；
+确定性的那条是 `TestGRPCStopGivesUpAfterTheClientHungUp`（客户端先挂断、处理函数还没回：`GracefulStop` 没有
+连接可等，直接握着锁等处理函数 —— 这时 `Stop()` 必死），先红后绿。变异 4 条（`target/hv/mut-grpcstop.py`）
+全红：`GracefulStop` 换成硬停、兜底里不掐连接、掐完还等 `<-done`、掐完再调 `Stop()`。
 变异 5 条全红：收场后开房不拒、收场就把局叫停、不数开着的局、宽限永远不到、gRPC 那边映射成 `FailedPrecondition`。
 **中途抓到的**：第一版在收场一开始就关游戏端口和控制接口 —— 开局刚拉起的 bot 还没连上就再也连不上，局停在
 tick 0 直到宽限到、被叫停；而且控制接口一关，编排器看不到局在收、也没法叫停。改成两个端口都留到最后一个局
@@ -2026,7 +2032,13 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 正好一次 `/v1/battle/settle`（battle id 相同，赢家和 tick 是房间的，终局哈希和客户端独立算
 出来的一样）—— 本机和 CI 都跑，拆掉 roomd 的上报、matchd 的开局记录、或把哈希报错，它都红。
 `TestSettlementReachesTheDatabase` 换成真的 apid + PostgreSQL（gated 也连这个库），再去库里看
-那一行 'settled'、赢家的金币和一条流水 —— 要 PG（CI，本机 `scripts/pg-local.sh`）。重试那条
+那一行 'settled'、赢家的金币和一条流水 —— 要 PG（CI，本机 `scripts/pg-local.sh`）。
+`TestBattledSettlementReachesTheDatabase`（2026-12-21）把同一条链路换成 battled（gated + apid +
+battled + matchd + roomcli：matchd 带 `-api`，所以 battled 要带 `-record-dir` 录下每一局）：收场后
+battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户端看到的一样，库里那一行和
+流水由同一个 `settledInDatabase` 核对，录像落在 `-record-dir` 里。三处变异各红一次：matchd 开局时
+不带 settle 地址（battled 回 400 "battle_id and settle go together"）、matchd 不先向 apid 记这一局
+（"battled never settled through apid"）、battled 收场不结算（同上）。重试那条
 路也量了（2026-12-18）：替身第一次回 503 时 roomd 隔 1 秒用同样的事实再报一次、回 4xx 时不
 重试（同在 `hosts/matchd/settle_test.go`）；六次都失败时间隔 1、2、4、8、16 秒、最后一次
 之后不再等（`hosts/internal/roomutil/settle_test.go`，等待换成只记时间的，一瞬间跑完；2026-12-18 写，
@@ -2090,14 +2102,16 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
       `-reconcile-age` 和一局最长多久的关系没量
 - [x] §20.10 的配对验证：~~拆掉条件 UPDATE（TOCTOU）、拆掉幂等闸门、拆掉写流水，
       对应的测试必须变红 —— 计划是做成 CI 里每次都跑的 `scripts/econ-pairs.sh`~~（✅ 2026-12-21
-      `scripts/econ-pairs.sh`，十三条全红，见上面；CI 的闸表作业从第 71 次运行起跑，结果记在 HANDOFF）
+      `scripts/econ-pairs.sh`，十三条全红，见上面；CI 的闸表作业从第 71 次运行起有这一步 —— 第 71 次红在它前面那一步，
+      没跑到，结果记在 HANDOFF）
 - [x] `apid` 的 HTTP 层：`hosts/apid/main_test.go`（2026-12-18，假的经济库，本机跑，五处变异
       各红一次）；它和真的经济库接在一起由 `hosts/matchd/settle_test.go` 在 CI 里验
 - [ ] 多房间 battle（`core.Battle` + `battled`，2026-12-18 / 20）：优雅收场 2026-12-21 有了（上面
       「battled 优雅收场」；SIGTERM / 第二个 Ctrl-C 没在测试里发过）；~~`-race` 没在 `hosts/battled` 上跑过~~（✅ 2026-12-21 本机对 `core/... worms/... hosts/... svc/...` 全绿；
       CI 的闸表作业从同日起对 `worms` / `hosts/battled` / `hosts/internal/taskqueue` 跑 `-race`）；
-      控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；真 apid + PostgreSQL
-      的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本；
+      控制接口的 401 / 409 / 录像名默认成对局号这三条只见过绿，没做变异；~~真 apid + PostgreSQL
+      的结算链路（`TestSettlementReachesTheDatabase`）还是走 roomd，没有走 battled 的版本~~（✅ 2026-12-21
+      `TestBattledSettlementReachesTheDatabase`，见上面「结算」）；
 - [ ] 迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）

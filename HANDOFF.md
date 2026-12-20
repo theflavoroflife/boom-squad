@@ -6,11 +6,17 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**§20.10 的配对验证 `scripts/econ-pairs.sh`**：把条件 UPDATE /
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battled 收场时 gRPC 硬停的死锁 + 结算进库的链路
+   换成 battled 也有一份**：第 71 次运行红在 `TestGRPCStopGivesUpOnAnRPCThatNeverAnswers` —— 硬停兜底里的 `gs.Stop()` 和
+   `GracefulStop` 要同一把锁，后者握着锁等处理函数回来，`Stop()` 就永远卡在拿锁上；现在硬停自己掐断记下来的每一条连接
+   （`trackedListener`），不调 `Stop()`，确定性的红测试 `TestGRPCStopGivesUpAfterTheClientHungUp` 先红后绿，变异 4 条全红；
+   `TestBattledSettlementReachesTheDatabase` 是 gated + apid + battled + matchd + roomcli 打完一局、battled 把事实报给 apid
+   进 PostgreSQL 的那条，三处变异各红一次；2026-12-21，见 §5。修法随这次推送在 CI 里验证，结果记在下一段交接里 ——
+   econ-pairs 那一步第 71 次没跑到，这次才是它在 CI 里第一次跑，假设 ubuntu runner 自带 `psql`）。
+   它前面是 `dda5474`（**§20.10 的配对验证 `scripts/econ-pairs.sh`**：把条件 UPDATE /
    幂等闸门 / 写流水 / 结算闸门……一处一处拆掉，配对的测试必须变红，13 条全红；闸表作业在 `-race` 之后多一步，本机
-   `scripts/pg-local.sh pairs`，2026-12-21，见 §5；第 71 次运行是它在 CI 里第一次跑，结果记在下一段交接里 —— 这一步假设
-   ubuntu runner 自带 `psql`）。
-   它前面是 `0d0a616`（**CI 的 Windows 列跑 C# 联机测试 + 闸表作业跑 `-race`** 的交接，和 `dd90923` 同一次推送：`ci.yml` 的
+   `scripts/pg-local.sh pairs`，2026-12-21，见 §5；第 71 次运行红在它前面那一步（`-race`），所以它在 CI 里还没跑过）。
+   再前面是 `0d0a616`（**CI 的 Windows 列跑 C# 联机测试 + 闸表作业跑 `-race`** 的交接，和 `dd90923` 同一次推送：`ci.yml` 的
    `native x86_64-pc-windows-msvc` 在桥的冒烟之后多一步 `go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
    `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；第 69 次运行全绿，闸表作业 8 分 54 秒，`-race` 那一步 worms 9.2 / battled 20.3 / taskqueue 18.6 秒，见 §3）。
    再前面是 `6e6f25f`（**`BeginAsync`** 的交接，和 `55c2065` 同一次推送；第 67 次运行全绿，闸表作业 7 分 26 秒，见 §3）；再前面是 `358dc22`
@@ -77,7 +83,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `cea575a`（第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `0d0a616`（第 70 次运行；`cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -419,6 +425,16 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   217.4 秒、`hosts/internal/taskqueue` 21.3 秒、`hosts/botworker` 14.8 秒、`hosts/gated` 5.4 秒、`hosts/apid` 5.2 秒、
   `hosts/internal/roomutil` 2.8 秒、`svc/econ` 8.8 秒、`core/wire` 3.8 秒，没有一条 DATA RACE。**从第 69 次运行起 CI 的闸表作业
   也对 `worms` / `hosts/battled` / `hosts/internal/taskqueue` 跑 `-race`**（`ci.yml`；matchd 在 -race 下三四分钟，先不进 CI）。
+- **2026-12-20（UTC；本机已是 12-21），`0d0a616`（记第 69 次运行的交接，只改文档）在 GitHub Actions 上全绿**（7 个作业，
+  第 70 次运行，run id 50671212119，第 1 次尝试就绿）：闸表作业 19:42:56→19:51:44Z（8 分 48 秒），43 条全过；Windows 列
+  19:42:51→19:46:45Z（3 分 54 秒，C# 五条照跑）、fmt + clippy 17 秒、Linux 114 秒、Apple 121 秒、wasm 35 秒。
+- **2026-12-20（UTC；本机已是 12-21），`dda5474`（§20.10 的配对验证 `scripts/econ-pairs.sh`）在 GitHub Actions 上红**：
+  闸表作业（run id 50672076670，第 71 次运行，第 1 次尝试）19:51:50→19:55:49Z，红在 `go test -race` 那一步 —— `hosts/battled`
+  的 `TestGRPCStopGivesUpOnAnRPCThatNeverAnswers` 10.01 秒后"stopGRPC did not give up on an RPC that never answers"
+  （`worms` 8.3 秒、`taskqueue` 18.6 秒照常绿，没有 DATA RACE）；**econ-pairs 那一步排在它后面，没有跑到**。其余 6 个作业
+  全绿（Windows 列 19:51:47→19:56:04Z、fmt + clippy 18 秒、Linux 78 秒、Apple 110 秒、wasm 36 秒）。原因见 §5「battled
+  收场时 gRPC 硬停的死锁」：硬停兜底里的 `gs.Stop()` 和 `GracefulStop` 抢同一把锁，谁先拿到看调度，所以本机和第 69 次
+  运行都没撞上、Ubuntu 的 runner 撞上了；和这次推送的改动无关。
 - **2026-12-20（UTC；本机已是 12-21），`6e6f25f`（`BeginAsync` 的交接，和 `55c2065` 同一次推送）在 GitHub Actions 上
   全绿**（7 个作业，第 67 次运行，run id 50667747834，第 1 次尝试就绿）：闸表作业 19:10:34→19:18:00Z（**7 分 26 秒**），**43 条**
   全过（23 绿 + 20 必须红；闸表本身到 19:17:58Z）；`go test` 那一步 `hosts/matchd` 130.9 秒、`hosts/internal/taskqueue` 17.5 秒、
@@ -1676,11 +1692,40 @@ WARNING / 没录像才标 aborted / 放不出来的录像不结算、`-allow-dev
 让下一条红得莫名其妙），不管怎么退出被改的四个文件都还原（`trap`）。本机 `scripts/pg-local.sh pairs`（新加的模式）：
 13 条全红、退 0，每条约 3–8 秒；脚本自己的两条失败路也试过 —— 命中不了的模式报 `MUTATION DID NOT APPLY`、把 E1 配给
 不看它的 `TestElo` 报 `all green`，各退 1。CI：闸表作业在 `-race` 那一步之后多一步（`ci.yml`），**假设 ubuntu runner
-自带 `psql`** —— 第一次跑是第 71 次运行，结果记在下一段交接里；没有的话改成 Go 写一个小工具清库。踩到的：开发机
+自带 `psql`** —— 第 71 次运行红在它前面那一步（见下一段），所以还没在 CI 里跑过；查过 runner-images 的
+`Ubuntu2604-Readme.md`（2026-12-21）：镜像里装了 PostgreSQL 18.7，`psql` 应该在；没有的话改成 Go 写一个小工具清库。踩到的：开发机
 检出的是 CRLF，perl 模式里的 `\n` 要写 `\r?\n`（E2 第一版把 `\n` 吃了留下 `\r`，整份文件行尾混了）；E4 的替换
 `SELECT $1 … WHERE false` 要带 `::bigint` / `::text`，不然 pgx 推不出参数类型、每条购买都报错 —— 红了，但红的原因
 不对（第一版就是这样，看日志才发现）。跳过的：GitLab 那份 CI 没接（镜像里有没有 `psql` 没查）；没有为 `AbortBattle`
 的闸门、`rate()` 的"只有真人局计分"配对（各自有测试看着，但没做变异）。
+
+**battled 收场时 gRPC 硬停的死锁**（2026-12-21，`hosts/battled/grpc.go`、`grpc_test.go`；CI 第 71 次运行抓到的，见 §3）：
+上一段"硬停的竞态"里 5 秒兜底那一步原来是 `gs.Stop()`。读 grpc-go v1.74.2 的 `Server.stop()`：`GracefulStop` 把连接
+都等完之后，是**握着 `s.mu`**（`Lock` + `defer Unlock`）去 `handlersWG.Wait()` 的；而 `Stop()` 走的是同一个函数，也要拿
+`s.mu` —— 处理函数不回来，`GracefulStop` 永远握着锁，`Stop()` 就永远卡在拿锁上。硬停掐断连接之后两边都在 `cv.Wait()` 上等
+"连接收完"，被叫醒后谁先拿到锁看调度：`Stop()` 先拿到就正常返回（本机、第 69 次运行），`GracefulStop` 先拿到就死锁
+（第 71 次运行，`-race` 下 10 秒后红）。现在硬停由我们自己掐断每一条连接：listener 包成 `trackedListener`，记下接进来
+的每一条（`trackedConn.Close` 时摘掉，表不随连接数长），兜底那一步调 `closeAll()`，**不调 `Stop()`**。先红的测试是
+`TestGRPCStopGivesUpAfterTheClientHungUp`（确定性的那条：客户端先挂断、处理函数还没回 —— `GracefulStop` 没有连接可等，
+直接握着锁等处理函数，旧代码 10 秒后"stopGRPC did not give up after the client hung up"），改完绿；原来偶发的那条照旧。
+变异 4 条（`target/hv/mut-grpcstop.py`，改到了新代码上）全红：`GracefulStop` 换成硬停 → "still being handled"；兜底里不掐
+连接 → 客户端"still hanging"；掐完还等 `<-done` → "did not give up"；掐完再调 `gs.Stop()` → 新测试"did not give up"。
+本机：三条 `TestGRPCStop*` 在 `-race` 下各跑 30 遍绿，`go test ./hosts/battled` 全绿，`go vet`、gofmt。跳过的：修法还没在
+CI 上跑（随这次推送，结果记在下一段交接里）；`-race` 下没有重跑整个 `hosts/...`（这次只跑了 battled）。
+
+**结算进库的链路换成 battled 也有一份：`TestBattledSettlementReachesTheDatabase`**（2026-12-21，`hosts/matchd/settle_test.go`、
+`battle_test.go`）：原来真 apid + PostgreSQL 的那条（`TestSettlementReachesTheDatabase`）走的是 roomd 子进程；多房间的
+battled 那条路（matchd `-battle` + `-api`）只有替身 apid 的 `TestMatchSettlesThroughApid`。现在 gated + apid + battled +
+matchd + roomcli 五个真进程打完一局（`buildHosts` 多编一个 apid；`startBattled` 多了 `extra` 参数，这条测试传
+`-record-dir` —— matchd 带 `-api` 时要 battled 录下每一局，不然排队回 503 "this battle has no -record-dir"），
+核对的是：battled 的日志里有 `settle <battle>: settled (winner seat N)`，N 和客户端看到的一样；库里那一行 'settled'、
+赢家的金币、一条流水由抽出来的 `settledInDatabase` 核对（roomd 那条测试用的是同一个函数）；录像 `<battle>.wrpl` 落在
+`-record-dir` 里。变异 3 条（`target/hv/mut-battled-settle.py`，本机 PG）全红：matchd 开局时不带 settle 地址（`battle.go`
+的 `req.Settle = ""`）→ battled 回 400 "battle_id and settle go together"，排队的人进不去；matchd 不先向 apid 记这一局 →
+"battled never settled through apid"；battled 收场不结算 → 同上。踩到的：第一处变异一开始改的是 gRPC 那条路
+（`rpcStart` 里的 `Settle: req.Settle`），而这条测试走的是 HTTP 控制接口 —— 变异"没生效"（全绿），改到两条路共用的
+`openRemote` 才红。本机 `scripts/pg-local.sh ./hosts/matchd -run TestBattledSettlementReachesTheDatabase` 绿（14 秒）。跳过的：
+CI 还没跑（随这次推送）；gRPC 那条传输（`grpc://`）的结算进库没有单独的测试（开局契约是同一个结构体，变异在共用处）。
 
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
@@ -1865,7 +1910,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   ~~§20.10 的配对验证（拆掉机制必须变红）没有为经济做~~ ✅ 2026-12-21（`scripts/econ-pairs.sh`，13 条全红，见 §5）；~~`apid` 的 HTTP 层没有测试~~ ✅
   2026-12-18（`hosts/apid/main_test.go`，假的经济库，本机跑，见 §5）；~~matchd → apid →
   roomd 端到端结算链路没有测试~~ ✅ 2026-12-18 有了（`hosts/matchd/settle_test.go`，见 §5；
-  真 apid + PG 那一条第 43 次运行在 CI 里过了；2026-12-18 起本机 `scripts/pg-local.sh` 也跑）。对账和标 aborted（2026-12-18）：PG 那四条
+  真 apid + PG 那一条第 43 次运行在 CI 里过了；2026-12-18 起本机 `scripts/pg-local.sh` 也跑）；~~没有走 battled 的版本~~ ✅ 2026-12-21
+  （`TestBattledSettlementReachesTheDatabase`，本机绿、三处变异红，CI 等下一次推送）；**econ-pairs 在 CI 里那一步还没真跑过**
+  （第 71 次运行红在它前面那一步；`psql` 在 runner 上有没有也还没验）。对账和标 aborted（2026-12-18）：PG 那四条
   （`TestRunningBattles`、`TestReconciledBattleSettlesOnce`、`TestReconcileSettlesAStuckBattleFromItsReplay`、
   `TestAbortedBattlePaysNothing`）和迁移 `006` 第 48 次运行在 CI 里过了（第 47 次红在 SQL 少引号，已修），
   本机 `scripts/pg-local.sh` 也跑；定时跑的接线 `TestReconcileLoopSettlesAndAbortsStuckBattles` 本机绿、CI 第 50 次
