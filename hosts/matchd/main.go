@@ -67,6 +67,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -634,15 +635,31 @@ func validatedRules(path, wasm string) ([]byte, error) {
 	return text, nil
 }
 
-// queue 是 `POST /v1/queue?account=N`：一直等到被凑进一局。
+// queue 是 `POST /v1/queue?account=N&sim=V`：一直等到被凑进一局。
 //
 // 回答是四行定长文本（`addr` / `room` / `seat` / `ticket`），不是 JSON：
 // 两个客户端（Go 的 roomcli、Rust 的 roomnet）各自要解它，而四行
 // `key value` 不需要任何一边多一个解析器。
+//
+// `?sim=` 是客户端说的协议版本（OVERVIEW §16.1 "匹配按 sim_version 分桶"）：和这个宿主的不一样
+// 就当场回 426，不排 —— 排到了也只会在房间门口被 `Reject(VersionSkew)`，白等一趟；客户端拿到
+// 426 该去更新。不带 `?sim=` 的老客户端照旧放行，房间握手时还会查一遍。
 func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
+	}
+	if r.URL.Query().Has("sim") {
+		s, err := strconv.ParseUint(r.URL.Query().Get("sim"), 10, 32)
+		if err != nil {
+			http.Error(w, "sim must be a non-negative integer", http.StatusBadRequest)
+			return
+		}
+		if s != worms.SimVersion {
+			logf("queue    refused: client says sim_version=%d, this host is %d", s, worms.SimVersion)
+			http.Error(w, fmt.Sprintf("version skew: client %d, host %d", s, worms.SimVersion), http.StatusUpgradeRequired)
+			return
+		}
 	}
 	var account uint64
 	var session []byte

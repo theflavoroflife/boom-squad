@@ -200,7 +200,11 @@ func main() {
 			}
 			fmt.Printf("client   signed in as %q: player %d\n", *signinName, who)
 		}
-		a, code := queueAt(*matchURL, *account, session)
+		sim := uint32(worms.SimVersion)
+		if *badVersion {
+			sim++ // 排队时就说错：matchd 当场拒，不等房间握手
+		}
+		a, code := queueAt(*matchURL, *account, session, sim)
 		if code != 0 {
 			os.Exit(code)
 		}
@@ -314,14 +318,15 @@ type queuedSeat struct {
 //
 // `session != nil`：带会话排队，**不报账号**（账号模式的 matchd 从会话里查是谁）。
 // 否则报 `?account=`（只有 `-dev` 的 matchd 收它，别的会回 401 —— 那正是
-// `acct-spoof` 那道闸要的）。
-func queueAt(base string, account uint64, session []byte) (queuedSeat, int) {
-	target := base + "/v1/queue"
+// `acct-spoof` 那道闸要的）。两种都带 `?sim=`（客户端说的协议版本）：matchd 发现和自己的不一样
+// 就当场回 426，这里退 2 —— 和握手级的 `VersionSkew` 同一类结论。
+func queueAt(base string, account uint64, session []byte, sim uint32) (queuedSeat, int) {
+	target := base + fmt.Sprintf("/v1/queue?sim=%d", sim)
 	if session == nil {
 		if account == 0 {
 			die("-match needs -signin NAME or -account N")
 		}
-		target += fmt.Sprintf("?account=%d", account)
+		target += fmt.Sprintf("&account=%d", account)
 	}
 	req, err := http.NewRequest(http.MethodPost, target, nil)
 	if err != nil {

@@ -68,7 +68,8 @@ namespace BoomSquad
         // 带会话排队，一直等到被凑进一局：`POST {match}/v1/queue`，回 "addr/room/seat/ticket" 四行。
         public QueuedSeat Queue(byte[] session)
         {
-            string body = Post(match + "/v1/queue", "Session " + Wire.Hex(session), TimeSpan.FromMinutes(5));
+            // ?sim= 是客户端说的协议版本：matchd 发现和自己的不一样当场回 426（该去更新），不排到房间门口才被拒。
+            string body = Post(match + "/v1/queue?sim=" + SimNative.sim_version(), "Session " + Wire.Hex(session), TimeSpan.FromMinutes(5));
             var q = new QueuedSeat();
             bool haveRoom = false, haveSeat = false, haveTicket = false;
             foreach (string raw in body.Split('\n'))

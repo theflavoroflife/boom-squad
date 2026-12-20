@@ -1348,6 +1348,31 @@ want match-dup "$WORK/dup.c0" "hash  $GOLDEN  OK" \
 	"the first account 51 did not finish its match" || md=0
 [ $md -eq 1 ] && ok match-dup "account 51 queued twice: 409, exit 2, the first one still played"
 
+# ── 44. match-bad-version（必须红）────────────────────────────
+#
+# 协议版本不对的客户端在**排队**这一步就被拒（`426`，客户端退 2），不用排到房间门口
+# 才被 `Reject(VersionSkew)`（第 2 条）：它说 `?sim=4`，这个宿主是 3。
+# 不带 `?sim=` 的老客户端照旧放行，房间握手时还会查一遍。
+
+start_matchd badver -dev -hz "$HZ" -ticks "$M_TICKS" -fill-after 0 -abandon-after 0
+timeout $LIMIT "$ROOMCLI" -wasm "$WASM" -match "$MATCH" -account 53 -bad-version 	>"$WORK/badver.c" 2>&1
+badcode=$?
+stop_matchd badver
+
+bv=1
+if [ "$badcode" -ne 2 ]; then
+	no match-bad-version "the client exited $badcode, want 2 (a refusal)"
+	bv=0
+fi
+want match-bad-version "$WORK/badver.c" "queue refused: 426" 	"matchd did not refuse the wrong sim_version with 426" || bv=0
+want match-bad-version "$WORK/badver.c" "version skew: client 4, host 3" 	"the refusal does not say which version is which" || bv=0
+want match-bad-version "$WORK/badver.match" "refused: client says sim_version=4, this host is 3" 	"matchd's log does not name the refusal" || bv=0
+if grep -qF "queued as account" "$WORK/badver.c"; then
+	no match-bad-version "the client got a seat before being refused"
+	bv=0
+fi
+[ $bv -eq 1 ] && ok match-bad-version "a client speaking sim_version 4 was refused at the queue: 426, exit 2, no room"
+
 # ── 40. match-rules（复用这里还在运行的 dev gated）─────────────
 
 port
@@ -1930,4 +1955,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (23 green + 20 that had to be red)"
+echo "roomd-gates: $pass gates passed (23 green + 21 that had to be red)"

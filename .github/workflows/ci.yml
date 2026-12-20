@@ -217,7 +217,7 @@ jobs:
   # 判据不是宿主自己算出来的：三方的终局哈希都必须等于
   # `sim_golden_hash()` —— sim 里写死的那个常量。
   roomd:
-    name: roomd gates (23 green + 20 that must be red)
+    name: roomd gates (23 green + 21 that must be red)
     runs-on: ubuntu-latest
     # 账号存储的 PostgreSQL（M5 第三刀）。开发机上用 `scripts/pg-local.sh`
     # 起一个便携版的 PG 跑同一条路径（2026-12-18 起）；这里是一个 postgres:17 的容器。

@@ -13,6 +13,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use sim::golden;
+
 use crate::wire::{NetError, NetResult};
 
 /// 排队排到的东西：去哪、哪个房间、哪个席位、拿什么票。
@@ -32,10 +34,17 @@ const QUEUE_PATIENCE: Duration = Duration::from_secs(300);
 ///
 /// `who` 是排队的身份：`Who::Session` 给账号模式的撮合器（账号从会话里来，
 /// 请求里不报号码），`Who::Account` 给 `-dev` 的撮合器（信任报上来的号码）。
+///
+/// 请求总带上 `?sim=`（自己的协议版本，[`golden::signature`]）：宿主的版本不一样时
+/// 撮合器当场回 426，不用排到房间门口才被拒。
 pub fn queue(base: &str, who: &Who) -> NetResult<Queued> {
+    let (sim, _) = golden::signature();
     let (path, auth) = match who {
-        Who::Session(s) => ("/v1/queue".to_string(), Some(format!("Session {}", hex(s)))),
-        Who::Account(a) => (format!("/v1/queue?account={a}"), None),
+        Who::Session(s) => (
+            format!("/v1/queue?sim={sim}"),
+            Some(format!("Session {}", hex(s))),
+        ),
+        Who::Account(a) => (format!("/v1/queue?sim={sim}&account={a}"), None),
     };
     let (status, body) = post(base, &path, auth.as_deref(), QUEUE_PATIENCE)?;
     if status != 200 {
@@ -238,6 +247,56 @@ mod tests {
         assert_eq!(q.addr, "127.0.0.1:7841");
         assert_eq!((q.room, q.seat), (3, 1));
         assert_eq!(q.ticket, vec![0x00, 0xff, 0x10]);
+    }
+
+    /// 排队的请求带上自己的协议版本（`?sim=`）：撮合器拿它和宿主的版本比，不一样当场回 426，
+    /// 不用排到房间门口才被拒。假的撮合器只记下请求行。
+    #[test]
+    fn queue_says_which_sim_version_it_speaks() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for _ in 0..2 {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                lines.push(first.trim().to_string());
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                let body = "addr 127.0.0.1:1\nroom 3\nseat 1\nticket 00ff\n";
+                write!(
+                    c,
+                    "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            lines
+        });
+        let base = format!("http://{addr}");
+        queue(&base, &Who::Session(vec![0xab, 0x01])).unwrap();
+        queue(&base, &Who::Account(7)).unwrap();
+        let lines = server.join().unwrap();
+        let (sim, _) = golden::signature();
+        assert!(
+            lines[0].contains(&format!("/v1/queue?sim={sim} ")),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains(&format!("/v1/queue?sim={sim}&account=7 ")),
+            "{}",
+            lines[1]
+        );
     }
 
     /// `account` 对着一个假的 apid（本机 TCP，按路径回答三次）：三个接口的回答都被读进来，

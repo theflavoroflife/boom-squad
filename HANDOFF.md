@@ -204,7 +204,7 @@ go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务 / bot-seat 的任何东西：闸表（本机约 4–5 分钟，机器空着跑）
 cargo build --release -p roomnet -p bot-seat   # 闸表不自己编这两个
-bash scripts/roomd-gates.sh                    # 最后一行必须是 "43 gates passed"
+bash scripts/roomd-gates.sh                    # 最后一行必须是 "44 gates passed"
 
 # bot 的固定角度基线和手动平衡对照
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v          # 对固定角度的基线
@@ -872,7 +872,7 @@ bot 那几刀不碰 `sim`。
 3. **服务端的几处简化版**：多房间 battle 有了第一版（`core.Battle` + `hosts/battled`，2026-12-18 / 20，
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
    `StartBattle` 的 gRPC 形状 2026-12-21 也有了（`battled -grpc` + `matchd -battle grpc://…`），
-   几个 battle 进程到了"地址表 + 按负载挑（只数开着的房间）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
+   几个 battle 进程到了"地址表 + 按负载挑（2026-12-21 起连自己进程的 CPU 一起看）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
    （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`；matchd 同一天也有了，见 §5「matchd 的优雅收场」）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；
    走队列的 bot 和撮合队列 2026-12-21 起在 CI 里跑在一台真的 `redis:7-alpine` 上（`hosts/internal/testredis`，见 §5「真 Redis」）。
 4. **手感调参** —— 用户明确说放最后。
@@ -1889,6 +1889,19 @@ CPU 时间（`processcpu_unix.go` 的 `getrusage` / `processcpu_windows.go` 的 
 没报的占到了便宜）后绿。单元：battled 三条（假时钟算平滑 / 封顶；真烧满每个核 1.5 秒 ≥ 250‰；`/v1/rooms` 带 `load`）、
 matchd 四条（假的 battle）。变异 `target/hv/mut-battle-load.py` 七条全红。整包本机 battled 40.7 / matchd 219.7 秒绿。跳过的：真有两个 battled 一个真忙的时候开到另一个上
 （只有假的 battle）；机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）；gRPC 带 `load`（等 protoc）。
+
+**排队带协议版本**（2026-12-21，`TestAQueueThatSpeaksAnotherSimVersionIsRefusedAtOnce` + 闸表第 44 条 `match-bad-version`）：
+OVERVIEW §16.1 说"匹配按 sim_version 分桶"。这个宿主只有一个版本，所以做法是拒：`POST /v1/queue?sim=V`，V 不是
+`worms.SimVersion` 就当场回 `426 version skew: client 4, host 3`（日志 `queue    refused: client says sim_version=4, this host is 3`），
+客户端该去更新；以前要排到房间门口才被 `Reject(VersionSkew)`，白等一趟。不带 `?sim=` 的老客户端照旧放行（房间握手还会查一遍）。
+roomcli 排队总带 `?sim=`（`-bad-version` 把它也说错 → 闸表第 44 条：426、退 2、没有排到座位、matchd 日志点名）；
+C# 的 `GateClient.Queue` 也带（Roslyn `csc` 编过 Wire / GateClient / SimNative 三个文件，没在 Unity 里跑）；Rust `roomnet::queue`
+也带（`queue_says_which_sim_version_it_speaks`：假的撮合器记请求行，先红 `POST /v1/queue HTTP/1.0` 后绿；roomnet 整包 10 条绿、fmt、
+clippy 都是 0；仓库里没有东西调用它，所以闸表不用重跑）。先红（修之前把说错
+版本的客户端排进了队，测试卡到 120 秒超时）后绿（0.01 秒）；变异 `target/hv/mut-queue-sim.py` 一条红（拿错的版本比 → 对的也被拒）。
+闸表从 43 条变成 44 条（23 绿 + 21 必须红），`ci.yml` 的作业名和脚本最后一行跟着改；本机整张表跑过一遍：44 条全过（`target/hv/gates44.log`），
+`go vet ./hosts/...` 0，`go test ./hosts/matchd/` 392 秒绿（端到端测试走的 roomcli 现在都带 `?sim=3`，没有一条被误拒）。跳过的：分桶（一个宿主同时开几个版本）没做；
+`?sim=` 在账号模式下的端到端只有单元测试（roomcli 走的是 `-dev`）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；

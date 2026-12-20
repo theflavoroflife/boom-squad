@@ -2,9 +2,14 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 )
 
 // fakeOpen 记下每一次开房间，不拉任何进程。
@@ -173,5 +178,49 @@ func TestStopKeepsTheMatchesAlreadyOpening(t *testing.T) {
 	close(gate)
 	if ra, rb := recv(t, a), recv(t, b); ra.err != nil || rb.err != nil || ra.a.Seat != 0 || rb.a.Seat != 1 {
 		t.Fatalf("got %+v and %+v, want seats 0 and 1 of the room that was opening", ra, rb)
+	}
+}
+
+// 排队带上协议版本（`?sim=`，OVERVIEW §16.1 "匹配按 sim_version 分桶"）：说的不是这个宿主的版本就当场拒
+// （426），不排到房间门口才被 `Reject(VersionSkew)`；不带 `?sim=` 的老客户端照旧放行，房间还会查一遍。
+func TestAQueueThatSpeaksAnotherSimVersionIsRefusedAtOnce(t *testing.T) {
+	m, _, _ := newTest(0)
+	defer m.Stop()
+	for _, c := range []struct {
+		query string
+		want  int
+	}{
+		{"account=1&sim=" + strconv.FormatUint(worms.SimVersion-1, 10), http.StatusUpgradeRequired},
+		{"account=1&sim=abc", http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		queue(w, httptest.NewRequest(http.MethodPost, "/v1/queue?"+c.query, nil), m, true, "")
+		if w.Code != c.want {
+			t.Errorf("?%s: got %d %q, want %d", c.query, w.Code, w.Body.String(), c.want)
+		}
+	}
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		queue(w, httptest.NewRequest(http.MethodPost, "/v1/queue?account=1&sim="+strconv.FormatUint(worms.SimVersion, 10), nil), m, true, "")
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		m.mu.Lock()
+		n := len(m.waiting)
+		m.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a client that speaks this host's sim_version was not queued")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.Stop() // 它已经过了版本那道闸、在等凑局：收场让它拿到 503
+	<-done
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("the right sim_version got %d %q, want to pass the version gate (503 from the shutdown)", w.Code, w.Body.String())
 	}
 }

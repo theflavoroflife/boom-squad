@@ -21,7 +21,7 @@ cargo test                  # Rust 工作区测试
 cargo test --release        # 必须和 debug 得到同一批哈希
 cargo clippy --all-targets  # 必须零 warning
 ./scripts/matrix.sh         # 确定性矩阵（这台机器能跑的那 6 格）
-./scripts/roomd-gates.sh    # 联机闸表（43 条：23 绿 + 20 必须红），本机约 5 分钟
+./scripts/roomd-gates.sh    # 联机闸表（44 条：23 绿 + 21 必须红），本机约 5 分钟
 ./scripts/dev-match.sh      # 本机起 gated + matchd，然后用 sim-dev --match 排队（见「撮合」）
 ./scripts/pg-local.sh       # 要 PostgreSQL 的测试在本机跑（便携版 PG 17，第一次下载约 330 MB；见「账号」）
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
@@ -283,13 +283,20 @@ client   hash  0xe77e7b8f50af16a3  OK
 逐字节相同** —— 哈希只覆盖 `SEGMENT_BOUNDS` 圈住的字节，这一条连不属于
 任何分段的字节也算。
 
-闸表里有二十条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
+闸表里有二十一条**必须红**的（`-bad-version` / `-bad-behavior` / `-stamp-tick` /
 `-spoof-seat` / `-drop-frame` / `-skip-intent`，加上原生客户端的
 `--drop-frame` / `--skip-intent`，再加上 `takeover-off`，以及票据的五条
 `no-ticket` / `bad-sig` / `wrong-seat` / `expired` / `takeover-no-cap`，
-撮合器的 `match-dup`，以及账号的 `acct-spoof` / `acct-forged` / `acct-other` /
+撮合器的 `match-dup` / `match-bad-version`（2026-12-21 起），以及账号的 `acct-spoof` / `acct-forged` / `acct-other` /
 `acct-service-human` / `acct-no-service`）。这些负向检查在写闸表时已经抓到过问题：`-skip-intent` 真的没红过
 （另一条发送路径绕开了那个开关），而那一刻五条"绿"一文不值。
+
+第 44 条 `match-bad-version`（2026-12-21 起，必须红）：协议版本不对的客户端在**排队**这一步就被拒 ——
+`roomcli -match … -bad-version` 排队时说 `?sim=4`，matchd 当场回 `426 version skew: client 4, host 3`
+（日志 `queue    refused: client says sim_version=4, this host is 3`），客户端退 2，根本不到房间门口
+（OVERVIEW §16.1 "匹配按 sim_version 分桶"：这个宿主只有一个版本，所以不是分桶、是拒）。不带 `?sim=` 的老客户端照旧放行，
+房间握手时还会查一遍（第 2 条 `bad-version`）。roomcli 排队总是带上自己的 `?sim=`，C# 的 `GateClient.Queue` 和
+Rust `roomnet::queue` 也是（`queue_says_which_sim_version_it_speaks`）。
 
 另外两条值得知道的：
 
@@ -353,7 +360,8 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
   编解码（Hello / Welcome / Confirm / TurnHash / HashReport / Snapshot / Bye / Reject / Intent）、
   拒绝原因的名字、`WireConn`（一条 TCP 连接，`Send` 带锁、`Recv` 阻塞）。
 - `GateClient.cs`：登录（`POST {gate}/v1/signin?platform=dev&id=`）和带会话排队
-  （`POST {match}/v1/queue`），用 `HttpWebRequest`（Unity 的每个运行时都有）。
+  （`POST {match}/v1/queue?sim=<版本>`，2026-12-21 起带上客户端说的协议版本，不对的 matchd 当场回 426），用
+  `HttpWebRequest`（Unity 的每个运行时都有）。
 - `RoomClient.cs`：一个席位的锁步客户端。`Connect` 发 Auth + Hello、收 Welcome、按服务端给的
   24 字节契约和 320 字节内容开局（`SimMatch` 新增带 `content` 的构造、`SpecFromBytes`、
   `FillScratch`、`HashSegments`、`EventKind`、`GoldenScript`）；`Ready` 之前先发掉提前量内的
