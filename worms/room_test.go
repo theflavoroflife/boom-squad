@@ -144,7 +144,7 @@ func TestUnderReportedCountsBoundariesBeforeTheEnd(t *testing.T) {
 		judged: []int{3, 0, 2},
 		tick:   1000,
 	}
-	seats, expected := r.underReported()
+	seats, expected := r.UnderReported()
 	if expected != 3 {
 		t.Errorf("expected = %d, want 3 (the boundary on the final tick cannot be reported)", expected)
 	}
@@ -308,6 +308,210 @@ func TestLoopbackASAP(t *testing.T) {
 	}
 	if n := logic.Diverged(); n != 0 {
 		t.Errorf("the room saw %d divergence(s) in a loopback match", n)
+	}
+}
+
+// TestLateHashReportsAfterByeAreJudged 盯住收场之后的那一小段时间。
+//
+// 一个按帧推进的客户端（Unity 主循环，16–33 ms 一帧 = 480 Hz 下的 8–16 个 tick）常常在**同一条
+// Pump 里**先拿到最后几条 `Confirm`、再拿到 `Bye`，然后才 step 过最后一个回合边界、才发那一条自报 ——
+// 而服务端的 `loop` 在 `Bye` 之前就回来了，回来之后就不再排空入站队列。收场前留给它的窗口只有
+// `Delay` 个 tick（12.5 ms）。于是在 tick 上限收场的那一类对局里，最后一个边界的自报能不能被判到
+// 全看运气 —— 而它是离终局最近、最值钱的那一条，丢了的话 `Close` 还会把这个席位点名成"少报"。
+//
+// 它是在两个 C# 客户端对打 golden 那一局上抓到的（`hosts/matchd` 的 `TestTwoCSharpClients…`）：两边都
+// 算出了 golden 哈希，服务端却说席位 1"报了 7 个里的 6 个"。
+//
+// 这一局里客户端把**全部**自报压到 `Bye` 之后才发（最坏情况）：服务端照样要把它们全判掉。
+func TestLateHashReportsAfterByeAreJudged(t *testing.T) {
+	mod := testModule(t)
+	sizes := mod.Sizes()
+	const (
+		ticks = 1000
+		hz    = 2400 // 0.4 秒一局。客户端的节奏和这一局无关 —— 它压着自报不放。
+		room  = 8
+	)
+	spec := GoldenSpec(sizes.GoldenSeed)
+
+	srv := testInstance(t, mod, "late-server")
+	cli := testInstance(t, mod, "late-client")
+
+	logic, err := NewLockstepRoom(srv, RoomConfig{
+		RoomID: room, Seats: 1, Spec: spec, MapSeed: sizes.GoldenMapSeed, Ticks: ticks, Logf: t.Logf,
+	})
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	host, err := core.NewRoomHost(core.RoomSpec{RoomID: room, Seats: 1, Ticks: ticks},
+		logic, core.NewLockstepDriver(hz), nil, t.Logf)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+
+	sc, cc := wire.Pipe()
+	host.Join(sc)
+
+	done := make(chan lateResult, 1)
+	go func() { done <- lateReportingClient(cc, cli, sizes, room) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := host.Run(ctx)
+	if err != nil {
+		t.Fatalf("the room failed at tick %d: %v", out.Tick, err)
+	}
+
+	var got lateResult
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never finished")
+	}
+	if got.err != nil {
+		t.Fatalf("the client failed at tick %d: %v", got.tick, got.err)
+	}
+	if got.held == 0 {
+		t.Fatal("the client held no hash report — this match had no turn boundary, so the test proves nothing")
+	}
+	if out.Tick != ticks || got.tick != ticks {
+		t.Errorf("the room stopped at %d and the client at %d, want %d", out.Tick, got.tick, ticks)
+	}
+	if seats, expected := logic.UnderReported(); len(seats) != 0 {
+		t.Fatalf("the room closed with seat(s) %v listed as under-reporting (%d boundaries expected): "+
+			"the %d report(s) the client sent after Bye were dropped", seats, expected, got.held)
+	}
+	if n := logic.Diverged(); n != 0 {
+		t.Errorf("the room saw %d divergence(s) in reports that all match", n)
+	}
+}
+
+// lateResult 是 `lateReportingClient` 带回来的东西。held 是它压到 Bye 之后才发的自报数。
+type lateResult struct {
+	tick uint32
+	held int
+	err  error
+}
+
+// lateReportingClient 是把**全部**自报压到 `Bye` 之后才发的客户端 —— 按帧推进的真实客户端在最坏情况下
+// 的形状（见 `TestLateHashReportsAfterByeAreJudged`）。握手、开局和 `loopbackClient` 一样；区别只在
+// 自报：每个回合边界上算出来、存起来，`Bye` 之后一口气发出去。
+func lateReportingClient(c wire.Conn, in *simhost.Instance, sizes simhost.Sizes, room uint64) (res lateResult) {
+	defer c.Close()
+	fail := func(format string, args ...any) {
+		res.err = fmt.Errorf(format, args...)
+	}
+	send := func(f wire.Frame) bool {
+		if err := c.Send(f); err != nil {
+			fail("cannot send %s: %v", f.Type, err)
+			return false
+		}
+		return true
+	}
+
+	if !send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHello,
+		Payload: Hello{SimVersion: SimVersion, BehaviorHash: sizes.GoldenHash, Room: room, Seat: 0}.Encode()}) {
+		return res
+	}
+	f, err := c.Recv()
+	if err != nil {
+		fail("the room closed the connection before Welcome: %v", err)
+		return res
+	}
+	if f.Type != wire.MsgWelcome {
+		fail("the room answered Hello with %s", f.Type)
+		return res
+	}
+	w, ok := DecodeWelcome(f.Payload)
+	if !ok {
+		fail("the Welcome is %d bytes and does not decode", len(f.Payload))
+		return res
+	}
+	if err := in.Open(w.Spec, w.MapSeed, w.Content); err != nil {
+		fail("%v", err)
+		return res
+	}
+	if !send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgReady}) {
+		return res
+	}
+
+	log := map[uint32][]byte{}
+	var tick uint32
+	upto := int64(-1)
+	var held [][]byte
+	// step 到底（或者到许可为止），路上遇到的每个回合边界都记一条自报 —— 先不发。
+	advance := func() bool {
+		for int64(tick) <= upto {
+			evs, err := in.Step(log[tick])
+			if err != nil {
+				fail("%v", err)
+				return false
+			}
+			delete(log, tick)
+			tick++
+			if st := in.SimTick(); st != tick {
+				fail("this client stepped %d ticks but sim says %d", tick, st)
+				return false
+			}
+			for _, e := range evs {
+				if e.Kind == EvTurnEnded {
+					held = append(held, EncodeHashReport(tick, in.Hash(), in.Segments()))
+				}
+			}
+		}
+		return true
+	}
+
+	for {
+		f, err := c.Recv()
+		if err != nil {
+			fail("the connection died at tick %d: %v", tick, err)
+			return res
+		}
+		switch f.Type {
+		case wire.MsgConfirm:
+			u, frames, err := DecodeConfirm(f.Payload)
+			if err != nil {
+				fail("%v", err)
+				return res
+			}
+			for off := 0; off+InputFrameBytes <= len(frames); off += InputFrameBytes {
+				at := binary.LittleEndian.Uint32(frames[off : off+4])
+				if at < tick {
+					fail("an authoritative frame is stamped for tick %d, which this client already "+
+						"stepped (it is at %d)", at, tick)
+					return res
+				}
+				log[at] = append(log[at], frames[off:off+InputFrameBytes]...)
+			}
+			if int64(u) > upto {
+				upto = int64(u)
+			}
+		case wire.MsgTurnHash, wire.MsgSnapshot:
+			// 服务端的副本。这一局只看服务端收不收得到客户端那份，不比。
+		case wire.MsgBye:
+			// 最后一条 `Confirm` 在 `Bye` 之前到了：先把剩下的 tick 跑完（最后一个回合边界可能就在
+			// 这几 tick 里），再把压着的自报全发出去 —— 这就是那个最坏情况。
+			if !advance() {
+				return res
+			}
+			for _, p := range held {
+				if !send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgHashReport, Payload: p}) {
+					return res
+				}
+			}
+			res.tick, res.held = tick, len(held)
+			return res
+		case wire.MsgReject:
+			r, _ := wire.ParseReject(f.Payload)
+			fail("the room rejected a message at tick %d: %s", tick, r)
+			return res
+		default:
+			fail("the room sent %s, which only a client sends", f.Type)
+			return res
+		}
+		if !advance() {
+			return res
+		}
 	}
 }
 

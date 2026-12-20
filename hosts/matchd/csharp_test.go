@@ -46,28 +46,104 @@ func TestCSharpClientRejoinsBattled(t *testing.T) {
 	}
 }
 
-// csharpSmoke 起一条 gated + battled + matchd 的链，把 NetBridgeSmoke 带着额外参数跑一遍，核对收场的
-// 那一行和 roomcli 那条测试同样的几项。返回冒烟的全部输出。
-func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
+// 两个 C# 客户端对打：没有 bot，两个进程各登录一个账号、各坐一个席位，各打 golden 剧本里属于自己的那几条
+// 输入，1000 tick 打完必须是 golden 那一局 —— 终局哈希等于 `sim_golden_hash`。这比"和 battled 自己算的
+// 一样"更强：服务端和两个客户端的 C# 编解码一起对到了 Rust 那边量出来的数上，而且席位 1 也走了一遍。
+//
+// 补位等 5 秒：两个进程要都在同一个房间里坐下，bot 不许插队。
+func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
+	gate, match, c := csharpChain(t, "1000", "5s")
+	exe := buildCSharp(t, c)
+	golden := goldenHash(t)
+	type run struct {
+		out string
+		err error
+	}
+	start := func(name string) <-chan run {
+		ch := make(chan run, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, exe, "-gate", gate, "-match", match, "-name", name).CombinedOutput()
+			ch <- run{string(out), err}
+		}()
+		return ch
+	}
+	fin := regexp.MustCompile(`client\s+seat=(-?\d+) tick=(\d+) hash=(0x[0-9a-f]+) winner=(-?\d+) turns=(\d+) rejects=(\d+)`)
+	seats := map[string]bool{}
+	var outs []string
+	for _, ch := range []<-chan run{start("csharp-a"), start("csharp-b")} {
+		r := <-ch
+		outs = append(outs, r.out)
+		if r.err != nil {
+			t.Fatalf("NetBridgeSmoke: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", r.err, r.out, c.log("matchd"), c.log("battled"))
+		}
+		m := fin.FindStringSubmatch(r.out)
+		if m == nil {
+			t.Fatalf("the C# client did not finish the match:\n%s", r.out)
+		}
+		if m[3] != golden {
+			t.Fatalf("seat %s ended on hash %s, want the golden %s:\n%s\n--- battled:\n%s", m[1], m[3], golden, r.out, c.log("battled"))
+		}
+		if m[2] != "1000" || m[5] != "7" || m[6] != "0" {
+			t.Fatalf("seat %s finished at tick %s with %s turns and %s rejects, want 1000 / 7 / 0:\n%s", m[1], m[2], m[5], m[6], r.out)
+		}
+		// 和 roomcli 那条测试同一个收场：battled 自己算出来的 winner / hash，和这个客户端的两个数一样。
+		c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", m[4], m[3]))
+		seats[m[1]] = true
+	}
+	if len(seats) != 2 {
+		t.Fatalf("the two clients sat on %v, want seats 0 and 1:\n%s", seats, c.log("battled"))
+	}
+	// 服务端那边的视角：两个席位自报的每一个回合边界都对得上，而且每一个都报了（这次没有 bot，两个席位都该报全）。
+	bl := c.log("battled")
+	for _, bad := range []string{"diverged at tick", "which is not a turn boundary here", "malformed hash report", "seat 0 reported", "seat 1 reported"} {
+		if strings.Contains(bl, bad) {
+			t.Errorf("battled's log says a C# client's hash reports are off:\n%s\n--- clients:\n%s\n--- battled:\n%s", bad, strings.Join(outs, "\n--- client:\n"), bl)
+		}
+	}
+}
+
+// goldenHash 问本地那份 wasm：golden 那一局跑满 1000 tick 的哈希（闸表里的 GOLDEN 是同一个数）。
+func goldenHash(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	mod, err := simhost.Load(ctx, simhost.DefaultWasmPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod.Close(ctx)
+	return fmt.Sprintf("0x%016x", mod.Sizes().GoldenHash)
+}
+
+// csharpChain 起一条账号模式的 gated + battled + matchd（C# 客户端是登录排队的，`-dev` 的 gated 没有
+// `/v1/signin`）：房间的 tick 上限是 ticks，空席位 fillAfter 之后才补 bot。返回 gate / match 的地址。
+func csharpChain(t *testing.T, ticks, fillAfter string) (gate, match string, c *chain) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
 		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
 	}
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	// 账号模式：C# 客户端是登录（会话）排队的，`-dev` 的 gated 没有 `/v1/signin`。
-	gate := "http://" + freePort(t)
+	gate = "http://" + freePort(t)
 	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin",
 		"-service-token", token, "-key", key, "-listen", host(gate))
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 
 	bp := startBattled(t, c, bin, "battled", key, token)
-	match := "http://" + freePort(t)
+	match = "http://" + freePort(t)
 	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token,
 		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match),
-		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+		"-fill-after", fillAfter, "-abandon-after", "0", "-ticks", ticks)
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+	return gate, match, c
+}
 
+// csharpSmoke 起一条 gated + battled + matchd 的链，把 NetBridgeSmoke 带着额外参数跑一遍，核对收场的
+// 那一行和 roomcli 那条测试同样的几项。返回冒烟的全部输出。
+func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
+	t.Helper()
+	gate, match, c := csharpChain(t, "20000", "1s")
 	exe := buildCSharp(t, c)
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()

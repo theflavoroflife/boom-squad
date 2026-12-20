@@ -155,7 +155,7 @@ type LockstepRoom struct {
 	diverged int
 
 	// judged 是每个席位**判过**的自报数（一致的 + 分叉的都算：一条分叉的
-	// 自报也算报过，它的问题记在 `diverged` 里）。收场时和 `underReported`
+	// 自报也算报过，它的问题记在 `diverged` 里）。收场时和 `UnderReported`
 	// 的"该报的数"对着看，少报的席位指名道姓 —— 一个从不自报的席位
 	// 否则在两边都不留痕：`judge` 只数报了的。
 	judged []int
@@ -662,16 +662,19 @@ func (r *LockstepRoom) nameDivergence(mine, theirs []uint64) string {
 //
 // **少报的也不计入。** 一个从不自报的席位不是分叉：`bot-seat` 不自报，
 // 算进来的话每一局 bot 对战都是红的。它是"这个席位没被验过"，由
-// `Close` 按席位打出来（见 `underReported`）。
+// `Close` 按席位打出来（见 `UnderReported`）。
 func (r *LockstepRoom) Diverged() int { return r.diverged }
 
-// underReported 列出比该报的少自报了的席位（从小到大），以及该报的数。
+// UnderReported 列出比该报的少自报了的席位（从小到大），以及该报的数。
 //
 // "该报的"是终局那个 tick **之前**的回合边界数。`GameOver` 和 `TurnEnded`
-// 可以落在同一个 tick 上，而那一条自报是在 `Bye` 之后才到的 —— `core`
-// 收场后不再排空入站队列，它必然丢。把它算进来的话，一局恰好这样收场的
-// 对局会少报一个，而两边其实都对。
-func (r *LockstepRoom) underReported() (seats []int, expected int) {
+// 可以落在同一个 tick 上，而那一条自报要等客户端 step 过终局那个 tick 才会有 ——
+// 那一步靠的是和 `Bye` 同一批发出的最后一条 `Confirm`，一个收到 `Bye` 就停的
+// 客户端不会报它。把它算进来的话，一局恰好这样收场的对局会少报一个，而两边其实都对。
+//
+// 它在收场之后还有第二个用处：`core` 在 `Bye` 之后会再收一小会儿自报
+// （`RoomHost.settleReports`），靠它知道"没有在线的席位还在少报"而提前结束。
+func (r *LockstepRoom) UnderReported() (seats []int, expected int) {
 	for tick := range r.marks {
 		if tick < r.tick {
 			expected++
@@ -698,7 +701,7 @@ func (r *LockstepRoom) Close() error {
 				r.cfg.RoomID, c.seat, tick, tick-r.tick)
 		}
 	}
-	if seats, expected := r.underReported(); len(seats) > 0 {
+	if seats, expected := r.UnderReported(); len(seats) > 0 {
 		for _, seat := range seats {
 			r.logf("room     %d: seat %d reported %d of %d turn boundaries",
 				r.cfg.RoomID, seat, r.judged[seat], expected)

@@ -43,6 +43,13 @@ const (
 	// ReadyTimeout 是等全部席位 `Ready` 的上限。
 	ReadyTimeout = 120 * time.Second
 
+	// LateReportGrace 是 `Bye` 发出去之后房间还肯收哈希自报的时间（见 `settleReports`）。
+	//
+	// 一个按帧推进的客户端要在 `Bye` 之后再来一帧才会 step 过最后一个回合边界、才发那一条
+	// 自报：一帧是 16–33 ms，再加一次卡顿和一来一回。半秒盖得住几次卡顿；等的只是这一个
+	// 房间自己的收场，而且没有席位还在少报的那一刻就提前结束。
+	LateReportGrace = 500 * time.Millisecond
+
 	// writeTimeout 是一次 Send 的上限。
 	writeTimeout = 15 * time.Second
 	// readTimeout 是一次 Recv 的上限。
@@ -328,6 +335,8 @@ func (h *RoomHost) Run(ctx context.Context) (out BattleOutcome, err error) {
 	// `kill` 会在写之前把 socket 关掉，而客户端看到的是一次 EOF ——
 	// 一个和"服务端崩了"长得一模一样的收场。
 	h.flush(2 * time.Second)
+	// 自报是唯一一种"晚到也还有意义"的入站消息：`Bye` 之后再收它们一小会儿。
+	h.settleReports(LateReportGrace)
 	return out, nil
 }
 
@@ -669,6 +678,62 @@ func (h *RoomHost) flush(within time.Duration) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// settleReports 在 `Bye` 之后再把入站队列排空一小会儿，**只收 `HashReport`**。
+//
+// 为什么需要它：`loop` 一回来就不再排空入站队列，而一个按帧推进的客户端（Unity 主循环，
+// 16–33 ms 一帧 = 480 Hz 下的 8–16 个 tick）常常在**同一条 Pump 里**先拿到最后几条 `Confirm`、
+// 再拿到 `Bye`，然后才 step 过最后一个回合边界、才发那一条自报。收场前留给它的窗口只有
+// `Delay` 个 tick（12.5 ms）。不收的话，在 tick 上限收场的那一类对局里，最后一个边界的自报
+// 能不能被判到全看运气 —— 而它是离终局最近的那一条；丢了还会让 `Close` 把这个席位点名成
+// "少报"，和"从不自报"混在一起，真在那里分叉了 `diverged` 却是 0。
+//
+// 只收 `HashReport`：意图、`Ready`、握手在收场之后都没有意义，照旧丢掉，也**不回 `Reject`** ——
+// 客户端已经拿到 `Bye` 了，再回一条拒绝只会让它以为自己做错了什么。掉线和加入照常记账。
+//
+// 三个出口：没有在线的席位还在少报（`UnderReported`，`RoomLogic` 的可选实现）、连接全断了、到点。
+func (h *RoomHost) settleReports(within time.Duration) {
+	deadline := time.Now().Add(within)
+	for {
+		for {
+			select {
+			case ev := <-h.in:
+				if ev.kind != evFrame || (ev.f.Channel == wire.ChanData && ev.f.Flags == 0 &&
+					ev.f.Type == wire.MsgHashReport) {
+					h.handle(ev)
+				}
+				continue
+			default:
+			}
+			break
+		}
+		if h.liveSeats() == 0 || !h.underReportedLive() || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// underReporter 是 `RoomLogic` 的可选扩展：说出还有哪些席位比该报的少报了。
+type underReporter interface {
+	UnderReported() (seats []int, expected int)
+}
+
+// underReportedLive 说还有没有**在线**的席位比该报的少报了。`RoomLogic` 没说这件事的
+// （没有 `UnderReported`）那天就当还有 —— 那时只靠"连接全断"和"到点"两个出口。
+func (h *RoomHost) underReportedLive() bool {
+	u, ok := h.logic.(underReporter)
+	if !ok {
+		return true
+	}
+	seats, _ := u.UnderReported()
+	for _, s := range seats {
+		if s >= 0 && s < len(h.seats) && h.seats[s] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *RoomHost) shutdown() {

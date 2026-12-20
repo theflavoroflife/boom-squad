@@ -302,7 +302,9 @@ client   hash  0xe77e7b8f50af16a3  OK
   得把少报的席位指名道姓 —— `room     1: seat 0 reported 0 of 7 turn boundaries`，
   而报全了的席位 1 **不**出现。这条闸不是"必须红"：少报不是分叉（`bot-seat`
   就不自报），`diverged` 照样是 0；要的是那一句日志。`judge` 只数报了的，
-  所以在这之前一个从不自报的席位在服务端那边不留任何痕迹
+  所以在这之前一个从不自报的席位在服务端那边不留任何痕迹。另外 `Bye` 发出去之后
+  房间还会再收半秒钟自报（`core.LateReportGrace`，2026-12-21 起）：按帧推进的客户端
+  要到 `Bye` 之后的下一帧才 step 过最后一个回合边界，见下面「Unity 客户端联机」
 
 `sim` 是一份代码、三个宿主（`sim-dev` / Go+wazero / Unity）。
 三个宿主本身有价值：没有任何宿主能偷偷变成 `sim` 的隐含依赖。
@@ -382,9 +384,28 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 $env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -count=1
 ```
 
+`TestTwoCSharpClientsPlayGoldenOnBattled`（同日起）是**两个** C# 进程对打：`-fill-after 5s`
+让两个账号先都坐下（bot 不插队），`-ticks 1000`，没有 bot，两边各打 golden 剧本里属于自己席位的输入，
+终局必须是 golden 那一局 —— 两个客户端和 battled 三方的哈希都等于 `sim_golden_hash`
+（`0xfafc2545691994d2`，从本地那份 wasm 问出来的，不是写死的），1000 tick、7 个回合边界、rejects=0、
+两个席位分别是 0 和 1，battled 的日志里没有"自报对不上"也没有"少报"。这比"和 battled 自己算的一样"
+更强：服务端和两个客户端的 C# 编解码一起对到了 Rust 那边量出来的数上，而且席位 1 也走了一遍。
+
 验了的：本机这一局 1688 tick、3.6 秒（每 16 ms 一帧），`hash=0x8e9484b6d8efe437` 和 battled 的收场一行
 一样；带一次重连（tick 312 掐断，服务端在 311 上拍的 531504 字节快照装回去）的那一局**终局和不断线的
-那一局一模一样**（1688 tick、同一个哈希、7 个边界全比过，服务端没点名少报）。变异
+那一局一模一样**（1688 tick、同一个哈希、7 个边界全比过，服务端没点名少报）。两个客户端对打那一局
+10 秒（含起链和编译），两跑都绿；剧本筛选改成"席位 1 也打席位 0 的输入"→ 席位 1 算出
+`0x5db6d0f0b5ad33f9`、红（`target/hv/mut-two.py`）；两边都把全部输入发一遍 → 还是绿 —— sim 自己会
+丢掉轮不到的席位发来的意图，这是按设计的。**这一局顺带抓到一个服务端的洞**：第一次跑时 battled 说
+"seat 1 reported 6 of 7 turn boundaries"，而两边客户端都比过了 7 个边界 —— 丢的是最后一个边界
+（tick 994）那条自报：按帧推进的客户端常常在**同一条 `Pump` 里**先拿到最后几条 `Confirm`、再拿到
+`Bye`，然后才 step 过最后一个边界、才发自报，而 `core` 的 `loop` 在 `Bye` 之前就回来了、回来就不再
+排空入站队列；收场前留给它的窗口只有 `Delay` 个 tick（480 Hz 下 12.5 ms），能不能判到全看运气。
+修法在 `core`：`Bye` 发出去之后 `settleReports(500 ms)` 再收一小会儿入站，**只收 `HashReport`**
+（意图、Ready、握手照旧丢，也不回 Reject），没有在线的席位还在少报（`LockstepRoom.UnderReported`，
+`RoomLogic` 的可选扩展）或连接全断就提前结束；`worms` 的 `TestLateHashReportsAfterByeAreJudged`
+用一个把全部自报压到 `Bye` 之后才发的客户端盯住它（修之前红：`seat 0 reported 0 of 2`；修之后绿，
+十跑全绿）。变异
 （`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
 `slot` 填别人的席位 → `NotYourSeat`、排队不带会话 → 401、自报的 tick 错一位 → battled 记
 `not a turn boundary`、自报一条不发 → battled 记 `seat 0 reported 0 of 6`、winner 印错、
@@ -411,7 +432,7 @@ battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的�
 （`confirm-upto-off-by-one` 绿）；内容表装错也看不出 —— 这一局服务端给的就是默认内容；
 Unity 编辑器里还没用过（没有 MonoBehaviour，没有场景和 UI；`Pump` 每帧一次的形状已经定了）；
 ~~重连~~（✅ 同日，见上面）；重连只在"服务端好好地在跑"的情况下验过（它中途死掉的那条路没有
-健康的办法验）；两个 C# 客户端对打、Steam 票都还没做。
+健康的办法验）；~~两个 C# 客户端对打~~（✅ 同日，见上面）；Steam 票还没做。
 
 ## 投机与回滚
 
@@ -1639,7 +1660,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了），MonoBehaviour / 场景 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条），但只是日志，不进结算。
+**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了），MonoBehaviour / 场景 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条；`Bye` 之后还收半秒自报，`core.LateReportGrace`），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 
