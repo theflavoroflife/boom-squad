@@ -16,8 +16,8 @@
 //
 // 带 `-battle http://…` 或 `-battle grpc://…`：开房的是另一个进程（`hosts/battled`），
 // 开局契约是一次带服务凭据的请求 —— gRPC 的 `StartBattle` 是 §6.5 的正式形状，HTTP POST
-// 是替身（闸表、curl 走它）。逗号分开是一个地址表：几个 battle 进程，房间轮着开，
-// 连不上的跳过。
+// 是替身（闸表、curl 走它）。逗号分开是一个地址表：几个 battle 进程，房间开在开着的局
+// 最少的那个上（一样多才轮着开），连不上的跳过。
 // 速率、wasm、规则文件、录像目录、bot 的搜索开关都是**那一边**的启动参数 ——
 // 撮合器只说这一局是谁、多少 tick、什么种子、报给谁。
 //
@@ -102,7 +102,7 @@ type launcher struct {
 	recordDir   string
 	workDir     string
 	nextPort    atomic.Int64
-	// battles 非空 = 房间由表里的 battle 服务开（`-battle`，见 battle.go），轮着来；
+	// battles 非空 = 房间由表里的 battle 服务开（`-battle`，见 battle.go），按负载挑；
 	// 空 = 一局一个 roomd 子进程。
 	battles    []battleRef
 	nextBattle atomic.Int64
@@ -354,8 +354,8 @@ func main() {
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
 	battle := flag.String("battle", "",
 		"open rooms on a battle service instead of starting roomd processes: http://host:port (the control "+
-			"port) or grpc://host:port (StartBattle); a comma-separated table spreads rooms round-robin over "+
-			"several battles and skips one that does not answer. matchd must present -service-token to it, "+
+			"port) or grpc://host:port (StartBattle); a comma-separated table opens each room on the battle "+
+			"with the fewest open rooms and skips one that does not answer. matchd must present -service-token to it, "+
 			"and the rate, wasm, rules, recordings and bot options are that service's own flags")
 	wasm := flag.String("wasm", "", "sim_ffi.wasm for the rooms (empty = roomd's default)")
 	botSeat := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
@@ -406,7 +406,7 @@ func main() {
 			}
 		}
 		// 两种传输：`http://` 是控制接口的 POST（替身），`grpc://` 是 §6.5 的 `StartBattle`；
-		// 逗号分开的是一个表，房间在表里轮着开。
+		// 逗号分开的是一个表，按负载挑。
 		var addrs []string
 		for _, a := range strings.Split(*battle, ",") {
 			a = strings.TrimRight(strings.TrimSpace(a), "/")
@@ -464,7 +464,7 @@ func main() {
 	if len(l.battles) > 0 {
 		logf("battle   opening rooms on %s", *battle)
 		if len(l.battles) > 1 {
-			logf("battle   %d battle services in the table; rooms go round-robin, one that does not answer is skipped",
+			logf("battle   %d battle services in the table; each room goes to the one with the fewest open rooms, one that does not answer is skipped",
 				len(l.battles))
 		}
 	}

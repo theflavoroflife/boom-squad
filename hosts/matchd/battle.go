@@ -12,11 +12,13 @@ package main
 // （正式形状，`proto/battle/v1`）；`-battle http://…` 是控制接口的一次 POST（替身，
 // 闸表和 curl 调试还走它）。两条路交的是同一份契约。
 //
-// `-battle` 还可以是一个逗号分隔的地址表（几种传输混着也行）：房间在表里轮着开，
-// 连不上的那个跳过 —— 几个 battle 进程就是这样用的。
+// `-battle` 还可以是一个逗号分隔的地址表（几种传输混着也行）：开房前先问各自的
+// `ListRooms`，房间开在开着的局最少的那个上（一样多才轮着开），连不上的那个跳过 ——
+// 几个 battle 进程就是这样用的。
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +28,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -62,6 +65,9 @@ type botRequest struct {
 // battleTimeout 给开房那一次请求一个上限：一个卡住的 battle 不该把排队的
 // 那个人永远挂在 `/v1/queue` 上。HTTP 和 gRPC 两条路都是它。
 const battleTimeout = 15 * time.Second
+
+// battleProbeTimeout 是问 ListRooms（按负载挑）那一次的上限：只是一个列表，不该让开房等太久。
+const battleProbeTimeout = 3 * time.Second
 
 var battleClient = &http.Client{Timeout: battleTimeout}
 
@@ -114,23 +120,20 @@ func (d *battleDown) Error() string { return fmt.Sprintf("battle %s: %v", d.addr
 
 // postStart 把开局契约交给 battle，回这一局的入口地址：`grpc://` 走 gRPC 的 `StartBattle`
 // （正式形状），`http://` 走 `POST /v1/room/start`（替身）。两条都要带服务凭据；
-// 房间号开着、正文有毛病都是开不了这一局的理由，原样报给撮合器。表里有几个的时候从
-// 上一次的下一个开始轮，连不上的跳过。
+// 房间号开着、正文有毛病都是开不了这一局的理由，原样报给撮合器。表里有几个的时候按
+// `pickBattles` 排的顺序试，连不上的跳过。
 func (l *launcher) postStart(req startRequest) (string, error) {
 	n := len(l.battles)
 	if n == 0 {
 		return "", errors.New("battle: no -battle given")
 	}
-	first := int(l.nextBattle.Add(1)-1) % n
 	var last error
-	for i := range n {
-		k := (first + i) % n
+	for _, k := range l.pickBattles() {
 		ref := l.battles[k]
 		addr, err := l.startOn(ref, req)
 		if err == nil {
-			// 下一局从答应的那个的后面开始：跳过的那个不占轮次（表头死了的时候两个
-			// 活着的交替开，而不是连着两次开在同一个上）。几个房间同时开的时候各数各的，
-			// 轮转只是尽量均匀。
+			// 下一局从答应的那个的后面开始（一样多的时候才用得上轮转）：跳过的那个不占
+			// 轮次。几个房间同时开的时候各数各的，轮转只是尽量均匀。
 			l.nextBattle.Store(int64(k + 1))
 			return addr, nil
 		}
@@ -142,6 +145,83 @@ func (l *launcher) postStart(req startRequest) (string, error) {
 		logf("battle   %s did not answer: %v", ref.addr, down.err)
 	}
 	return "", last
+}
+
+// pickBattles 给表里的 battle 排一个"先问谁"的顺序（下标）。一个 battle 就是它自己。几个
+// 的时候先各自问一遍 ListRooms（同时问）：开着的局少的在前，一样多的按轮转顺序（从上一次
+// 答应的那个的后面开始），没答应 ListRooms 的排在最后 —— 它多半连不上，但还是要试一次，
+// 由 StartBattle 那一步说了算。
+func (l *launcher) pickBattles() []int {
+	n := len(l.battles)
+	first := int(l.nextBattle.Add(1)-1) % n
+	order := make([]int, n)
+	for i := range n {
+		order[i] = (first + i) % n
+	}
+	if n == 1 {
+		return order
+	}
+	rooms, ok := make([]int, n), make([]bool, n)
+	var wg sync.WaitGroup
+	for i := range l.battles {
+		wg.Go(func() { rooms[i], ok[i] = l.roomsOn(l.battles[i]) })
+	}
+	wg.Wait()
+	parts := make([]string, n)
+	for i, ref := range l.battles {
+		if ok[i] {
+			parts[i] = fmt.Sprintf("%s=%d", ref.addr, rooms[i])
+		} else {
+			parts[i] = ref.addr + "=?"
+		}
+	}
+	logf("battle   table: %s", strings.Join(parts, " "))
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(loadKey(rooms[a], ok[a]), loadKey(rooms[b], ok[b]))
+	})
+	return order
+}
+
+// loadKey 是排序用的"负载"：没答应的当成最忙。
+func loadKey(rooms int, ok bool) int {
+	if !ok {
+		return int(^uint(0) >> 1)
+	}
+	return rooms
+}
+
+// roomsOn 问一个 battle 开着几个房间（HTTP `GET /v1/rooms` / gRPC `ListRooms`）；没答应回 false。
+func (l *launcher) roomsOn(ref battleRef) (int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), battleProbeTimeout)
+	defer cancel()
+	if ref.rpc != nil {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+hex.EncodeToString(l.service))
+		got, err := ref.rpc.ListRooms(ctx, &battlepb.ListRoomsRequest{})
+		if err != nil {
+			return 0, false
+		}
+		return len(got.Rooms), true
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ref.addr+"/v1/rooms", nil)
+	if err != nil {
+		return 0, false
+	}
+	r.Header.Set("Authorization", "Service "+hex.EncodeToString(l.service))
+	resp, err := battleClient.Do(r)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false
+	}
+	var got struct {
+		Rooms []uint64 `json:"rooms"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		return 0, false
+	}
+	return len(got.Rooms), true
 }
 
 func (l *launcher) startOn(ref battleRef, req startRequest) (string, error) {

@@ -156,8 +156,8 @@ func matchOnBattled(t *testing.T, via string) {
 	c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", fin[4], fin[3]))
 }
 
-// 几个 battle 进程：`-battle` 给一个逗号分隔的地址表（http 和 grpc 混着也行），房间轮着开；
-// 表里连不上的那个跳过，这一局还是开在活着的那个上面。
+// 几个 battle 进程：`-battle` 给一个逗号分隔的地址表（http 和 grpc 混着也行），一样空的
+// 时候房间轮着开；表里连不上的那个排在最后、不被开房，这一局还是开在活着的那个上面。
 func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
@@ -198,8 +198,15 @@ func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 			t.Errorf("matchd's log has no %q:\n%s", want, ml)
 		}
 	}
-	if n := strings.Count(ml, dead+" did not answer"); n != 2 {
-		t.Errorf("matchd's log names a dead battle %d times, want 2 (the two at the head of the table, once each):\n%s", n, ml)
+	// 两个死的 battle 只在"问负载"那一行里各出现一次（=?），没有再被试着开房：活着的
+	// 那两个负载更少（或者说得出负载），排在前面、先答应了。
+	for _, want := range []string{"http://" + dead + "=?", "grpc://" + dead + "=?"} {
+		if !strings.Contains(ml, want) {
+			t.Errorf("matchd's load line has no %q:\n%s", want, ml)
+		}
+	}
+	if n := strings.Count(ml, dead+" did not answer"); n != 0 {
+		t.Errorf("matchd tried to open a room on a dead battle %d times, want 0:\n%s", n, ml)
 	}
 	for name, want := range map[string]string{
 		"battledB": "room 1 opened by matchd: seats=2 ticks=20000 bots=2",
@@ -208,5 +215,65 @@ func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 		if bl := c.log(name); !strings.Contains(bl, want) {
 			t.Errorf("%s's log has no %q:\n%s", name, want, bl)
 		}
+	}
+}
+
+// 按负载挑：表里几个 battle 的时候先问各自的 ListRooms，房间开在开着的局最少的那个上
+// （一样多才轮着开）。A 上先开着一个别的房间、表头是 A：这一局要开在人少的 B 上。
+func TestMatchdOpensTheRoomOnTheBattleWithFewestRooms(t *testing.T) {
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
+	gate := "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
+
+	a := startBattled(t, c, bin, "battledA", key, token)
+	b := startBattled(t, c, bin, "battledB", key, token)
+	// A 上先有一个开着的房间（900，没人来就一直开着）：直接向 A 的控制接口要。
+	raw, err := os.ReadFile(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+a.control+"/v1/room/start",
+		strings.NewReader(`{"room":900,"seats":1,"ticks":60}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Service "+strings.TrimSpace(string(raw)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("opening room 900 on A got %d", resp.StatusCode)
+	}
+
+	battles := "http://" + a.control + ",grpc://" + b.grpc
+	match := "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
+		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin["roomcli"], "-match", match, "-account", "21", "-expect", "").CombinedOutput()
+	if err != nil {
+		t.Fatalf("roomcli: %v\n%s\n--- matchd:\n%s", err, out, c.log("matchd"))
+	}
+	ml := c.log("matchd")
+	for _, want := range []string{
+		"battle   table: http://" + a.control + "=1 grpc://" + b.grpc + "=0",
+		"room 1 on " + b.game + " (battled), seats [21 bot]",
+	} {
+		if !strings.Contains(ml, want) {
+			t.Errorf("matchd's log has no %q:\n%s", want, ml)
+		}
+	}
+	if strings.Contains(ml, "room 1 on "+a.game+" (battled)") {
+		t.Errorf("the room went to A, which already had one open:\n%s", ml)
+	}
+	if bl := c.log("battledB"); !strings.Contains(bl, "room 1 opened by matchd: seats=2 ticks=20000 bots=2") {
+		t.Errorf("battledB's log has no room 1:\n%s", bl)
 	}
 }
