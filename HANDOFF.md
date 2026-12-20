@@ -872,7 +872,7 @@ bot 那几刀不碰 `sim`。
 3. **服务端的几处简化版**：多房间 battle 有了第一版（`core.Battle` + `hosts/battled`，2026-12-18 / 20，
    §5 末尾；bot 走 Redis Stream 2026-12-20 也有了，`battled -bot-queue` + `hosts/botworker`），
    `StartBattle` 的 gRPC 形状 2026-12-21 也有了（`battled -grpc` + `matchd -battle grpc://…`），
-   几个 battle 进程到了"地址表 + 按负载挑（2026-12-21 起连自己进程的 CPU 一起看）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
+   几个 battle 进程到了"地址表 + 按负载挑（2026-12-21 起连整机的 CPU 一起看，Windows / Linux）+ 连不上的跳过"（同一天）；battled 的优雅收场 2026-12-21 有了
    （Ctrl-C / `POST /v1/shutdown` 等局打完再退，`-shutdown-grace`；matchd 同一天也有了，见 §5「matchd 的优雅收场」）；撮合队列放进 Redis 2026-12-20 也有了（`matchd -queue redis://…`）；
    走队列的 bot 和撮合队列 2026-12-21 起在 CI 里跑在一台真的 `redis:7-alpine` 上（`hosts/internal/testredis`，见 §5「真 Redis」）。
 4. **手感调参** —— 用户明确说放最后。
@@ -1888,7 +1888,18 @@ CPU 时间（`processcpu_unix.go` 的 `getrusage` / `processcpu_windows.go` 的 
 没报的（gRPC 的 `ListRooms` 没有这个字段，改 proto 要 protoc）当成报了的里面最忙的十分位。先红（两条：忙的排到了前面、
 没报的占到了便宜）后绿。单元：battled 三条（假时钟算平滑 / 封顶；真烧满每个核 1.5 秒 ≥ 250‰；`/v1/rooms` 带 `load`）、
 matchd 四条（假的 battle）。变异 `target/hv/mut-battle-load.py` 七条全红。整包本机 battled 40.7 / matchd 219.7 秒绿。跳过的：真有两个 battled 一个真忙的时候开到另一个上
-（只有假的 battle）；机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）；gRPC 带 `load`（等 protoc）。
+（只有假的 battle）；~~机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）~~（同日稍后改成看整机，见下一段）；gRPC 带 `load`（等 protoc）。
+
+**battled 的 `load` 改看整机**（2026-12-21 稍后，`syscpu_windows.go` / `syscpu_linux.go` / `syscpu_other.go` / `procstat.go`）：
+房间和本机拉起的 bot 跑在 roomd 进程里，battled 自己很闲 —— 只看自己进程会把一台忙着的机器报成 0‰。现在整机有数的时候以整机为准：
+Windows 走 `GetSystemTimes`（x/sys 没有这个，`LazyDLL` 直接调；kernel 里含着 idle，忙 = (kernel − idle) + user），Linux 读
+`/proc/stat` 第一行（`parseProcStat`，放在不带 build tag 的 `procstat.go` 里好在 Windows 上测；guest 两列已经算在 user / nice 里）；
+别的平台（macOS）或者那一下读不到、总数没走过的，退回自己进程的数。先红（编译不过：`newCPULoad` 多一个参数、`systemCPU` 没有）
+后绿；中途测试自己错过两次（假时钟没往前走；进程那一秒没花 CPU 却期望按满载算），都是测试的错，实现没改。单元：
+`TestCPULoadPrefersTheWholeMachine`（假的整机）、`TestSystemCPUSeesABusyMachine`（真的读一次，烧满每个核 1.5 秒 ≥ 25%）、
+`TestParseProcStat`。变异 `target/hv/mut-syscpu.py` 三条全红（不看整机、不记整机的起点、总数没走过也去除；第二条先写成编译不过的
+样子，改成 `ok && false` 才算数）。`GOOS=linux` / `darwin` 的 `go vet ./hosts/battled/` 过了。跳过的：Linux 上真的读 `/proc/stat` 只有 CI 会跑
+（本机是 Windows）；macOS 没有整机的数；gRPC 带 `load`（等 protoc）；两个真 battled 的端到端。
 
 **排队带协议版本**（2026-12-21，`TestAQueueThatSpeaksAnotherSimVersionIsRefusedAtOnce` + 闸表第 44 条 `match-bad-version`）：
 OVERVIEW §16.1 说"匹配按 sim_version 分桶"。这个宿主只有一个版本，所以做法是拒：`POST /v1/queue?sim=V`，V 不是
@@ -2470,7 +2481,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
-2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看 battled 自己进程的 CPU（整机上别的进程、gRPC 的 `ListRooms` 还差）；battled 的优雅收场 2026-12-21 有了）。
+2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看整机的 CPU（Windows / Linux；gRPC 的 `ListRooms` 还差）；battled 的优雅收场 2026-12-21 有了）。
 
 **早先记下的零散入口**：
 

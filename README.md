@@ -1779,7 +1779,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：~~几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙~~ ✅（2026-12-21 起看 battled 自己进程的 CPU，见下面「几个 battle 进程」；整机上别的进程的忙碌还看不到，gRPC 的 `ListRooms` 还没带这个字段）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了；场景里的壳
+**还是替身的**：~~几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙~~ ✅（2026-12-21 起看 CPU 忙碌程度，同日稍后从自己进程换成整机，见下面「几个 battle 进程」；gRPC 的 `ListRooms` 还没带这个字段）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了；场景里的壳
 `OnlineSession` + 三个 MonoBehaviour 同日写好了，但没在编辑器里跑过），场景文件 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条；`Bye` 之后还收半秒自报，`core.LateReportGrace`），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
@@ -1896,13 +1896,14 @@ gRPC 那条路没有 TLS（`insecure`），和 HTTP 一样只在可信网络里�
 
 **几个 battle 进程**：`-battle` 给一个逗号分隔的地址表（几种传输混着也行）。开房前先同时问表里每个 battle 的
 `ListRooms`（3 秒上限），房间开在**机器最闲**的那个上：先看它报的 CPU 忙碌程度 —— HTTP 的 `GET /v1/rooms` 多一个
-`load`（千分比：所有核加起来有几分之几在忙；battled 每秒量一次自己进程的 CPU 时间（`getrusage` / `GetProcessTimes`），
-往新的数走一半，约两秒的视野），忙到同一个十分位才算一样忙，这时才看开着的局数；再一样多的从上一次答应的那个的
+`load`（千分比：所有核加起来有几分之几在忙；battled 每秒量一次**整机**的 CPU 时间（Windows `GetSystemTimes`、
+Linux `/proc/stat`），往新的数走一半，约两秒的视野；别的平台或者那一下读不到就量自己进程的，`getrusage` / `GetProcessTimes`），
+忙到同一个十分位才算一样忙，这时才看开着的局数；再一样多的从上一次答应的那个的
 后面轮；没答应 `ListRooms` 的排在最后（多半连不上，但还是试一次 `StartBattle`，连不上才记 `did not answer`、换下一个）。
 没报 CPU 的（gRPC 的 `ListRooms` 还没有这个字段 —— 改 proto 要 protoc，这台机器上没有）当成报了的里面最忙的那个十分位，
 都不报就只看局数。表里全连不上这一局才开不了；房间号开着、正文有毛病、超时都是 battle 给的答案，不换人。日志一行
 `battle   table: <addr>=<房间数> (<N>% busy) …`（gRPC 的没有括号那一段；没答应的是 `=?`）。表里只有一个 battle 时不问。
-只看 battled 自己进程的 CPU（房间和本机拉起的 bot 用的正是它），整机上别的进程的忙碌看不到。
+看整机是因为房间和本机拉起的 bot 跑在别的进程（roomd）里，只看 battled 自己的进程会把它当成闲的（2026-12-21 之前只看自己进程）。
 
 ```bash
 go run ./hosts/battled -grpc 127.0.0.1:7852 -service-token service.token -bot-seat target/release/bot-seat &
@@ -1931,8 +1932,13 @@ TLS / 跨机 gRPC 没跑；`grpcurl` 没试；proto 里的 `seed` / `record` mat
 `hosts/battled/load_test.go` 的三条（假时钟算平滑和封顶；真烧满每个核 1.5 秒读到 ≥ 250‰、闲两秒往下走；
 `/v1/rooms` 带 0–1000 的 `load`）。变异 `target/hv/mut-battle-load.py` 七条全红：不平滑、不封顶、`/v1/rooms` 不报、
 matchd 不看 `load`、没报的当空闲、按千分位比、没报的当成死的。
-**没验的**：真有两个 battled、一个真忙的时候房间开到另一个上（只有假的 battle）；机器上别的进程把 CPU 吃满的时候
-battled 看起来是闲的（只看自己进程）；gRPC 那边带 `load`（等 protoc）。
+整机 CPU（同日稍后）验的是 `TestCPULoadPrefersTheWholeMachine`（假的整机：8 个核里 6 个忙、battled 自己闲 → 750‰；
+整机的数没走过、读不到的那一下退回进程的数）、`TestSystemCPUSeesABusyMachine`（真的读一次整机的 CPU 时间，烧满每个核
+1.5 秒忙的份额 ≥ 25%；没有整机数的平台跳过）、`TestParseProcStat`（`/proc/stat` 第一行的算账）。变异
+`target/hv/mut-syscpu.py` 三条全红：不看整机、不记整机的起点、整机没走过也去除。`GOOS=linux` / `darwin` 的 `go vet` 过了。
+**没验的**：真有两个 battled、一个真忙的时候房间开到另一个上（只有假的 battle）；Linux 上真的读一次 `/proc/stat`
+（只在本机 Windows 上跑过真的，Linux 那份只有解析的单元测试，CI 的 Linux 列会跑 `TestSystemCPUSeesABusyMachine`）；
+macOS 没有整机的数（退回自己进程）；gRPC 那边带 `load`（等 protoc）。
 
 ### battled 优雅收场：Ctrl-C / `POST /v1/shutdown`（2026-12-21 起）
 

@@ -195,7 +195,7 @@ func main() {
 		die("sim_ffi.wasm imports %d function(s): %s — it must import nothing", len(imp), strings.Join(imp, " "))
 	}
 	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, grace: *shutdownGrace,
-		drainStarted: make(chan struct{}), load: newCPULoad(runtime.NumCPU(), processCPUSeconds),
+		drainStarted: make(chan struct{}), load: newCPULoad(runtime.NumCPU(), processCPUSeconds, systemCPU),
 		opts: roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
 		logf: logf}
 	go s.load.run(ctx)
