@@ -17,6 +17,9 @@ import (
 	"gitlab.papegames.com/xingyin/boom-squad/core"
 )
 
+// settleTimeout 是结算那一次 POST 最多等多久（测试会把它调短）。
+var settleTimeout = 5 * time.Second
+
 // Settle 把这一局的事实报给 apid（OVERVIEW §17.9 第 4 步的替身）。
 //
 // §17.9 里这是一次 `XADD stream:battle_outcome`，由结算消费者至少一次地读。
@@ -46,7 +49,9 @@ func PostOutcome(logf func(string, ...any), battle, url string, cred []byte, out
 			return
 		}
 		req.Header.Set("Authorization", "Service "+hex.EncodeToString(cred))
-		resp, err := http.DefaultClient.Do(req)
+		// 不用 `http.DefaultClient`（没有超时）：apid 收下请求却不答的时候，这一次尝试要有个头 ——
+		// 不然这个 goroutine（和 battled 里数着它的那一个收场）会卡到进程被杀。
+		resp, err := (&http.Client{Timeout: settleTimeout}).Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()

@@ -310,6 +310,9 @@ func (s *server) beginShutdown(why string) {
 
 // drain 等开着的局收场，最多一个宽限；到点就把它们叫停。叫停的局也会走到 OnDone，
 // 所以 live 一定会数到零。最后一个局收完才关游戏端口。
+//
+// 叫停之后的那段等待也有上限：局已经打完、结算却卡住（apid 收下请求不答）的，`roomCancel`
+// 碰不到它 —— 不设上限的话进程会挂在这里直到被杀。没结算的局是对账（`apid -reconcile`）的事。
 func (s *server) drain() {
 	done := make(chan struct{})
 	go func() {
@@ -321,8 +324,13 @@ func (s *server) drain() {
 	case <-time.After(s.grace):
 		n := len(s.battle.Rooms())
 		s.roomCancel()
-		<-done
-		logf("shutdown  grace (%s) ran out; %d room(s) aborted", s.grace, n)
+		select {
+		case <-done:
+			logf("shutdown  grace (%s) ran out; %d room(s) aborted", s.grace, n)
+		case <-time.After(s.grace):
+			logf("shutdown  grace (%s) ran out; %d room(s) aborted; some settle(s) still pending after another %s — leaving them to the reconcile loop",
+				s.grace, n, s.grace)
+		}
 	}
 	_ = s.gameLn.Close()
 	logf("shutdown  bye (%s): every room is closed", s.shutdownWhy)

@@ -1877,7 +1877,9 @@ Ctrl-C / SIGTERM 和 `POST /v1/shutdown`（带服务凭据，回 `{"draining":tr
 回 503、gRPC `StartBattle` 回 `Unavailable`（matchd 把它当"这个 battle 连不上"，换表里下一个）；控制接口
 和游戏端口照常答：`ListRooms` 还能看到局在收，`AbortBattle` 还能叫停某一局，局里断线的人还能回来（resume）。
 开着的局打完、结算报出去，进程才以 0 退出；最多等 `-shutdown-grace`（默认 30 秒），到点还没打完的局被叫停
-（不结算，日志 `shutdown  grace (30s) ran out; N room(s) aborted`），然后照样以 0 退出。宽限里等不及再按一次
+（不结算，日志 `shutdown  grace (30s) ran out; N room(s) aborted`），然后照样以 0 退出。局打完了、结算却卡住
+（apid 收下请求不答）的，叫停之后再等一个宽限就不等了（日志 `… some settle(s) still pending after another 30s —
+leaving them to the reconcile loop`），没结算的局是对账的事。宽限里等不及再按一次
 Ctrl-C 就是直接退（第一个信号之后 `signal.Stop`，第二个回到默认行为）。日志：
 `shutdown  <why>: no new rooms; N room(s) still running, grace 30s` → 局收完或者宽限到 → `shutdown  bye (<why>)`。
 
@@ -1914,7 +1916,17 @@ SIGTERM"，局不结算）；席位用 roomcli 坐（`roomcliFiller`，不要 bo
 **收场时重连**（2026-12-21，`TestAResumedClientIsLetBackInWhileBattledIsDraining`）：roomcli 带 `-rejoin-at 100`，在第 100 tick
 断开再重连，SIGTERM 赶在它前面；房间里要有"seat 0 resumed at tick"且在"shutdown  signal"之后，局照常打完、结算、以 0 退出
 （WSL 里 15.3 秒）。变异 `target/hv/mut-resume.py` 两条全红：收场一开始就关游戏端口、收场中来的新连接一律关掉。
-**没验的**：~~收场中断线重连（resume）没有专门的测试~~（✅ 上面那条）；几个局同时收、结算慢过宽限没试过；
+**结算卡住时收场不挂**（2026-12-21，`TestBattledExitsWhenASettleNeverAnswers`）：替身 apid 收下结算请求永远不答
+（`hangingApid`）；`POST /v1/shutdown` 之后进程照样以 0 退出（`-shutdown-grace 2s`：宽限到、叫停、再等 2 秒就走，
+本机 7.3 秒），日志说 `some settle(s) still pending after another 2s — leaving them to the reconcile loop`。
+修复前这条红在"battled is stuck in shutdown"：`drain` 在 `roomCancel` 之后无限期等 `live` 数到零，而结算卡在
+一次没有超时的 POST 上（`http.DefaultClient`）。两处都改了：`roomutil.PostOutcome` 的每一次 POST 最多等
+`settleTimeout`（5 秒；`TestPostOutcomeGivesUpOnAnAnswerThatNeverComes` 把它调到 100 毫秒，照样 6 次 5 段退避），
+`drain` 叫停之后再等一个宽限就有上限。roomd 那边一局一进程，`Settle` 是在 `main` 里同步调的 —— 它靠的就是
+那个超时。变异 `target/hv/mut-hanging-settle.py` 三条全红：叫停之后无限期等、走的时候不说有局没结算、结算的
+POST 没有超时（最后这条只有单元测试红；battled 那条靠 `drain` 的上限照样绿）。
+**没验的**：~~收场中断线重连（resume）没有专门的测试~~（✅ 上面那条）；几个局同时收没试过；
+~~结算慢过宽限没试过~~（✅ 上面「结算卡住时收场不挂」）；
 ~~`-race` 没跑~~（✅ 本机全绿，CI 的闸表作业从第 69 次运行起对 `hosts/battled` 跑 `-race`）。
 
 ## 账号（M5 第三刀）

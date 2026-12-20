@@ -97,3 +97,27 @@ func TestPostOutcomeRetriesWhenApidIsUnreachable(t *testing.T) {
 	same(t, "attempts", n, 6)
 	same(t, "pauses", len(pauses), 5)
 }
+
+// apid 收下请求却永远不答：一次尝试等过 `settleTimeout` 就算失败，退避之后照样重试到第六次 ——
+// 不然这一个 goroutine（和 battled 里数着它的那一个收场）会卡到进程被杀。
+func TestPostOutcomeGivesUpOnAnAnswerThatNeverComes(t *testing.T) {
+	old := settleTimeout
+	settleTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { settleTimeout = old })
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-block }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(block) }) // 先放开 handler，srv.Close 才回得来（cleanup 是后进的先跑）
+	var pauses []time.Duration
+	done := make(chan int, 1)
+	go func() {
+		done <- PostOutcome(quiet, "b1", srv.URL+facts, []byte{0x11}, core.BattleOutcome{Winner: 1}, recorder(&pauses))
+	}()
+	select {
+	case n := <-done:
+		same(t, "attempts", n, 6)
+		same(t, "pauses", len(pauses), 5)
+	case <-time.After(30 * time.Second):
+		t.Fatal("PostOutcome is still waiting on an apid that never answers")
+	}
+}

@@ -1814,7 +1814,17 @@ shutdown  signal"；第一个信号之后不 `stop()` → 第二条红在"第二
 同日补上"收场时局里的人重连回来"（`7778d44`，`TestAResumedClientIsLetBackInWhileBattledIsDraining`）：roomcli 带 `-rejoin-at 100`，在第
 100 tick 断开再重连，SIGTERM 赶在它前面；房间里要有"seat 0 resumed at tick"且在"shutdown  signal"之后，局照常打完、结算、以 0 退出
 （WSL 15.3 秒）；变异 `target/hv/mut-resume.py` 两条全红（收场一开始就关游戏端口、收场中来的新连接一律关掉）。`beginShutdown` 的注释
-一直说"游戏端口照常开着，局里断线的人还能回来"，这一句现在有测试盯着了。还欠的：几个局同时收、结算慢过宽限。
+一直说"游戏端口照常开着，局里断线的人还能回来"，这一句现在有测试盯着了。还欠的：几个局同时收。
+
+**结算卡住时收场不挂**（2026-12-21，`TestBattledExitsWhenASettleNeverAnswers`）：替身 apid 收下结算请求永远不答
+（`hangingApid`，测试结束才放开），`POST /v1/shutdown` 之后 battled 要照样以 0 退出、日志说"some settle(s) still pending
+after another 2s — leaving them to the reconcile loop"。先红（24 秒，"battled is stuck in shutdown"）—— 修之前是真的挂：
+`drain` 在 `roomCancel` 之后无限期等 `live` 数到零，而结算卡在一次没有超时的 POST 上（`http.DefaultClient`）。两处都改：
+`roomutil.PostOutcome` 每一次 POST 最多等 `settleTimeout`（5 秒；`TestPostOutcomeGivesUpOnAnAnswerThatNeverComes` 调到 100 毫秒，
+照样 6 次 5 段退避，0.6 秒），`drain` 叫停之后再等一个宽限就有上限。本机绿 7.3 秒；变异 `target/hv/mut-hanging-settle.py`
+三条全红：叫停之后无限期等（27 秒红在"stuck in shutdown"）、走的时候不说有局没结算（红在"does not say it left a settle
+behind"）、结算的 POST 没有超时（单元那条 32 秒红在"still waiting"；battled 那条靠 `drain` 的上限照样绿）。roomd 一局一进程、
+`Settle` 在 `main` 里同步调，它靠的就是那个超时 —— 没有单独的 roomd 进程级测试（替身 apid 挂住 + roomd，道理同一条单元）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
@@ -2257,6 +2267,11 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     在 90 秒的期限之内）。
 29. **变异"绿了但慢了很多"也是抓到了，前提是测试量了时间。** 同上：`waitUntilWithin` 给等待带上自己的期限；
     `target/hv/mut-handoff.py` 第一次跑 `no-back-off` 那条报的是 GREEN 85.9 秒 —— 看一眼耗时才发现它是红的。
+30. **"等一个 WaitGroup 数到零"的每一步都要有上限，哪怕上面已经有了一个。** `drain` 等局收场有宽限（30 秒），
+    可叫停之后又无限期等 `live.Wait()` —— 局打完了、结算卡在 `http.DefaultClient`（没有超时）上的，`roomCancel`
+    碰不到它，进程就挂到被杀。两层都要有头：POST 自己带超时（`settleTimeout`），等的那一段也带（再一个宽限）。
+    修之前那条进程级测试红在"battled is stuck in shutdown"（24 秒），不是编译错、不是偶发 —— 这种"一直不退"
+    的红最值得先写。
 
 ## 7. 和用户合作的方式
 

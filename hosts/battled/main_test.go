@@ -541,6 +541,60 @@ func TestBattledAbortsRoomsThatOutliveTheShutdownGrace(t *testing.T) {
 	}
 }
 
+// hangingApid 是一个收下结算请求却永远不答的替身 apid（测试结束才放开）：结算的那次 POST 一直等着。
+// 回来的是它的地址和"收到过几次请求"。
+func hangingApid(t *testing.T) (string, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n++
+		mu.Unlock()
+		<-block
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(block) }) // 先放开 handler，srv.Close 才回得来（cleanup 是后进的先跑）
+	return srv.URL, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// 局打完了、结算却卡住（apid 收下请求不答）：收场等过一个宽限、叫停过了之后不再等那一次结算 ——
+// 进程照样退出（没结算的局是对账的事），不是挂到被杀。宽限之后的等待也有上限。
+func TestBattledExitsWhenASettleNeverAnswers(t *testing.T) {
+	apid, requests := hangingApid(t)
+	// 60 tick / 480 Hz = 0.125 秒：局立刻打完，结算从那时起一直卡着；宽限 2 秒。
+	b := newTestBattle(t, "-record-dir", filepath.Join(t.TempDir(), "records"), "-hz", "480", "-shutdown-grace", "2s")
+	b.start(t, fmt.Sprintf(`{"room":7,"seats":1,"ticks":60,"battle_id":"b1","settle":%q}`, apid))
+	roomcliFiller(t, b, 7, 0)
+	deadline := time.Now().Add(15 * time.Second)
+	for requests() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("battled never reported the settle:\n%s", b.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code, out := b.call(t, http.MethodPost, "/v1/shutdown", "", true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s\n%s", code, out, b.output())
+	}
+	// 宽限（2 秒）+ 宽限之后的等待（最多再 2 秒）+ 余量。
+	select {
+	case err := <-b.exited:
+		if err != nil {
+			t.Fatalf("battled exited with %v, want 0:\n%s", err, b.output())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("battled is stuck in shutdown: a settle that never answers keeps it from exiting:\n%s", b.output())
+	}
+	if out := b.output(); !strings.Contains(out, "some settle(s) still pending after another 2s") {
+		t.Fatalf("battled's log does not say it left a settle behind:\n%s", out)
+	}
+}
+
 // requireSignals：往子进程里发 SIGTERM 只有 Unix 做得到（Windows 的 `Process.Signal` 只认 Kill）。
 func requireSignals(t *testing.T) {
 	t.Helper()
