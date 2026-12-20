@@ -265,7 +265,8 @@ func TestMatchdOpensTheRoomOnTheBattleWithFewestRooms(t *testing.T) {
 	}
 	ml := c.log("matchd")
 	for _, want := range []string{
-		"battle   table: http://" + a.control + "=1 grpc://" + b.grpc + "=0",
+		"battle   table: http://" + a.control + "=1 (", // A 走 HTTP：多报一个 CPU 忙碌程度
+		" grpc://" + b.grpc + "=0",                     // B 走 gRPC：没报，照旧只有局数
 		"room 1 on " + b.game + " (battled), seats [21 bot]",
 	} {
 		if !strings.Contains(ml, want) {

@@ -49,6 +49,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,6 +118,7 @@ type server struct {
 	rdb     *redis.Client
 	queue   taskqueue.Queue // -bot-queue：bot 任务推进去；nil = 不走这条路
 	cred    []byte          // 服务凭据：验 matchd 的请求，也拿去报结算
+	load    *cpuLoad        // 自己进程的 CPU 忙碌程度，每秒量一次（`/v1/rooms` 报它）
 	work    string
 	game    string // 游戏端口的地址（bot 连它）
 	// 优雅收场（shutdown）：draining 之后不再开房；drainStarted 在收场开始时关上（main 等它）；
@@ -193,9 +195,10 @@ func main() {
 		die("sim_ffi.wasm imports %d function(s): %s — it must import nothing", len(imp), strings.Join(imp, " "))
 	}
 	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, grace: *shutdownGrace,
-		drainStarted: make(chan struct{}),
-		opts:         roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
-		logf:         logf}
+		drainStarted: make(chan struct{}), load: newCPULoad(runtime.NumCPU(), processCPUSeconds),
+		opts: roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
+		logf: logf}
+	go s.load.run(ctx)
 	// 房间的命不挂在信号上：Ctrl-C 来了先走优雅收场（下面的 goroutine），宽限到了才取消它。
 	s.roomCtx, s.roomCancel = context.WithCancel(context.Background())
 	defer s.roomCancel()
@@ -592,7 +595,8 @@ func (s *server) rooms(w http.ResponseWriter, r *http.Request) {
 	if !s.isService(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]uint64{"rooms": s.battle.Rooms()})
+	// load 是这个进程的 CPU 忙碌程度（千分比，见 load.go）：matchd 按负载挑的时候看。
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": s.battle.Rooms(), "load": s.load.millis.Load()})
 }
 
 // rulesContent 把规则文件应用在默认内容上，给每个房间用同一份。

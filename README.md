@@ -208,7 +208,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/roomd` | 房间服务端 | 一个 goroutine 独占一个 wazero 实例，拥有时钟，定序输入，广播 `Confirm` |
 | `hosts/roomcli` | 无头客户端 + 全部证伪开关 | 连上去、跑同一份 sim、在回合边界自报哈希 |
 | `hosts/gated` | 你是谁；这个账号可以坐这个席位吗（M5） | 账号存储（内存 / PostgreSQL）+ 会话；签 Ed25519 票，房间只拿公钥验。`-dev` 模式谁问就给谁签 |
-| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用：`http://` 控制接口或 `grpc://` 正式的 `StartBattle`，逗号分开是一个地址表、房间开在开着的局最少的那个上、连不上的跳过（2026-12-21） |
+| `hosts/matchd` | 谁和谁打一局（M5） | 排队、凑局（等不到人就填 bot）、向 gated 要票、开房间（一局一个 `roomd` 子进程，或者 `-battle` 交给 battled）；`-queue redis://…` 时队放在 Redis 里，几个 matchd 共用：`http://` 控制接口或 `grpc://` 正式的 `StartBattle`，逗号分开是一个地址表、房间开在机器最闲的那个上（先看它报的 CPU，再看开着的局数；2026-12-21）、连不上的跳过 |
 | `hosts/battled` | 一个进程开多个房间（M5） | 一个游戏端口按 `Hello` 里的房间号分流（`core.Battle`），控制端口收 matchd 的"开一局"（带服务凭据的 HTTP POST；`-grpc` 时同一套也走 gRPC，2026-12-21），收场后结算；Ctrl-C / `POST /v1/shutdown` 等局打完再退（2026-12-21） |
 | `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
 | `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
@@ -1698,7 +1698,8 @@ curl -s -X POST -H "Authorization: Service $(cat service.token)" http://127.0.0.
 roomcli 五个真进程：没带凭据 401；收场之后排队 503；玩家的局照常打完，matchd 才以 0 退出，日志里"room 1 closed"
 在"no new matches"之后、"bye"之前；本机 13.0 秒）、`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace`（宽限 1 秒：
 matchd 以 0 退出、日志说 `1 room(s) aborted`、roomcli 的连接跟着断；10.8 秒）和 `TestSIGTERMDrainsMatchdBeforeItExits`
-（给真进程发 SIGTERM，和 HTTP 那条一样；Windows 上发不了信号所以跳过，本机没跑，CI 上从第 82 次运行起跑）；
+（给真进程发 SIGTERM，和 HTTP 那条一样；Windows 上发不了信号所以跳过，本机没跑；CI 第 82 次运行里 matchd 整包绿、比上一次多 24 秒，
+和三条新测试的耗时对得上 —— 那一步不带 `-v`，看不见测试名，这是推的）；
 `queue_test.go` 的 `TestStopReleasesThePeopleStillWaiting`（等的人拿到 503、新来的排不上、之后不再开房）和
 `TestStopKeepsTheMatchesAlreadyOpening`（正在开房的那批人照常拿到分配）。变异 `target/hv/mut-matchd-drain.py` 四条全红：
 收场一开始就杀局（红在"排队 503"那一步 —— matchd 已经退了）、收场后还收排队的人、房间不登记（红在 `rooms:0`）、
@@ -1770,7 +1771,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了；场景里的壳
+**还是替身的**：~~几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙~~ ✅（2026-12-21 起看 battled 自己进程的 CPU，见下面「几个 battle 进程」；整机上别的进程的忙碌还看不到，gRPC 的 `ListRooms` 还没带这个字段）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」；同日接成了每帧 `Pump` 的形状，收帧在后台线程上；重连那一半同日也有了；场景里的壳
 `OnlineSession` + 三个 MonoBehaviour 同日写好了，但没在编辑器里跑过），场景文件 / UI 还没有；服务端 2026-12-21 起收场时数"少报的哈希"（闸表第 43 条；`Bye` 之后还收半秒自报，`core.LateReportGrace`），但只是日志，不进结算。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
@@ -1886,10 +1887,14 @@ gRPC 那条路没有 TLS（`insecure`），和 HTTP 一样只在可信网络里�
 `google.golang.org/protobuf v1.36.6`。
 
 **几个 battle 进程**：`-battle` 给一个逗号分隔的地址表（几种传输混着也行）。开房前先同时问表里每个 battle 的
-`ListRooms`（3 秒上限），房间开在**开着的局最少**的那个上；一样多的从上一次答应的那个的后面轮；没答应 `ListRooms`
-的排在最后（多半连不上，但还是试一次 `StartBattle`，连不上才记 `did not answer`、换下一个）。表里全连不上这一局
-才开不了；房间号开着、正文有毛病、超时都是 battle 给的答案，不换人。日志一行 `battle   table: <addr>=<房间数> …`
-（没答应的是 `=?`）。表里只有一个 battle 时不问。负载只数开着的房间，不看机器忙不忙。
+`ListRooms`（3 秒上限），房间开在**机器最闲**的那个上：先看它报的 CPU 忙碌程度 —— HTTP 的 `GET /v1/rooms` 多一个
+`load`（千分比：所有核加起来有几分之几在忙；battled 每秒量一次自己进程的 CPU 时间（`getrusage` / `GetProcessTimes`），
+往新的数走一半，约两秒的视野），忙到同一个十分位才算一样忙，这时才看开着的局数；再一样多的从上一次答应的那个的
+后面轮；没答应 `ListRooms` 的排在最后（多半连不上，但还是试一次 `StartBattle`，连不上才记 `did not answer`、换下一个）。
+没报 CPU 的（gRPC 的 `ListRooms` 还没有这个字段 —— 改 proto 要 protoc，这台机器上没有）当成报了的里面最忙的那个十分位，
+都不报就只看局数。表里全连不上这一局才开不了；房间号开着、正文有毛病、超时都是 battle 给的答案，不换人。日志一行
+`battle   table: <addr>=<房间数> (<N>% busy) …`（gRPC 的没有括号那一段；没答应的是 `=?`）。表里只有一个 battle 时不问。
+只看 battled 自己进程的 CPU（房间和本机拉起的 bot 用的正是它），整机上别的进程的忙碌看不到。
 
 ```bash
 go run ./hosts/battled -grpc 127.0.0.1:7852 -service-token service.token -bot-seat target/release/bot-seat &
@@ -1910,9 +1915,16 @@ TLS / 跨机 gRPC 没跑；`grpcurl` 没试；proto 里的 `seed` / `record` mat
 第二局开在 A 上）；变异 3 条全红：HTTP 连不上不跳、gRPC 连不上不跳、不轮着开。**中途抓到的**：第一版
 轮转按"试过的个数"往前数，跳过的那个也占一轮 —— 表头死了的时候前两局连着开在同一个 battle 上；改成
 从答应的那个的后面开始。按负载挑那条验的是 `TestMatchdOpensTheRoomOnTheBattleWithFewestRooms`（A 上先开着
-一个房间、表头是 A，这一局开在 B 上；日志有 `battle   table: http://A=1 grpc://B=0`）；变异 3 条全红：不问负载
+一个房间、表头是 A，这一局开在 B 上；日志有 `battle   table: http://A=1 (… grpc://B=0`）；变异 3 条全红：不问负载
 只轮着开、最忙的排前面、没答应 `ListRooms` 的排前面（死 battle 被试着开房）。按负载挑之后死 battle 排在最后、
 活着的先答应，所以不再有 `did not answer`，地址表那条测试相应改成"两个 `=?`、零次 `did not answer`"。
+看机器忙不忙（2026-12-21）验的是 `hosts/matchd/load_test.go` 的四条单元（两个假的 battle：90% 忙、1 个房间的输给
+5% 忙、3 个房间的；没报的按报了的里面最忙的算；12% 和 18% 算一样忙、局数说了算；都不报就只看局数）和
+`hosts/battled/load_test.go` 的三条（假时钟算平滑和封顶；真烧满每个核 1.5 秒读到 ≥ 250‰、闲两秒往下走；
+`/v1/rooms` 带 0–1000 的 `load`）。变异 `target/hv/mut-battle-load.py` 七条全红：不平滑、不封顶、`/v1/rooms` 不报、
+matchd 不看 `load`、没报的当空闲、按千分位比、没报的当成死的。
+**没验的**：真有两个 battled、一个真忙的时候房间开到另一个上（只有假的 battle）；机器上别的进程把 CPU 吃满的时候
+battled 看起来是闲的（只看自己进程）；gRPC 那边带 `load`（等 protoc）。
 
 ### battled 优雅收场：Ctrl-C / `POST /v1/shutdown`（2026-12-21 起）
 

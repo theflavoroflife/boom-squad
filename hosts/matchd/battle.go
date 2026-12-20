@@ -13,8 +13,9 @@ package main
 // 闸表和 curl 调试还走它）。两条路交的是同一份契约。
 //
 // `-battle` 还可以是一个逗号分隔的地址表（几种传输混着也行）：开房前先问各自的
-// `ListRooms`，房间开在开着的局最少的那个上（一样多才轮着开），连不上的那个跳过 ——
-// 几个 battle 进程就是这样用的。
+// `ListRooms`，房间开在机器最闲的那个上 —— 先看它报的 CPU 忙碌程度（`GET /v1/rooms` 的
+// `load`，忙到同一个十分位才算一样忙），一样忙才看开着的局数，再一样多才轮着开；连不上的
+// 那个跳过 —— 几个 battle 进程就是这样用的。
 
 import (
 	"bytes"
@@ -161,67 +162,90 @@ func (l *launcher) pickBattles() []int {
 	if n == 1 {
 		return order
 	}
-	rooms, ok := make([]int, n), make([]bool, n)
+	rooms, loads, ok := make([]int, n), make([]int, n), make([]bool, n)
 	var wg sync.WaitGroup
 	for i := range l.battles {
-		wg.Go(func() { rooms[i], ok[i] = l.roomsOn(l.battles[i]) })
+		wg.Go(func() { rooms[i], loads[i], ok[i] = l.roomsOn(l.battles[i]) })
 	}
 	wg.Wait()
 	parts := make([]string, n)
 	for i, ref := range l.battles {
-		if ok[i] {
-			parts[i] = fmt.Sprintf("%s=%d", ref.addr, rooms[i])
-		} else {
+		switch {
+		case !ok[i]:
 			parts[i] = ref.addr + "=?"
+		case loads[i] >= 0:
+			parts[i] = fmt.Sprintf("%s=%d (%d%% busy)", ref.addr, rooms[i], (loads[i]+5)/10)
+		default:
+			parts[i] = fmt.Sprintf("%s=%d", ref.addr, rooms[i])
 		}
 	}
 	logf("battle   table: %s", strings.Join(parts, " "))
-	slices.SortStableFunc(order, func(a, b int) int {
-		return cmp.Compare(loadKey(rooms[a], ok[a]), loadKey(rooms[b], ok[b]))
-	})
+	key := loadKeys(rooms, loads, ok)
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(key[a], key[b]) })
 	return order
 }
 
-// loadKey 是排序用的"负载"：没答应的当成最忙。
-func loadKey(rooms int, ok bool) int {
-	if !ok {
-		return int(^uint(0) >> 1)
+// loadKeys 给表里的每个 battle 一个"多忙"的排序键，小的先试：没答应 ListRooms 的最忙；其余的先看
+// CPU 忙到几个十分位（千分比 / 100），十分位一样才看开着的局数。没报 CPU 的（gRPC 的 `ListRooms`
+// 还没有这个字段）当成报了的里面最忙的那个十分位 —— 都没报就是 0，回到只看局数。
+func loadKeys(rooms, loads []int, ok []bool) []int {
+	top := 0
+	for i, load := range loads {
+		if ok[i] && load >= 0 && load/100 > top {
+			top = load / 100
+		}
 	}
-	return rooms
+	keys := make([]int, len(loads))
+	for i, load := range loads {
+		switch {
+		case !ok[i]:
+			keys[i] = int(^uint(0) >> 1)
+		case load < 0:
+			keys[i] = top<<20 + rooms[i]
+		default:
+			keys[i] = load/100<<20 + rooms[i]
+		}
+	}
+	return keys
 }
 
-// roomsOn 问一个 battle 开着几个房间（HTTP `GET /v1/rooms` / gRPC `ListRooms`）；没答应回 false。
-func (l *launcher) roomsOn(ref battleRef) (int, bool) {
+// roomsOn 问一个 battle 开着几个房间、机器多忙（HTTP `GET /v1/rooms` / gRPC `ListRooms`；CPU 只有 HTTP
+// 那边报，gRPC 回 -1 = 没报）；没答应回 ok = false。
+func (l *launcher) roomsOn(ref battleRef) (int, int, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), battleProbeTimeout)
 	defer cancel()
 	if ref.rpc != nil {
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+hex.EncodeToString(l.service))
 		got, err := ref.rpc.ListRooms(ctx, &battlepb.ListRoomsRequest{})
 		if err != nil {
-			return 0, false
+			return 0, 0, false
 		}
-		return len(got.Rooms), true
+		return len(got.Rooms), -1, true
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ref.addr+"/v1/rooms", nil)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	r.Header.Set("Authorization", "Service "+hex.EncodeToString(l.service))
 	resp, err := battleClient.Do(r)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, false
+		return 0, 0, false
 	}
 	var got struct {
 		Rooms []uint64 `json:"rooms"`
+		Load  *int     `json:"load"` // 千分比；没有这个字段 = -1
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return len(got.Rooms), true
+	if got.Load == nil || *got.Load < 0 {
+		return len(got.Rooms), -1, true
+	}
+	return len(got.Rooms), *got.Load, true
 }
 
 func (l *launcher) startOn(ref battleRef, req startRequest) (string, error) {

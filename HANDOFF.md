@@ -1849,6 +1849,15 @@ CI 上看）、单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestSto
 （换回 `http.DefaultClient`，15 秒红在同一条原因）。整包本机 221.7 秒绿。跳过的：超时之后 gated 其实签出了票（两边状态对不上）没试过；
 真进程里 gated 卡死时排队的人拿到 503 这一段只有单元层面的证据，没有五个真进程的测试。
 
+**按负载挑看机器忙不忙**（2026-12-21，`hosts/battled/load.go` + `hosts/matchd/load_test.go`）：battled 每秒量一次自己进程的
+CPU 时间（`processcpu_unix.go` 的 `getrusage` / `processcpu_windows.go` 的 `GetProcessTimes` —— `runtime/metrics` 的
+`/cpu/classes/*` 在 Windows 上一直是 0，别用它），换算成"所有核加起来几分之几在忙"（千分比），往新的数走一半；
+`GET /v1/rooms` 多报一个 `load`。matchd 的 `pickBattles` 先按 `load` 的十分位排，十分位一样才按开着的局数（`loadKeys`）；
+没报的（gRPC 的 `ListRooms` 没有这个字段，改 proto 要 protoc）当成报了的里面最忙的十分位。先红（两条：忙的排到了前面、
+没报的占到了便宜）后绿。单元：battled 三条（假时钟算平滑 / 封顶；真烧满每个核 1.5 秒 ≥ 250‰；`/v1/rooms` 带 `load`）、
+matchd 四条（假的 battle）。变异 `target/hv/mut-battle-load.py` 七条全红。整包本机 battled 40.7 / matchd 219.7 秒绿。跳过的：真有两个 battled 一个真忙的时候开到另一个上
+（只有假的 battle）；机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）；gRPC 带 `load`（等 protoc）。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
@@ -2299,6 +2308,19 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     cleanup 也 `<-exited` 等进程收尸 —— 正文读完那一个值之后 cleanup 就永远等第二个，整条测试卡到 `-timeout`
     （5 分钟），goroutine 的栈里只看得到 cleanup。现在正文读 `exited`（带值），cleanup 等 `gone`（`Wait` 之后关上）。
     另：`go test` 的 `--- FAIL` 那一行要等 cleanup 跑完才打，所以"只有 panic、看不到失败原因"多半是 cleanup 卡住了。
+32. **变异体先要能编译，"红"必须是那条测试按预期原因红。** `mut-gate-timeout.py` 第一版把 `return (&http.Client{…}).Do(req)`
+    换成裸的 `http.DefaultClient.Do(req)`，编译失败（`missing return`）—— 脚本按"exit≠0 且测试名 + 预期原因"判，所以没把它
+    算成红，但多跑了一轮。写变异时替换串要带上整条语句（`return …`），判红永远看测试名 + 原因，不看退出码。
+    同一天第二条：删掉 `math.Min(…, 1)` 那一行让 `math` 成了没用的 import，也是编译失败 —— 变异体删代码时要看它有没有
+    把某个 import 一起删成孤儿。
+33. **`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0。** 键存在（`metrics.All()` 列得出）、`Read` 不报错，
+    值就是不动 —— 第一版 `cpuLoad` 的"真烧满每个核"测试读到 0‰ 才发现。进程的 CPU 时间要问操作系统：Unix 用
+    `syscall.Getrusage(RUSAGE_SELF)`，Windows 用 `golang.org/x/sys/windows.GetProcessTimes`（`Filetime` 的字段叫
+    `LowDateTime` / `HighDateTime`，100 纳秒单位）。`go mod tidy` 会把 x/sys 从 `// indirect` 变成直接依赖。
+    `LowDateTime` / `HighDateTime`，100 纳秒单位）。`go mod tidy` 会把 x/sys 从 `// indirect` 变成直接依赖。
+    同一天还白跑了一轮补丁：替换串里的"就是这样用的"被我写成"就是这样使用的"，断言不过、提示又是 GBK 控制台上的乱码，
+    看起来像编码问题 —— 其实不是（Python 的源码按 UTF-8 解码，heredoc 里的中文字面量没问题），是抄错了一个词。
+    下次先用 Read 原样复制。
 
 ## 7. 和用户合作的方式
 
@@ -2403,7 +2425,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
-2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，还差看机器忙不忙；battled 的优雅收场 2026-12-21 有了）。
+2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看 battled 自己进程的 CPU（整机上别的进程、gRPC 的 `ListRooms` 还差）；battled 的优雅收场 2026-12-21 有了）。
 
 **早先记下的零散入口**：
 
