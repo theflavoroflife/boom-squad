@@ -12,7 +12,7 @@
 # 改完编不过）= 这次验证失败，退出码 1。开头先在没改过的源码上把同样的测试跑一遍：那一遍不绿，
 # 下面的红说明不了什么。
 #
-# 要求：被改的那四个文件没有未提交的改动（脚本会把它们还原到提交过的版本）；`PG_TEST_URL` 指着一个
+# 要求：被改的那五个文件没有未提交的改动（脚本会把它们还原到提交过的版本）；`PG_TEST_URL` 指着一个
 # **可以随便清空的库** —— 每条之间 `DROP SCHEMA public CASCADE`，迁移由测试自己重跑（上一条变异留下的
 # 行不能让下一条莫名其妙地红，比如对账看到一堆没流水的钱包）。清库用 `scripts/pgreset.go`（一个
 # `go run` 的小程序，不依赖机器上有没有 `psql`：GitHub 的 runner 有，GitLab 的 golang 镜像没有）。
@@ -28,20 +28,21 @@ cd "$(dirname "$0")/.." || exit 2
 ECON=svc/econ/econ.go
 BATTLE=svc/econ/battle.go
 COSMETIC=svc/econ/cosmetic.go
+RATING=svc/econ/rating.go
 APID=hosts/apid/main.go
 ONLY=("$@")
 
 [ -n "${PG_TEST_URL:-}" ] || { echo "econ-pairs: PG_TEST_URL is not set (CI, or scripts/pg-local.sh pairs on the dev machine)" >&2; exit 2; }
 # apid 的对账测试要 wasm 版的 sim 放录像；没有就是失败，不是跳过（不然 A1–A4 的红可能是"没东西放"）。
 export WORMS_REQUIRE_WASM=1
-for f in "$ECON" "$BATTLE" "$COSMETIC" "$APID"; do
+for f in "$ECON" "$BATTLE" "$COSMETIC" "$RATING" "$APID"; do
 	if ! git diff --quiet -- "$f"; then
 		echo "econ-pairs: $f has uncommitted changes -- commit or stash them first" >&2
 		exit 2
 	fi
 done
 # 不管怎么退出（包括中途清库失败），被改的文件都还原到提交过的版本。
-trap 'git checkout -q -- "$ECON" "$BATTLE" "$COSMETIC" "$APID" 2>/dev/null' EXIT
+trap 'git checkout -q -- "$ECON" "$BATTLE" "$COSMETIC" "$RATING" "$APID" 2>/dev/null' EXIT
 
 # reset 把库清成一张白纸；schema_version 一起没了，下一次 pgschema.Open 把迁移从头跑一遍。
 reset() {
@@ -128,6 +129,9 @@ run "$BATTLE" "E6 结算时 bot 席位也发金币（p == 0 不跳过）" \
 run "$COSMETIC" "E7 买过的还能再买（已拥有的闸门去掉）" \
 	's/if hasBit\(owned, bit\) \{/if false {/' \
 	./svc/econ/ '^TestBuyCosmetic$'
+run "$RATING" "E8 有 bot 的局也计分（"只有全员真人"那一段去掉）" \
+	's/\tfor _, p := range ids \{\r?\n\t\tif p == 0 \{\r?\n\t\t\trated = false\r?\n\t\t\}\r?\n\t\}\r?\n//' \
+	./svc/econ/ '^TestSettleRates$'
 
 # ── hosts/apid：对账和 HTTP 层 ───────────────────────────────────
 run "$APID" "A1 对账循环出错就停（一轮出错后 return）" \
