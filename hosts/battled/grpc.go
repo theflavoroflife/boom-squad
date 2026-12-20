@@ -156,9 +156,12 @@ func (b battleServer) AbortBattle(ctx context.Context, in *battlepb.AbortBattleR
 	return &battlepb.AbortBattleResponse{Aborted: b.s.battle.Abort(in.Room)}, nil
 }
 
+// ListRooms 是开着的房间号，加上这台机器多忙（千分比，和 HTTP `GET /v1/rooms` 的 `load` 是同一个数）：
+// matchd 几个 battle 里挑一个的时候看它。
 func (b battleServer) ListRooms(ctx context.Context, _ *battlepb.ListRoomsRequest) (*battlepb.ListRoomsResponse, error) {
 	if err := b.auth(ctx); err != nil {
 		return nil, err
 	}
-	return &battlepb.ListRoomsResponse{Rooms: b.s.battle.Rooms()}, nil
+	load := int32(b.s.load.millis.Load())
+	return &battlepb.ListRoomsResponse{Rooms: b.s.battle.Rooms(), Load: &load}, nil
 }

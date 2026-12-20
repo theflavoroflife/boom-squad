@@ -209,8 +209,8 @@ func loadKeys(rooms, loads []int, ok []bool) []int {
 	return keys
 }
 
-// roomsOn 问一个 battle 开着几个房间、机器多忙（HTTP `GET /v1/rooms` / gRPC `ListRooms`；CPU 只有 HTTP
-// 那边报，gRPC 回 -1 = 没报）；没答应回 ok = false。
+// roomsOn 问一个 battle 开着几个房间、机器多忙（HTTP `GET /v1/rooms` / gRPC `ListRooms`，两边都报
+// 千分比；没带 `load` 字段的回 -1 = 没报）；没答应回 ok = false。
 func (l *launcher) roomsOn(ref battleRef) (int, int, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), battleProbeTimeout)
 	defer cancel()
@@ -220,7 +220,10 @@ func (l *launcher) roomsOn(ref battleRef) (int, int, bool) {
 		if err != nil {
 			return 0, 0, false
 		}
-		return len(got.Rooms), -1, true
+		if got.Load == nil {
+			return len(got.Rooms), -1, true
+		}
+		return len(got.Rooms), int(*got.Load), true
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, ref.addr+"/v1/rooms", nil)
 	if err != nil {

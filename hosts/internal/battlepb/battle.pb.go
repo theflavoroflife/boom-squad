@@ -387,8 +387,11 @@ func (*ListRoomsRequest) Descriptor() ([]byte, []int) {
 }
 
 type ListRoomsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Rooms         []uint64               `protobuf:"varint,1,rep,packed,name=rooms,proto3" json:"rooms,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Rooms []uint64               `protobuf:"varint,1,rep,packed,name=rooms,proto3" json:"rooms,omitempty"`
+	// 这台机器的 CPU 忙碌程度，千分比（和 HTTP `GET /v1/rooms` 的 `load` 是同一个数）；
+	// matchd 几个 battle 挑一个的时候看。没带 = 没报。
+	Load          *int32 `protobuf:"varint,2,opt,name=load,proto3,oneof" json:"load,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -430,6 +433,13 @@ func (x *ListRoomsResponse) GetRooms() []uint64 {
 	return nil
 }
 
+func (x *ListRoomsResponse) GetLoad() int32 {
+	if x != nil && x.Load != nil {
+		return *x.Load
+	}
+	return 0
+}
+
 var File_battle_v1_battle_proto protoreflect.FileDescriptor
 
 const file_battle_v1_battle_proto_rawDesc = "" +
@@ -457,9 +467,11 @@ const file_battle_v1_battle_proto_rawDesc = "" +
 	"\x04room\x18\x01 \x01(\x04R\x04room\"/\n" +
 	"\x13AbortBattleResponse\x12\x18\n" +
 	"\aaborted\x18\x01 \x01(\bR\aaborted\"\x12\n" +
-	"\x10ListRoomsRequest\")\n" +
+	"\x10ListRoomsRequest\"K\n" +
 	"\x11ListRoomsResponse\x12\x14\n" +
-	"\x05rooms\x18\x01 \x03(\x04R\x05rooms2\xae\x02\n" +
+	"\x05rooms\x18\x01 \x03(\x04R\x05rooms\x12\x17\n" +
+	"\x04load\x18\x02 \x01(\x05H\x00R\x04load\x88\x01\x01B\a\n" +
+	"\x05_load2\xae\x02\n" +
 	"\x06Battle\x12b\n" +
 	"\vStartBattle\x12(.boom.squad.battle.v1.StartBattleRequest\x1a).boom.squad.battle.v1.StartBattleResponse\x12b\n" +
 	"\vAbortBattle\x12(.boom.squad.battle.v1.AbortBattleRequest\x1a).boom.squad.battle.v1.AbortBattleResponse\x12\\\n" +
@@ -507,6 +519,7 @@ func file_battle_v1_battle_proto_init() {
 	if File_battle_v1_battle_proto != nil {
 		return
 	}
+	file_battle_v1_battle_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -46,7 +46,7 @@ type BattleClient interface {
 	StartBattle(ctx context.Context, in *StartBattleRequest, opts ...grpc.CallOption) (*StartBattleResponse, error)
 	// AbortBattle 收掉一个房间（对局作废，不结算）。没开着就回 aborted=false，不是错。
 	AbortBattle(ctx context.Context, in *AbortBattleRequest, opts ...grpc.CallOption) (*AbortBattleResponse, error)
-	// ListRooms 是现在开着的房间号（对账、探活用）。
+	// ListRooms 是现在开着的房间号（对账、探活用），和这台机器多忙。
 	ListRooms(ctx context.Context, in *ListRoomsRequest, opts ...grpc.CallOption) (*ListRoomsResponse, error)
 }
 
@@ -98,7 +98,7 @@ type BattleServer interface {
 	StartBattle(context.Context, *StartBattleRequest) (*StartBattleResponse, error)
 	// AbortBattle 收掉一个房间（对局作废，不结算）。没开着就回 aborted=false，不是错。
 	AbortBattle(context.Context, *AbortBattleRequest) (*AbortBattleResponse, error)
-	// ListRooms 是现在开着的房间号（对账、探活用）。
+	// ListRooms 是现在开着的房间号（对账、探活用），和这台机器多忙。
 	ListRooms(context.Context, *ListRoomsRequest) (*ListRoomsResponse, error)
 	mustEmbedUnimplementedBattleServer()
 }

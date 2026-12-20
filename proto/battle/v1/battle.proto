@@ -22,7 +22,7 @@ service Battle {
   rpc StartBattle(StartBattleRequest) returns (StartBattleResponse);
   // AbortBattle 收掉一个房间（对局作废，不结算）。没开着就回 aborted=false，不是错。
   rpc AbortBattle(AbortBattleRequest) returns (AbortBattleResponse);
-  // ListRooms 是现在开着的房间号（对账、探活用）。
+  // ListRooms 是现在开着的房间号（对账、探活用），和这台机器多忙。
   rpc ListRooms(ListRoomsRequest) returns (ListRoomsResponse);
 }
 
@@ -70,4 +70,7 @@ message ListRoomsRequest {}
 
 message ListRoomsResponse {
   repeated uint64 rooms = 1;
+  // 这台机器的 CPU 忙碌程度，千分比（和 HTTP `GET /v1/rooms` 的 `load` 是同一个数）；
+  // matchd 几个 battle 挑一个的时候看。没带 = 没报。
+  optional int32 load = 2;
 }

@@ -1899,10 +1899,10 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 CPU 时间（`processcpu_unix.go` 的 `getrusage` / `processcpu_windows.go` 的 `GetProcessTimes` —— `runtime/metrics` 的
 `/cpu/classes/*` 在 Windows 上一直是 0，别用它），换算成"所有核加起来几分之几在忙"（千分比），往新的数走一半；
 `GET /v1/rooms` 多报一个 `load`。matchd 的 `pickBattles` 先按 `load` 的十分位排，十分位一样才按开着的局数（`loadKeys`）；
-没报的（gRPC 的 `ListRooms` 没有这个字段，改 proto 要 protoc）当成报了的里面最忙的十分位。先红（两条：忙的排到了前面、
+没报的（gRPC 的 `ListRooms` 当时还没有这个字段；同日稍后有了，见下面「gRPC 的 `ListRooms` 带 `load`」）当成报了的里面最忙的十分位。先红（两条：忙的排到了前面、
 没报的占到了便宜）后绿。单元：battled 三条（假时钟算平滑 / 封顶；真烧满每个核 1.5 秒 ≥ 250‰；`/v1/rooms` 带 `load`）、
 matchd 四条（假的 battle）。变异 `target/hv/mut-battle-load.py` 七条全红。整包本机 battled 40.7 / matchd 219.7 秒绿。跳过的：真有两个 battled 一个真忙的时候开到另一个上
-（只有假的 battle）；~~机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）~~（同日稍后改成看整机，见下一段）；gRPC 带 `load`（等 protoc）。
+（只有假的 battle）；~~机器上别的进程吃满 CPU 时 battled 看起来是闲的（只看自己进程）~~（同日稍后改成看整机，见下一段）；~~gRPC 带 `load`（等 protoc）~~（同日稍后有了，见下面「gRPC 的 `ListRooms` 带 `load`」）。
 
 **battled 的 `load` 改看整机**（2026-12-21 稍后，`syscpu_windows.go` / `syscpu_linux.go` / `syscpu_other.go` / `procstat.go`）：
 房间和本机拉起的 bot 跑在 roomd 进程里，battled 自己很闲 —— 只看自己进程会把一台忙着的机器报成 0‰。现在整机有数的时候以整机为准：
@@ -1913,7 +1913,19 @@ Windows 走 `GetSystemTimes`（x/sys 没有这个，`LazyDLL` 直接调；kernel
 `TestCPULoadPrefersTheWholeMachine`（假的整机）、`TestSystemCPUSeesABusyMachine`（真的读一次，烧满每个核 1.5 秒 ≥ 25%）、
 `TestParseProcStat`。变异 `target/hv/mut-syscpu.py` 三条全红（不看整机、不记整机的起点、总数没走过也去除；第二条先写成编译不过的
 样子，改成 `ok && false` 才算数）。`GOOS=linux` / `darwin` 的 `go vet ./hosts/battled/` 过了。跳过的：Linux 上真的读 `/proc/stat` 只有 CI 会跑
-（本机是 Windows）；macOS 没有整机的数；gRPC 带 `load`（等 protoc）；两个真 battled 的端到端。
+（本机是 Windows）；macOS 没有整机的数；~~gRPC 带 `load`（等 protoc）~~（同日稍后有了，见下面）；两个真 battled 的端到端。
+
+**gRPC 的 `ListRooms` 带 `load`**（2026-12-21 稍后，`proto/battle/v1/battle.proto` + `scripts/gen-proto.sh` 重新生成 + `hosts/battled/grpc.go` +
+`hosts/matchd/battle.go` 的 `roomsOn`）：按负载挑的最后一块。`ListRoomsResponse` 多一个 `optional int32 load`（千分比，和 HTTP
+`GET /v1/rooms` 的 `load` 是同一个数；没带 = 没报），battled 的 gRPC 那一面照样报整机的 CPU，matchd 的 `roomsOn` 在 gRPC 那条路上
+读它（`*int32`，nil 回 -1 → 按没报算）。protoc 其实一直在 `target/hv/protoc-*/bin`、两个插件在 `target/hv/bin`（`gen-proto.sh`
+的注释里写着），重新生成的 diff 只有这个字段和注释。先红后绿两处：battled `TestTheControlPlaneSpeaksGRPC` 多一句（gRPC 的
+`ListRooms` 要带 0..1000 的 `load`，红在"does not say how busy"），matchd 多两条（`fakeBattleGRPC`：本机端口上真的 gRPC 服务端，
+只会答 `ListRooms`；`TestPickBattlesReadsTheLoadOverGRPC` 两个 battle 局数一样多、闲的排前面，红在 order [0 1]；
+`TestPickBattlesTreatsAGRPCBattleWithoutALoadAsUnreported` 没带字段的当最忙的算）。变异 `target/hv/mut-grpc-load.py` 两条全红
+（battled 不带字段；matchd 读了也不用 —— 第一条先写成 `load` 没用到的编译不过的样子，加 `_ = load` 才算数）。`go vet ./...` 0，
+battled 整包 43.6 秒绿，matchd 的四条 battle 分流端到端绿（含 `TestMatchdOpensRoomsOnBattledOverGRPC`）。跳过的：两个真 battled 走
+gRPC 按负载分流还是只有假的（真的 battled 只有局数一样的单表）；proto 是 `optional`，老的两边混跑（新 matchd 对老 battled）没测。
 
 **排队带协议版本**（2026-12-21，`TestAQueueThatSpeaksAnotherSimVersionIsRefusedAtOnce` + 闸表第 44 条 `match-bad-version`）：
 OVERVIEW §16.1 说"匹配按 sim_version 分桶"。这个宿主只有一个版本，所以做法是拒：`POST /v1/queue?sim=V`，V 不是
@@ -2522,7 +2534,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
-2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看整机的 CPU（Windows / Linux；gRPC 的 `ListRooms` 还差）；battled 的优雅收场 2026-12-21 有了）。
+2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看整机的 CPU（Windows / Linux；gRPC 的 `ListRooms` 同日稍后也带了 `load`）；battled 的优雅收场 2026-12-21 有了）。
 
 **早先记下的零散入口**：
 

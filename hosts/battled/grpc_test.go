@@ -68,6 +68,14 @@ func TestTheControlPlaneSpeaksGRPC(t *testing.T) {
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+b.token)
 	b.rpcRooms(t, c, ctx)
 
+	// ListRooms 也说这台机器多忙（千分比，和 HTTP `GET /v1/rooms` 的 `load` 是同一个数）：matchd 几个
+	// battle 挑一个的时候看它，gRPC 那条路原来不带，没报的会被当成最忙的。
+	if rooms, err := c.ListRooms(ctx, &battlepb.ListRoomsRequest{}); err != nil || rooms.Load == nil {
+		t.Fatalf("ListRooms over gRPC does not say how busy the machine is (%v):\n%s", err, b.output())
+	} else if *rooms.Load < 0 || *rooms.Load > 1000 {
+		t.Fatalf("ListRooms over gRPC says %d‰ busy, want 0..1000", *rooms.Load)
+	}
+
 	// 开一个房间：回的地址是它唯一的游戏入口。
 	got, err := c.StartBattle(ctx, &battlepb.StartBattleRequest{Room: 7, Seats: 2, Ticks: 300, AbandonAfter: "0"})
 	if err != nil {
