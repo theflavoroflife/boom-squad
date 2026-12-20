@@ -8,7 +8,7 @@
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**CI 的 Windows 列跑 C# 联机测试**：`ci.yml` 的
    `native x86_64-pc-windows-msvc` 在桥的冒烟之后多一步 `go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
-   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；同一次推送起闸表作业对三个包跑 `-race`，第 69 次运行的结果记在下一段交接里）。
+   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；同一次推送起闸表作业对三个包跑 `-race`，第 69 次运行全绿，闸表作业 8 分 54 秒，`-race` 那一步 worms 9.2 / battled 20.3 / taskqueue 18.6 秒，见 §3）。
    它前面是 `6e6f25f`（**`BeginAsync`** 的交接，和 `55c2065` 同一次推送；第 67 次运行全绿，闸表作业 7 分 26 秒，见 §3）；再前面是 `358dc22`
    （**Unity 场景里的壳**：一局联机的流程抽成纯 C# 的 `OnlineSession`，加三个 MonoBehaviour（`BoomSquadRunner` / `TerrainPainter` / `WormDrawer`）
    和地形改动事件 `CarvedThisFrame` / `TerrainDirty`；本机没有 Unity，三个 MonoBehaviour 只拿手写的 UnityEngine 替身编过一遍，没在编辑器里
@@ -73,7 +73,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `58ea016`（第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `cea575a`（第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -403,6 +403,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   `TestCSharpClientRejoinsBattled` 10.5 秒、`TestCSharpAsyncBeginFailureIsReported` 7.7 秒、`TestTwoCSharpClientsPlayGoldenOnBattled`
   8.0 秒、`TestUnityShellCompiles` 0.6 秒 —— GitHub 的 Windows runner 上 vswhere 找得到 csc，本地的 HTTP 监听没有被防火墙拦。
   闸表作业 19:20:59→19:28:49Z（7 分 50 秒），43 条全过；其余作业照常（fmt + clippy 23 秒、Linux 104 秒、Apple 113 秒、wasm 35 秒）。
+- **2026-12-20（UTC；本机已是 12-21），`cea575a`（记第 68 次运行 + 本机 `-race` 的交接，和 `dd90923` 同一次推送 —— 闸表作业开始对
+  三个包跑 `-race`）在 GitHub Actions 上全绿**（7 个作业，第 69 次运行，run id 50670033788，第 1 次尝试就绿）：闸表作业
+  19:31:50→19:40:44Z（**8 分 54 秒**，比第 68 次多约 1 分钟 —— 多出来的是 `-race` 那一步：编竞态版 + `worms` 9.2 秒、`hosts/battled`
+  20.3 秒、`hosts/internal/taskqueue` 18.6 秒，没有 DATA RACE），43 条全过（闸表本身到 19:40:40Z）；普通 `go test` 那一步
+  `hosts/matchd` 143.9 秒、`taskqueue` 17.5 秒、`battled` 23.6 秒、`botworker` 7.3 秒、`worms` 7.0 秒、`apid` 0.6 秒、`econ` 0.4 秒、
+  `gated` 0.2 秒、`wire` 0.09 秒、`roomutil` 0.011 秒；Windows 列 19:31:44→19:35:39Z（3 分 55 秒，C# 五条照跑）、fmt + clippy
+  20 秒、Linux 77 秒、Apple 123 秒、wasm 37 秒。
 - **2026-12-21 本机 `-race` 全绿**（Windows 上要 `CGO_ENABLED=1`，gcc 在 `C:\mingw64\bin`）：
   `go test -race -count=1 ./core/... ./worms/ ./hosts/... ./svc/...` —— `worms` 10.5 秒、`hosts/battled` 42.1 秒、`hosts/matchd`
   217.4 秒、`hosts/internal/taskqueue` 21.3 秒、`hosts/botworker` 14.8 秒、`hosts/gated` 5.4 秒、`hosts/apid` 5.2 秒、
