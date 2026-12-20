@@ -8,7 +8,7 @@
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**CI 的 Windows 列跑 C# 联机测试**：`ci.yml` 的
    `native x86_64-pc-windows-msvc` 在桥的冒烟之后多一步 `go test ./hosts/matchd -run 'TestCSharp|TestTwoCSharp|TestUnityShell'`，
-   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行的结果记在下一段交接里）。
+   `WORMS_REQUIRE_CSC=1`，2026-12-21；第 68 次运行全绿，Windows 列里那五条都跑了，见 §3；同一次推送起闸表作业对三个包跑 `-race`，第 69 次运行的结果记在下一段交接里）。
    它前面是 `6e6f25f`（**`BeginAsync`** 的交接，和 `55c2065` 同一次推送；第 67 次运行全绿，闸表作业 7 分 26 秒，见 §3）；再前面是 `358dc22`
    （**Unity 场景里的壳**：一局联机的流程抽成纯 C# 的 `OnlineSession`，加三个 MonoBehaviour（`BoomSquadRunner` / `TerrainPainter` / `WormDrawer`）
    和地形改动事件 `CarvedThisFrame` / `TerrainDirty`；本机没有 Unity，三个 MonoBehaviour 只拿手写的 UnityEngine 替身编过一遍，没在编辑器里
@@ -73,7 +73,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `6e6f25f`（第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `58ea016`（第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -397,6 +397,17 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   `hosts/internal/roomutil` 0.009 秒；fmt + clippy 18:10:40→18:11:02Z、Linux 原生列 18:10:40→18:12:41、Windows
   18:10:36→18:13:33、wasm 18:10:44→18:11:18、Apple 18:10:36→18:12:27、矩阵作业 18:13:40→18:13:42 —— 第一个作业
   18:10:36 开跑、最后一个 18:18:08 结束，整次约 7 分半。
+- **2026-12-20（UTC；本机已是 12-21），`58ea016`（记第 66、67 次运行的交接，和 `e196b62` 同一次推送 —— CI 的 Windows 列
+  开始跑 C# 那几条）在 GitHub Actions 上全绿**（7 个作业，第 68 次运行，run id 50668877952，第 1 次尝试就绿）：**Windows 列
+  19:20:55→19:24:41Z（3 分 46 秒，比原来多 70 秒）里五条 C# 测试都跑了**：`TestCSharpClientPlaysAMatchOnBattled` 11.7 秒、
+  `TestCSharpClientRejoinsBattled` 10.5 秒、`TestCSharpAsyncBeginFailureIsReported` 7.7 秒、`TestTwoCSharpClientsPlayGoldenOnBattled`
+  8.0 秒、`TestUnityShellCompiles` 0.6 秒 —— GitHub 的 Windows runner 上 vswhere 找得到 csc，本地的 HTTP 监听没有被防火墙拦。
+  闸表作业 19:20:59→19:28:49Z（7 分 50 秒），43 条全过；其余作业照常（fmt + clippy 23 秒、Linux 104 秒、Apple 113 秒、wasm 35 秒）。
+- **2026-12-21 本机 `-race` 全绿**（Windows 上要 `CGO_ENABLED=1`，gcc 在 `C:\mingw64\bin`）：
+  `go test -race -count=1 ./core/... ./worms/ ./hosts/... ./svc/...` —— `worms` 10.5 秒、`hosts/battled` 42.1 秒、`hosts/matchd`
+  217.4 秒、`hosts/internal/taskqueue` 21.3 秒、`hosts/botworker` 14.8 秒、`hosts/gated` 5.4 秒、`hosts/apid` 5.2 秒、
+  `hosts/internal/roomutil` 2.8 秒、`svc/econ` 8.8 秒、`core/wire` 3.8 秒，没有一条 DATA RACE。**从第 69 次运行起 CI 的闸表作业
+  也对 `worms` / `hosts/battled` / `hosts/internal/taskqueue` 跑 `-race`**（`ci.yml`；matchd 在 -race 下三四分钟，先不进 CI）。
 - **2026-12-20（UTC；本机已是 12-21），`6e6f25f`（`BeginAsync` 的交接，和 `55c2065` 同一次推送）在 GitHub Actions 上
   全绿**（7 个作业，第 67 次运行，run id 50667747834，第 1 次尝试就绿）：闸表作业 19:10:34→19:18:00Z（**7 分 26 秒**），**43 条**
   全过（23 绿 + 20 必须红；闸表本身到 19:17:58Z）；`go test` 那一步 `hosts/matchd` 130.9 秒、`hosts/internal/taskqueue` 17.5 秒、
@@ -1472,7 +1483,7 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 "passes 0 of 7 decisions"，日志只留了尾巴、没查到是哪条），重跑绿 —— 根因没查，再红就从 `target/hv/full-load.log` 的样子
 留整份日志。跳过的：负载只数开着的房间，不看 CPU / 帧率；`ListRooms` 慢（接近 3 秒）时开房跟着慢没测；几个房间
 同时开时各自问一遍、可能都挑到同一个没测；`-race` 没跑；闸表没重跑（裁判是 CI）。
-**下一步**：§8 里还没做的（Unity 客户端、Steam 客户端拿票那一半）；battled / matchd 上的 `-race`。
+**下一步**：§8 里还没做的（Unity 客户端、Steam 客户端拿票那一半）；~~battled / matchd 上的 `-race`~~（✅ 2026-12-21 本机全绿，CI 从第 69 次起对三个包跑，见 §3）。
 
 **Unity 客户端联机（第一版）**（2026-12-21，`unity/Assets/BoomSquad/Wire.cs` / `GateClient.cs` / `RoomClient.cs`，
 `SimMatch.cs` 加了带内容表的构造、`SpecFromBytes`、`FillScratch`、`HashSegments`、`EventKind`、`GoldenScript`，
