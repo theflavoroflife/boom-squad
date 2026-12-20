@@ -464,7 +464,9 @@ func TestBattleAbortCountsOnce(t *testing.T) {
 	done := rooms.start(t, b, core.RoomSpec{RoomID: 7, Seats: 1, Ticks: 60}, nil)
 	sc, cc := wire.Pipe()
 	go b.Join(sc)
-	go loopbackClient(cc, testInstance(t, mod, "battle-client-7"), sizes, 7, 60)
+	cli := testInstance(t, mod, "battle-client-7") // 在测试自己的 goroutine 上建（它可能 Fatal）
+	client := make(chan loopbackResult, 1)
+	go func() { client <- loopbackClient(cc, cli, sizes, 7, 60) }()
 	select {
 	case <-held.entered:
 	case <-time.After(10 * time.Second):
@@ -481,6 +483,15 @@ func TestBattleAbortCountsOnce(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("room 7 never finished after it was released")
+	}
+	// `done` 只说明服务端那一半收场了。客户端那条 goroutine 这时可能还在 wasm 里跑自己的一步，
+	// 而它的 sim 实例是 `t.Cleanup` 关的 —— 测试一返回，实例就一边被关、一边被读（第 74 次 CI
+	// 运行 `-race` 抓到的就是这个）。所以等它退出；它的结果不是这条测试要看的（叫停的房间
+	// 不发 Bye，客户端报的是连接被关）。
+	select {
+	case <-client:
+	case <-time.After(10 * time.Second):
+		t.Fatal("room 7's client never noticed that the room was gone")
 	}
 	if got := b.Rooms(); len(got) != 0 {
 		t.Fatalf("the aborted room finished but the battle still lists %v", got)
