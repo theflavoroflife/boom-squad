@@ -34,11 +34,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -285,9 +285,7 @@ func TestOnlyTheFillSeatsGetABotAtTheStart(t *testing.T) {
 // 一条任务进了流（这里没人消费，所以房间里一直没人）。票跟着正文走（hex），不落
 // 文件。两边都没带的 battled 开不了有 bot 的房间。
 func TestBotsGoToTheQueueWhenThereIsNoBotSeat(t *testing.T) {
-	srv := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	queueURL, rdb := testredis.Open(t) // REDIS_TEST_URL 设了就是那台真的（CI），没设是 miniredis
 
 	bare := newTestBattle(t)
 	if code, out := bare.call(t, http.MethodPost, "/v1/room/start",
@@ -296,7 +294,7 @@ func TestBotsGoToTheQueueWhenThereIsNoBotSeat(t *testing.T) {
 		t.Fatalf("a battled with neither -bot-seat nor -bot-queue opened a room with bots: %d %s", code, out)
 	}
 
-	b := newTestBattle(t, "-bot-queue", "redis://"+srv.Addr())
+	b := newTestBattle(t, "-bot-queue", queueURL)
 	b.start(t, `{"room":7,"seats":2,"ticks":60,"bots":[{"seat":0},{"seat":1,"fill":true}]}`)
 	deadline := time.Now().Add(10 * time.Second)
 	var msgs []redis.XMessage

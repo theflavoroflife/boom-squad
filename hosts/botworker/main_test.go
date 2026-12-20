@@ -22,9 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -121,9 +120,7 @@ func TestBotsFromTheQueuePlayAMatch(t *testing.T) {
 			t.Skip(msg)
 		}
 	}
-	srv := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	queueURL, rdb := testredis.Open(t) // REDIS_TEST_URL 设了就是那台真的（CI），没设是 miniredis
 	queue := taskqueue.NewRedis(rdb, taskqueue.DefaultStream, taskqueue.DefaultGroup, "test", 0, 0)
 
 	// 替身 apid：记下结算那一次的对局号。
@@ -151,9 +148,9 @@ func TestBotsFromTheQueuePlayAMatch(t *testing.T) {
 	records := filepath.Join(dir, "records")
 	battled := start(t, build(t, dir, "battled"), filepath.Join(dir, "battled.log"),
 		"-listen", game, "-control", control, "-service-token", tokenFile, "-record-dir", records,
-		"-bot-queue", "redis://"+srv.Addr(), "-hz", "480")
+		"-bot-queue", queueURL, "-hz", "480")
 	worker := start(t, build(t, dir, "botworker"), filepath.Join(dir, "botworker.log"),
-		"-queue", "redis://"+srv.Addr(), "-bot-seat", botSeatPath(), "-claim-after", "5s")
+		"-queue", queueURL, "-bot-seat", botSeatPath(), "-claim-after", "5s")
 	// 等两个进程都起来（控制接口应答、botworker 报了 listen），再开局：两个席位都是
 	// 开局就坐着的 bot。这个 battled 没带 -ticket-key：bot 不带票。
 	waitUntil(t, "battled's control port", []*proc{battled, worker}, func() bool {

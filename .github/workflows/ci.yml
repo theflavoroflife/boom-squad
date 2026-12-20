@@ -230,9 +230,18 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+      # 走队列的 bot 和撮合队列原来只在 miniredis 上验过（2026-12-21 之前）；这里是一台真的 redis，
+      # `hosts/internal/testredis` 看到 `REDIS_TEST_URL` 就用它（每个包自己一个 DB，进出都清空）。
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15
     env:
       PG_TEST_URL: "postgres://postgres:gates@localhost:5432/postgres?sslmode=disable"
       GATED_DB: "postgres://postgres:gates@localhost:5432/postgres?sslmode=disable"
+      REDIS_TEST_URL: "redis://127.0.0.1:6379"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust

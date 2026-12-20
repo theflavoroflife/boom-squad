@@ -213,6 +213,7 @@ Go 侧有六个程序，前两个问的是**两个不同的问题**：
 | `hosts/botworker` | bot 走队列时的消费者（M5） | 从 Redis Stream 里拿"席位 N 要一个 bot"，在本机拉起 `bot-seat`，起来之后才认领（at-least-once） |
 | `hosts/internal/taskqueue` | 任务队列的两个形状 | `Redis`（Stream + consumer group，`XADD … MAXLEN ~`、`XACK`、`XAUTOCLAIM`）和进程内的 `Memory` |
 | `hosts/internal/roomutil` | roomd 和 battled 共用的 | 结算上报（退避重试）、拉起 bot（本机 `Bots` / 进队列 `QueuedBots`）、种子 / 录像目录、日志 |
+| `hosts/internal/testredis` | 给测试的 | 一台 Redis：本机是 miniredis，CI 设了 `REDIS_TEST_URL` 就用那台真的（每个包一个 DB） |
 
 第一个能推翻 wazero 选型，第二个不能 —— 但第二个是 Unity 和服务端将来
 真正要走的那条路。两件事混在一个程序里，失败时就分不清"是 wasm 算错了"
@@ -1765,8 +1766,13 @@ battled + botworker + miniredis，两个 bot 从队列里来、打完一局、�
 没认领的）。变异：botworker 起来之后不认领（红在"2 条还没认领"）、推进队列的任务丢了 `resume`
 （红在单元测试）；进程内那份第一版拿交出去的**时间**比先后 —— 同一拍里读出去的三条 `time.Now()`
 读数相同，重投的先后就乱了（Windows 的时钟一拍才走一次），改成按流里的位置，"按时间比"那个变异
-3 次全红。**没验的**：真 Redis 没跑过（本机的是 3.0.504，没有 Stream；CI 里也没有 Redis 服务，
-只有 miniredis）；带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
+3 次全红。**真的 Redis**（2026-12-21）：五个用到 Redis 的测试包不再各自起 miniredis，而是走
+`hosts/internal/testredis.Open` —— 本机没设 `REDIS_TEST_URL`，照旧是 miniredis（本机装的 Redis 是 3.0.504，没有
+Stream）；CI 的闸表作业（GitHub、GitLab 两份）带着一台 `redis:7-alpine` 容器并设了 `REDIS_TEST_URL`，测试就用它：
+每个包按测试程序的名字分一个 DB（0–15，`go test ./...` 并行跑几个包不会撞在一起），进去之前和测试结束之后都
+`FLUSHDB` 自己那个 DB（所以 `REDIS_TEST_URL` 指的必须是可以随便清空的）；连不上是红，不悄悄退回 miniredis。
+本机验的是那条路本身（`REDIS_TEST_URL` 指向一台常驻的 miniredis，五个包并行跑完、绿，之后 16 个 DB 都是空的）；
+真 Redis 上的结果记在 HANDOFF §3。**没验的**：带 `-ticket-key` 的房间走队列（botworker 把 hex 落成票文件那条）没有端到端；
 botworker 挂在 bot 起来之前、另一个 botworker 接手那条只有队列层的测试，没有进程级的；
 `-race` 没跑。
 
@@ -1807,7 +1813,8 @@ go run ./hosts/matchd -dev -battle http://127.0.0.1:7851 -service-token service.
 房间号不用共用计数器、凑一局不原子。**中途抓到的两个**：go-redis 的 `XRead` 零值 `Block` 是 0 =
 **永远等下去**，不带 `Block: -1` 的第一版让 `Tick` 卡死（本机第一次跑整个包 10 分钟超时）；没有会话的人
 （`-dev`）过一遍 Redis 回来是空的 `[]byte` 而不是 nil，开房的那边以为他有会话、向 gated 要票时没带账号
-（端到端第一次红在这里）。**没验的**：真 Redis 没跑过（同「bot 走队列」那条）；结果读漏（被 `MAXLEN`
+（端到端第一次红在这里）。**真的 Redis**（2026-12-21 起，同「bot 走队列」那条：`testredis.Open`，CI 带 redis 容器）。
+**没验的**：结果读漏（被 `MAXLEN`
 挤掉之前一直没读）只有设计没有测试；Redis 中途挂掉之后（排队 503、`Tick` 每轮记一条日志、恢复后继续）
 没有测试；`-race` 没跑；闸表没重跑（这一刀没碰 roomd）。
 

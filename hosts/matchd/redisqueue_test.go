@@ -8,16 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
 )
 
 // 两个撮合器（两个 `Matcher`，就像两个进程）共用一条 Redis 里的队。
 func newRedisPair(t *testing.T, fill time.Duration) (a, b *Matcher, f *fakeOpen, c *clock, rdb *redis.Client) {
 	t.Helper()
-	srv := miniredis.RunT(t)
-	rdb = redis.NewClient(&redis.Options{Addr: srv.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	_, rdb = testredis.Open(t) // REDIS_TEST_URL 设了就是那台真的（CI），没设是 miniredis
 	f = &fakeOpen{}
 	c = &clock{t: time.Unix(1_800_000_000, 0)}
 	a, b = NewMatcher(2, fill, f.open), NewMatcher(2, fill, f.open)

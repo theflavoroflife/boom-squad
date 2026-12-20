@@ -329,7 +329,11 @@ roomd:gates:
   services:
     - name: postgres:17
       alias: postgres
+    # 一台真的 redis：走队列的 bot 和撮合队列的测试原来只在 miniredis 上跑（`hosts/internal/testredis`）。
+    - name: redis:7-alpine
+      alias: redis
   variables:
+    REDIS_TEST_URL: "redis://redis:6379"
     # 跳过 = 失败。`worms/room_test.go` 的 `testModule` 在本地找不到
     # `sim_ffi.wasm` 时跳过（那种红会被人学会忽略），而一个在 CI 里也
     # 只是跳过的测试**等于没有测试**。这个变量就是那条机制的开关。

@@ -14,8 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -33,7 +32,7 @@ func TestTwoMatchdProcessesShareAQueueInRedis(t *testing.T) {
 			t.Skip(msg)
 		}
 	}
-	srv := miniredis.RunT(t)
+	queue, _ := testredis.Open(t) // REDIS_TEST_URL 设了就是那台真的（CI），没设是 miniredis
 	root := simhost.RepoRoot()
 	dir := t.TempDir()
 	exe := ""
@@ -67,7 +66,6 @@ func TestTwoMatchdProcessesShareAQueueInRedis(t *testing.T) {
 		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
 	waitHTTP(t, "http://"+control+"/v1/rooms", http.StatusUnauthorized)
 
-	queue := "redis://" + srv.Addr()
 	matches := []string{"http://" + freePort(t), "http://" + freePort(t)}
 	for i, match := range matches {
 		c.start(t, fmt.Sprintf("matchd%d", i+1), bin["matchd"], "-dev", "-battle", "http://"+control,

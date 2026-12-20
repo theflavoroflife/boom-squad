@@ -7,8 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
 )
 
 // implementations 是每一条队列实现各开一份的办法。`consumer` 是这份实现报给队列的
@@ -21,9 +20,7 @@ func implementations(t *testing.T) map[string]func(consumer string) Queue {
 // implementationsAfter 同上，claim-after 由测试定。
 func implementationsAfter(t *testing.T, claimAfter time.Duration) map[string]func(consumer string) Queue {
 	t.Helper()
-	srv := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	_, rdb := testredis.Open(t) // REDIS_TEST_URL 设了就是那台真的（CI），没设是 miniredis
 	mem := NewMemory(100, claimAfter)
 	return map[string]func(string) Queue{
 		"memory": func(consumer string) Queue { return mem.Consumer(consumer) },
