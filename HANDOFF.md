@@ -1858,7 +1858,8 @@ shutdown  signal"；第一个信号之后不 `stop()` → 第二条红在"第二
 同日补上"收场时局里的人重连回来"（`7778d44`，`TestAResumedClientIsLetBackInWhileBattledIsDraining`）：roomcli 带 `-rejoin-at 100`，在第
 100 tick 断开再重连，SIGTERM 赶在它前面；房间里要有"seat 0 resumed at tick"且在"shutdown  signal"之后，局照常打完、结算、以 0 退出
 （WSL 15.3 秒）；变异 `target/hv/mut-resume.py` 两条全红（收场一开始就关游戏端口、收场中来的新连接一律关掉）。`beginShutdown` 的注释
-一直说"游戏端口照常开着，局里断线的人还能回来"，这一句现在有测试盯着了。还欠的：几个局同时收。
+一直说"游戏端口照常开着，局里断线的人还能回来"，这一句现在有测试盯着了。还欠的：几个局同时收（matchd + roomd
+这一侧同日稍后有了，见下面「几个局同时开、同时收」；battled 收场时几局同时收仍没有单独的测试）。
 
 **结算卡住时收场不挂**（2026-12-21，`TestBattledExitsWhenASettleNeverAnswers`）：替身 apid 收下结算请求永远不答
 （`hangingApid`，测试结束才放开），`POST /v1/shutdown` 之后 battled 要照样以 0 退出、日志说"some settle(s) still pending
@@ -1935,6 +1936,18 @@ clippy 都是 0；仓库里没有东西调用它，所以闸表不用重跑）�
 `TestSettlementReachesTheDatabase` 末尾多一段（打完一局再登录一次拿新会话问战绩，第一行就是那一局）。变异 `target/hv/mut-matches.py`
 六条全红（第一条的原因正则先写错：找的是第二段断言里的字，实际红在第一段）。跳过的：C# 的 `GateClient` 没加（还没有个人页）；
 roomcli 没加 `-matches`；索引好不好用在几千局之前看不出差别。
+
+**几个局同时开、同时收**（2026-12-21，`hosts/matchd/settle_test.go` 的 `TestMatchdRunsSeveralRoomsAtOnce`）：之前走完整链路的
+测试都是一局一局的，正式运行时一台 matchd 上同时开着好几局。8 个人几乎同时排队（8 个 roomcli 并发；`playAs` 是 `play` 的
+能在 goroutine 里跑的版本，不碰 `t`、不写 `c`），凑成 4 局两个人一局（排队的人到得齐，1 秒补位没轮到；补位混着的情形算不上
+错，断言两种都接受）。核对：替身收到的 start 和 settle 一样多（4）、局号互不相同、每个人恰好在一局里、坐的就是他 roomcli 里
+那个席位、每一局报上来的赢家 / tick / 哈希和那一局里两个客户端看到的是同一组、几个房间的输出同时转发进 matchd 的日志时
+收场那一行还是完整的、4 个房间最后都 `exit 0`。第一次跑 48 秒才明白：两个真人都按 golden 脚本打的那一局不会自己结束，跑满
+20,000 tick（480 Hz 下 42 秒）才以 winner −1 收场 —— 所以多了一个 `newChainTicks(t, db, ticks, …)`（`newChain` 就是它取 20,000），
+这条测试把上限调到 1,200（2.5 秒），之后 8.9 秒绿（链路起来 5.6 秒，4 局打完再 3.2 秒）；整包本机 227 秒绿。变异 `target/hv/mut-rooms.py`
+三条全红：端口不发号（几个房间挤同一个端口 → roomcli 失败）、局号不带房间号（同一秒开的局同名 → "two rooms were started as
+battle"；第三条先写成编译不过的样子，改成 `i*0` 才算数）、开房只给第一个人席位（第二个人拿到一张空票）。跳过的：`-battle` 模式
+（房间在 battled 进程里）下几局同时开没有这样的测试；`-race` 没跑。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；

@@ -77,6 +77,13 @@ func botSeatPath() string {
 // `db` 非空时 apid 是真的（连这个库，多带 `apidArgs`）；空的话是替身。
 func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 	t.Helper()
+	return newChainTicks(t, db, 20000, apidArgs...)
+}
+
+// newChainTicks 同 `newChain`，但房间最多跑 `ticks` 个 tick（`-ticks`）：几个局同时跑的测试
+// 不想等每一局跑满 20,000 个（两个真人都按 golden 脚本打的那一局不会自己结束）。
+func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *chain {
+	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
 			msg := filepath.ToSlash(p) + " is missing; build it with: " +
@@ -157,7 +164,7 @@ func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", portOf(freePort(t)),
 		"-record-dir", c.records,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
-		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000",
+		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", strconv.FormatUint(ticks, 10),
 		"-bot-nodes", "900", "-api", c.api)
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
 	// TempDir 的清理排在所有 cleanup 之后。在那之前先等每一局 roomd 都退了：收场之后
@@ -243,35 +250,57 @@ func (c *chain) start(t *testing.T, name, bin string, args ...string) {
 // 返回它最后那一行的几个数：席位、tick、终局哈希、赢家。
 func (c *chain) play(t *testing.T) (seat, tick, winner int, hash string) {
 	t.Helper()
+	p, err := c.playAs(c.name)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, c.log("matchd"))
+	}
+	c.player = p.player
+	return p.seat, p.tick, p.winner, p.hash
+}
+
+// playOutcome 是 roomcli 打完一局之后报出来的几个数：它登录成的 player id，和它最后
+// 那一行的席位、tick、终局哈希、赢家。
+type playOutcome struct {
+	player     uint64
+	seat, tick int
+	winner     int
+	hash       string
+}
+
+// playAs 和 `play` 一样，登录的名字由调用方给。它不碰 `t`、不写 `c`（除了读地址），
+// 所以几个 goroutine 可以同时跑它：一个人一个 roomcli。
+func (c *chain) playAs(name string) (playOutcome, error) {
+	var p playOutcome
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(c.dir, "roomcli"+c.exe),
-		"-wasm", c.wasm, "-match", c.match, "-gate", c.gated, "-signin", c.name, "-expect", "")
+		"-wasm", c.wasm, "-match", c.match, "-gate", c.gated, "-signin", name, "-expect", "")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("roomcli: %v\n%s\n%s", err, out, c.log("matchd"))
+		return p, fmt.Errorf("roomcli %s: %w\n%s", name, err, out)
 	}
 	text := string(out)
-	who := regexp.MustCompile(`signed in as "` + regexp.QuoteMeta(c.name) + `": player (\d+)`).
+	who := regexp.MustCompile(`signed in as "` + regexp.QuoteMeta(name) + `": player (\d+)`).
 		FindStringSubmatch(text)
 	if who == nil {
-		t.Fatalf("roomcli never signed in:\n%s", text)
-	}
-	if c.player, err = strconv.ParseUint(who[1], 10, 64); err != nil {
-		t.Fatal(err)
+		return p, fmt.Errorf("roomcli %s never signed in:\n%s", name, text)
 	}
 	fin := regexp.MustCompile(`client\s+seat=(-?\d+) tick=(\d+) hash=(0x[0-9a-f]+) winner=(-?\d+) turns=\d+ rejects=(\d+)`).
 		FindStringSubmatch(text)
 	if fin == nil {
-		t.Fatalf("roomcli did not finish the match:\n%s\n%s", text, c.log("matchd"))
+		return p, fmt.Errorf("roomcli %s did not finish the match:\n%s", name, text)
 	}
 	if fin[5] != "0" {
-		t.Fatalf("the server rejected %s of roomcli's messages:\n%s", fin[5], text)
+		return p, fmt.Errorf("the server rejected %s of roomcli %s's messages:\n%s", fin[5], name, text)
 	}
-	seat, _ = strconv.Atoi(fin[1])
-	tick, _ = strconv.Atoi(fin[2])
-	winner, _ = strconv.Atoi(fin[4])
-	return seat, tick, winner, fin[3]
+	if p.player, err = strconv.ParseUint(who[1], 10, 64); err != nil {
+		return p, err
+	}
+	p.seat, _ = strconv.Atoi(fin[1])
+	p.tick, _ = strconv.Atoi(fin[2])
+	p.winner, _ = strconv.Atoi(fin[4])
+	p.hash = fin[3]
+	return p, nil
 }
 
 // calls 是替身到此刻收到的调用。
@@ -359,6 +388,124 @@ func TestMatchSettlesThroughApid(t *testing.T) {
 	if seat != 0 {
 		t.Fatalf("the only human got seat %d, want 0 (the bot fills seat 1)", seat)
 	}
+}
+
+// 几个局同时开、同时收：正式运行时一台 matchd 上一直是这样，之前却只有一局一局的测试。
+// 8 个人几乎同时排队，凑出来的每一局各自结算 —— 替身收到的 start 和 settle 一样多、局号互不
+// 相同、每个人恰好出现在一局里、坐的就是他 roomcli 里那个席位；每一局报上来的赢家、tick、
+// 哈希和那个局里的客户端看到的是同一组；几个房间的输出同时转发进 matchd 的日志，收场那一行
+// 还是完整的；房间最后都以 exit 0 关掉。凑成 4 局两个人一局还是 8 局一个人加 bot，取决于
+// 排队的人到得多齐（1 秒后补位），两种都算：这里量的是同时开的那几局互不干扰。
+func TestMatchdRunsSeveralRoomsAtOnce(t *testing.T) {
+	begin := time.Now()
+	// 1,200 个 tick（480 Hz 下 2.5 秒）：两个真人按 golden 脚本打的那一局不会自己结束，跑满
+	// 20,000 个要 42 秒；这里量的是几局同时开、同时收，不是那一局有多长。
+	c := newChainTicks(t, "", 1200)
+	const people = 8
+	t.Logf("chain up after %s", time.Since(begin).Round(time.Millisecond))
+	outcomes := make([]playOutcome, people)
+	errs := make([]error, people)
+	var wg sync.WaitGroup
+	for i := range people {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			outcomes[i], errs[i] = c.playAs(fmt.Sprintf("%s-%d", c.name, i))
+		}(i)
+	}
+	wg.Wait()
+	t.Logf("everyone finished after %s", time.Since(begin).Round(time.Millisecond))
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("person %d: %v\n%s", i, err, c.log("matchd"))
+		}
+	}
+
+	starts, _ := c.calls()
+	rooms := len(starts)
+	if rooms < 2 || rooms > people {
+		t.Fatalf("%d people were put into %d rooms, want 2..%d:\n%s", people, rooms, people, c.log("matchd"))
+	}
+	byBattle := map[string]map[string]string{}
+	inRoom := map[uint64]string{} // player id → 它所在的那一局
+	for _, s := range starts {
+		if byBattle[s["battle"]] != nil {
+			t.Fatalf("two rooms were started as battle %s", s["battle"])
+		}
+		byBattle[s["battle"]] = s
+		for seat, id := range strings.Split(s["players"], ",") {
+			if id == "0" {
+				continue // 补位的 bot
+			}
+			account, err := strconv.ParseUint(id, 10, 64)
+			if err != nil {
+				t.Fatalf("battle %s was started for players %q: %v", s["battle"], s["players"], err)
+			}
+			if other, dup := inRoom[account]; dup {
+				t.Fatalf("player %d is in both battle %s and battle %s", account, other, s["battle"])
+			}
+			inRoom[account] = s["battle"]
+			var o *playOutcome
+			for i := range outcomes {
+				if outcomes[i].player == account {
+					o = &outcomes[i]
+				}
+			}
+			if o == nil {
+				t.Fatalf("battle %s seats player %d, but nobody signed in as them", s["battle"], account)
+			}
+			if o.seat != seat {
+				t.Fatalf("battle %s puts player %d at seat %d, but their client sat at seat %d",
+					s["battle"], account, seat, o.seat)
+			}
+		}
+	}
+	if len(inRoom) != people {
+		t.Fatalf("%d of %d people got a room:\n%s", len(inRoom), people, c.log("matchd"))
+	}
+
+	settles := c.awaitSettle(t, rooms)
+	if len(settles) != rooms {
+		t.Fatalf("apid recorded %d settles for %d rooms: %v", len(settles), rooms, settles)
+	}
+	for _, s := range settles {
+		start := byBattle[s["battle"]]
+		if start == nil {
+			t.Fatalf("battle %s was settled, but never started", s["battle"])
+		}
+		for id := range strings.SplitSeq(start["players"], ",") {
+			if id == "0" {
+				continue
+			}
+			account, _ := strconv.ParseUint(id, 10, 64)
+			for _, o := range outcomes {
+				if o.player != account {
+					continue
+				}
+				for what, want := range map[string]string{
+					"winner": strconv.Itoa(o.winner), "tick": strconv.Itoa(o.tick), "hash": o.hash,
+				} {
+					if s[what] != want {
+						t.Fatalf("battle %s reported %s=%s, its client saw %s", s["battle"], what, s[what], want)
+					}
+				}
+			}
+		}
+	}
+
+	// 几个房间的输出同时转发进 matchd 的日志：每一局收场那一行都要是完整的。
+	for battle := range byBattle {
+		c.awaitLog(t, "matchd", `settle\s+`+regexp.QuoteMeta(battle)+`: settled \(winner seat -?\d+\)`)
+	}
+	closed := regexp.MustCompile(`match\s+room \d+ closed: exit 0`)
+	deadline := time.Now().Add(20 * time.Second)
+	for len(closed.FindAllString(c.log("matchd"), -1)) < rooms {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d rooms closed cleanly:\n%s", len(closed.FindAllString(c.log("matchd"), -1)), rooms, c.log("matchd"))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("%d people, %d rooms, all settled", people, rooms)
 }
 
 // 房间收场时录下的那一份 `.wrpl`，用 `worms.ReplayOutcome` 在另一个实例上放一遍，报出来的
