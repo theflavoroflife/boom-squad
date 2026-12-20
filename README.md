@@ -333,6 +333,48 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 更新后的地形与整张地形。C# 绑定是手写的，加载时会检查模拟版本和结构大小。Unity 编辑器
 内的插件导入、场景和纹理上传仍待接入。
 
+### Unity 客户端联机：`RoomClient`（2026-12-21 起）
+
+`unity/Assets/BoomSquad/` 下多了三个文件，把 `hosts/roomcli` 那条客户端路径搬到了 C#，
+线格式和 Go 那边逐字节一样（手抄的第二份表，靠真跑一局比对，不靠尺寸检查）：
+
+- `Wire.cs`：分帧 `[u32 len][u8 channel][u8 type][u16 flags][payload]`、每一条载荷的小端
+  编解码（Hello / Welcome / Confirm / TurnHash / HashReport / Snapshot / Bye / Reject / Intent）、
+  拒绝原因的名字、`WireConn`（一条 TCP 连接，`Send` 带锁、`Recv` 阻塞）。
+- `GateClient.cs`：登录（`POST {gate}/v1/signin?platform=dev&id=`）和带会话排队
+  （`POST {match}/v1/queue`），用 `HttpWebRequest`（Unity 的每个运行时都有）。
+- `RoomClient.cs`：一个席位的锁步客户端。`Connect` 发 Auth + Hello、收 Welcome、按服务端给的
+  24 字节契约和 320 字节内容开局（`SimMatch` 新增带 `content` 的构造、`SpecFromBytes`、
+  `FillScratch`、`HashSegments`、`EventKind`、`GoldenScript`）；`Ready` 之前先发掉提前量内的
+  意图；之后收 Confirm 就 step 到 `upto`、每个 `TurnEnded` 自报哈希并和服务端那份比（分段
+  哈希说出哪一段不一样）、Bye 收场。意图由调用方交进来（`Pump` 一个剧本，或 `SendIntent`
+  一条），`slot` 永远填 0。**重连（Snapshot 装回去）不在这一版里**，Snapshot 只校验、记一行。
+
+冒烟是 `unity/Tests/NetBridgeSmoke.cs`：登录、排队、拿 golden 剧本里属于自己席位的输入、
+和补位的 bot 在 battled 里打完一局，最后一行和 roomcli 同一个格式。`hosts/matchd` 的
+`TestCSharpClientPlaysAMatchOnBattled` 用 Roslyn csc（vswhere 找，和桥的冒烟同一条路）把它
+编出来，对着账号模式的 gated + matchd + battled 跑一遍，核对 rejects=0、winner 0/1、
+7 个回合边界全比过、终局哈希和 battled 自己算的一样、battled 的日志里没有一条"客户端
+自报对不上"。没有 csc、没有 `sim_ffi.dll`、不在 Windows 上，都跳过（`WORMS_REQUIRE_CSC=1`
+时变成失败）—— 所以 CI 的闸表作业（Ubuntu）不跑它，目前只在本机跑：
+
+```powershell
+$env:WORMS_REQUIRE_CSC = "1"; go test ./hosts/matchd -run TestCSharpClient -count=1
+```
+
+验了的：本机这一局 1688 tick、3.5 秒，`hash=0x8e9484b6d8efe437` 和 battled 的收场一行
+一样；变异 10 条（`target/hv/mut-csharp.py`）—— 行为哈希错 → `Reject BehaviorSkew`、
+`slot` 填别人的席位 → `NotYourSeat`、`Ready` 前不预发 → `BadStamp`、排队不带会话 → 401、
+自报的 tick 错一位 → battled 记 `not a turn boundary`、winner 印错 → 测试红，这 6 条红；
+不刷 scratch、不管 Bye 的 padding 两条按预期还是绿的。
+
+没验的 / 中途抓到的：**服务端不数"少报的哈希"** —— 一个从不自报的客户端照样打完这一局，
+battled 的日志里一个字都没有（`no-hash-report` 那条变异是绿的，要补服务端那一半）；
+`Confirm.upto` 少解一位的客户端只是每个窗口慢一 tick，终局哈希一样，这条测试看不出
+（`confirm-upto-off-by-one` 绿）；内容表装错也看不出 —— 这一局服务端给的就是默认内容；
+Unity 编辑器里还没用过（`RoomClient` 的 `Recv` 是阻塞的，接进主循环要另起一条线程或
+改成按帧轮询，是下一刀）；重连、两个 C# 客户端对打、Steam 票都还没做。
+
 ## 投机与回滚
 
 `sim` 能往前推几步再**逐字节退回原样**（`crates/sim/src/undo.rs`，
@@ -1559,7 +1601,7 @@ gated + matchd + battled + bot-seat + roomcli 把一局打完，链路里**没�
 `SeatTaken` —— 修成只让 `fill` 的席位先坐，补了 `TestOnlyTheFillSeatsGetABotAtTheStart`，
 "每个 bot 席位都先坐"和"matchd 把每个 bot 席位都标成 fill"两处变异各红一次。
 
-**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。
+**还是替身的**：几个 battle 进程的"按负载挑"只数开着的房间，不看机器忙不忙（2026-12-21）。`StartBattle` 的 gRPC 形状 2026-12-21 有了，见下面「`StartBattle` 换成 gRPC」；battled 的优雅收场 2026-12-21 也有了，见下面「battled 优雅收场」。Unity 那边的 C# 客户端 2026-12-21 有了第一版（见上面「Unity 客户端联机」），重连和接进 Unity 主循环还没有；服务端还不数"少报的哈希"（一个从不自报的客户端照样打完一局）。
 
 ### bot 走队列：`battled -bot-queue` + `hosts/botworker`（2026-12-20 起）
 

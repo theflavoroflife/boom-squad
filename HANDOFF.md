@@ -6,7 +6,8 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**battle 按负载挑**：`matchd -battle` 地址表里开在开着的局最少的那个上，2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `f201dae`
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是本刀（**Unity 客户端联机（第一版）**：`unity/Assets/BoomSquad/RoomClient.cs` 那一族，C# 客户端登录、排队、握手、锁步、自报哈希，
+   2026-12-21；它的 CI 结果记在下一次交接里）。它前面是 `a5d985b`（**battle 按负载挑**的交接，和 `b2079d6` 同一次推送，同一天；第 58 次运行全绿，闸表作业 7 分 12 秒，见 §3）；再前面是 `f201dae`
    （**battled 优雅收场**的交接，和 `eaa0e02` 同一次推送，同一天；第 57 次运行全绿，闸表作业 7 分 24 秒，见 §3）；再前面是 `ac5e3d3`
    （**几个 battle 进程**：`matchd -battle` 地址表的交接，和 `3bfbf65` 同一次推送，同一天；第 56 次运行全绿，闸表作业 7 分 06 秒，见 §3）；再前面是 `dc05711`
    （**`StartBattle` 换成 gRPC** + **重连顶掉还没收掉的旧连接**的交接，和 `747360e` 同一次推送，同一天；第 55 次运行
@@ -66,7 +67,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `f201dae`（第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
+   `a5d985b`（第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
    第 47 次运行红过一条 SQL 少引号，
    都已修，见 §3；更早
    `c1277e1` 那一轮闸表红过第 29 条，是闸表自己的
@@ -382,6 +383,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   5 分 35 秒；这一次只改文档，闸表日志没有下载，逐条的数字没抄）。经用户同意用 API 重跑失败作业
   （`bash target/hv/ci-rerun.sh 50275098381`，11:29Z）：Apple 11:29:46→11:32:06Z、矩阵
   11:32:13→11:32:15Z，7 个作业全绿。
+- **2026-12-21，`a5d985b`（battle 按负载挑的交接，和 `b2079d6` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 58 次运行，run id 50653610217，第 1 次尝试就绿）：闸表作业 16:58:53→17:06:05Z（**7 分 12 秒**），**42 条**全过
+  （22 绿 + 20 必须红）；`go test` 那一步 `hosts/matchd` 130.8 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled`
+  17.8 秒、`worms` 5.9 秒、`hosts/botworker` 5.5 秒、`hosts/gated` 0.6 秒、`hosts/apid` 0.4 秒、`svc/econ` 0.2 秒、
+  `core/wire` 0.05 秒、`hosts/internal/roomutil` 0.006 秒；fmt + clippy 16:58:53→16:59:12Z、Linux 原生列
+  16:58:55→17:00:55、Windows 16:58:50→17:01:28、wasm 16:58:54→16:59:27、Apple 16:58:50→17:00:52、矩阵作业
+  17:01:35→17:01:37 —— 第一个作业 16:58:50 开跑、最后一个 17:06:05 结束，整次约 7 分 15 秒。
 - **2026-12-21，`f201dae`（battled 优雅收场的交接，和 `eaa0e02` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 57 次运行，run id 50652130691，第 1 次尝试就绿）：闸表作业 16:44:44→16:52:08Z（**7 分 24 秒**），**42 条**全过
   （22 绿 + 20 必须红）；`go test` 那一步 `hosts/matchd` 129.7 秒、`hosts/internal/taskqueue` 17.5 秒、`hosts/battled`
@@ -1401,6 +1409,29 @@ main 在 `Serve` 的 goroutine 外等 `drainStarted`。本机：gofmt、`go vet 
 同时开时各自问一遍、可能都挑到同一个没测；`-race` 没跑；闸表没重跑（裁判是 CI）。
 **下一步**：§8 里还没做的（Unity 客户端、Steam 客户端拿票那一半）；battled / matchd 上的 `-race`。
 
+**Unity 客户端联机（第一版）**（2026-12-21，`unity/Assets/BoomSquad/Wire.cs` / `GateClient.cs` / `RoomClient.cs`，
+`SimMatch.cs` 加了带内容表的构造、`SpecFromBytes`、`FillScratch`、`HashSegments`、`EventKind`、`GoldenScript`，
+`SimNative.cs` 加了对应的 P/Invoke）：把 roomcli 那条客户端路径搬到 C# —— 分帧、每条载荷的小端编解码、拒绝
+原因的名字、登录 + 带会话排队（`HttpWebRequest`）、Auth + Hello → Welcome、按服务端给的契约和内容开局、
+`Ready` 前预发提前量内的意图、Confirm 入日志后 step 到 `upto`、每个 `TurnEnded` 自报哈希（总 + 分段）并和
+服务端那份比、Bye 收场。先红的测试 `hosts/matchd/csharp_test.go` `TestCSharpClientPlaysAMatchOnBattled`
+（红在 csc 找不到 `Wire.cs`）：vswhere 找 Roslyn csc，把 6 个 C# 文件编成 `NetBridgeSmoke.exe`（`/warnaserror+`），
+原生 `sim_ffi.dll` 放旁边（`target/unity-bridge/`，没有就 cargo 编），对着账号模式的 gated + matchd + battled
+打一局（bot 补位），核对 rejects=0、winner 0/1、seat 0、终局哈希 = battled 的收场一行、battled 日志里没有
+`diverged` / `not a turn boundary` / `malformed hash report`。没有 csc / dll / 不在 Windows → 跳过，
+`WORMS_REQUIRE_CSC=1` 时变成失败。第一次绿在 2026-12-21 01:08（1688 tick、3.5 秒、7 个回合边界、
+`hash=0x8e9484b6d8efe437`）。变异 10 条（`target/hv/mut-csharp.py`）：行为哈希错 → `Reject BehaviorSkew`、
+`slot` 填 1 → `NotYourSeat`、`Ready` 前不预发 → `BadStamp`、排队不带会话 → 401、自报 tick +1 → battled 记
+`not a turn boundary`、winner 印成 2 → 红（6 条红）；不刷 scratch、不管 Bye 的 padding → 按预期绿（2 条）；
+**两条没抓住**：`no-hash-report`（从不自报的客户端照样打完，服务端不数少报的哈希 —— 要补 `worms.LockstepRoom`
+那一半：收场时每个席位比过几个回合边界、少了就记一行）、`confirm-upto-off-by-one`（客户端每个窗口慢一 tick，
+终局哈希一样）。本机：gofmt、`go vet ./...`、`unity-bridge-smoke.ps1`（桥的冒烟还是 `0xfafc2545691994d2`）。
+跳过的：`hosts/matchd` 整包没重跑（只加了一个测试文件）；CI 不跑这条（Windows 列没有 Go / wasm / bot-seat）；
+内容表装错看不出（这一局服务端给的就是默认内容）；重连（Snapshot → `LoadState`）没做；两个 C# 客户端对打
+没做；Unity 编辑器里没用过（`Recv` 阻塞，接主循环要另起线程或按帧轮询）；本机没有 cargo 在 PATH 里
+（工具链在 `C:\Rust`：`PATH=/c/Rust/cargo/bin`、`CARGO_HOME=C:\Rust\cargo`、`RUSTUP_HOME=C:\Rust\rustup`）。
+**下一步**：服务端数少报的哈希；Unity 主循环接法（`Recv` 改成非阻塞 / 后台线程）；重连那一半；两个 C# 客户端对打。
+
 **新闸的变异验证**（2026-12-17；每条红在哪一行见 `README.md`「绳索（默认关）」那张表的最后一列、
 「荡 + 松手」和「钢梁 → 变异验过」）：`scripts/bot-mutations.sh` 改成也能改 `driver.rs`、单元测试红了也
 接着跑 `tests/bot.rs`（`--no-fail-fast`）、一条都没红明写 `all green`、编不过明写 `DID NOT COMPILE`；
@@ -1890,7 +1921,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    量一遍再说；(g) 手感数值（够得到 160 像素、长 31、厚 5、
    每队 3 根）是占位。
 
-**更大的几块**（§5「还没开发的」）：Unity 客户端、Steam 客户端拿票、服务端剩下的几处简化版换成
+**更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；还差接进 Unity 主循环、重连、编辑器里的场景和 UI）、
+Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，还差看机器忙不忙；battled 的优雅收场 2026-12-21 有了）。
 
