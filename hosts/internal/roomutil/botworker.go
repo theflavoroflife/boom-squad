@@ -6,18 +6,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"sync"
 	"time"
 )
 
 // Bots 是 OVERVIEW §6.5 那条 `battle → botworker`（Redis Stream + consumer group）
-// 的**替身**：它在本机 `exec` 一个 `bot-seat`。
+// 的**替身**：它在本机 `exec` 一个 `bot-seat`。正式的形状是 `QueuedBots`（botqueue.go）：
+// 任务推进队列，`hosts/botworker` 在别处消费。
 //
-// 替身的边界要说清楚：真的 botworker 是另一组机器上的消费者，房间往队列里
-// 扔一个任务就走；这里房间自己拉起子进程，于是 bot 和房间同生共死。
-// 它够用的原因是接口一样 —— 房间只说"席位 N 要一个 bot，这是它的票"，
-// 不管 bot 在哪跑。
+// 替身的边界要说清楚：这里房间自己拉起子进程，于是 bot 和房间同生共死。
+// 它够用的原因是接口一样（`Spawner`）—— 房间只说"席位 N 要一个 bot，这是它的
+// 票"，不管 bot 在哪跑。
 //
 // 票是开局契约的一部分（matchd 开局时一次性给的，§6.4），所以房间不需要
 // 回头问任何人要票 —— 箭头只朝一个方向（§2）。
@@ -65,27 +64,10 @@ func (w *Bots) Spawn(seat int, resume bool) {
 		w.logf("botworker seat %d has no ticket — cannot hand it to a bot", seat)
 		return
 	}
-	args := []string{"--addr", w.addr, "--room", strconv.FormatUint(w.room, 10), "--seat", strconv.Itoa(seat)}
-	if ticket != "" {
-		// 票可以为空：不认身份的房间（没有 -ticket-key）里 bot 不带票坐下。
-		args = append(args, "--ticket", ticket)
-	}
-	if resume {
-		args = append(args, "--resume")
-	}
-	if w.opts.Preludes {
-		args = append(args, "--preludes")
-	}
-	if w.opts.Reply {
-		args = append(args, "--reply")
-	}
-	if w.opts.Rope {
-		args = append(args, "--rope")
-	}
-	if w.opts.Nodes != 0 {
-		args = append(args, "--nodes", strconv.FormatUint(uint64(w.opts.Nodes), 10))
-	}
-	cmd := exec.Command(w.exe, args...)
+	// 票可以为空：不认身份的房间（没有 -ticket-key）里 bot 不带票坐下。
+	task := BotTask{Addr: w.addr, Room: w.room, Seat: seat, Resume: resume,
+		Preludes: w.opts.Preludes, Reply: w.opts.Reply, Rope: w.opts.Rope, Nodes: w.opts.Nodes}
+	cmd := exec.Command(w.exe, task.Args(ticket)...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		w.logf("botworker seat %d: %v", seat, err)

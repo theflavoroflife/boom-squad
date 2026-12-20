@@ -12,8 +12,9 @@
 //
 // 和 `roomd` 一样：谁坐哪个席位是 matchd 在开局时一次性给的（§6.4 开局契约），
 // 这里不回头问 matchd 任何事。"一个席位断开太久，交给 bot"是房间的判断
-// （`abandon_after`），bot 本身还是本机 `exec` 的 `bot-seat`（`roomutil.Bots`，
-// §6.5 的 botworker 的替身）。收场之后的事实报给 apid（`roomutil.Settle`）。
+// （`abandon_after`）；bot 从哪来有两条路：`-bot-seat` 在本机 `exec`（替身），
+// `-bot-queue redis://…` 把任务推进 Redis Stream、由 `hosts/botworker` 在别处跑
+// （§6.5 的形状）。收场之后的事实报给 apid（`roomutil.Settle`）。
 //
 // ## 还没有的
 //
@@ -47,9 +48,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"gitlab.papegames.com/xingyin/boom-squad/core"
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -90,9 +93,9 @@ type roomParams struct {
 	seed    uint64         // 开局种子
 	mapSeed uint64         // 地图种子
 	abandon time.Duration  // 0 = 不判定
-	tickets map[int]string // 席位 → bot 票文件
+	tickets map[int]string // 席位 → bot 票：本机那条路是票文件，队列那条是 hex
 	fill    map[int]bool   // 开局就坐着的 bot 席位
-	dir     string         // 那些票文件的目录；收场时删
+	dir     string         // 那些票文件的目录（队列那条路不用）；收场时删
 }
 
 type server struct {
@@ -102,8 +105,10 @@ type server struct {
 	pub     []byte // gate 的公钥；nil = 房间不认身份
 	opts    roomutil.BotOptions
 	record  string // -record-dir
-	botSeat string
-	cred    []byte // 服务凭据：验 matchd 的请求，也拿去报结算
+	botSeat string // 本机拉起 bot 的那条路；空 = 不走这条路
+	rdb     *redis.Client
+	queue   taskqueue.Queue // -bot-queue：bot 任务推进去；nil = 不走这条路
+	cred    []byte          // 服务凭据：验 matchd 的请求，也拿去报结算
 	work    string
 	game    string // 游戏端口的地址（bot 连它）
 	ctx     context.Context
@@ -119,6 +124,8 @@ func main() {
 	pubFile := flag.String("ticket-key", "", "the gate's public key file (hex, from `gated -genkey`)")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
+	botQueue := flag.String("bot-queue", "",
+		"instead of -bot-seat: push bot tasks onto this Redis Stream (redis://host:port) for hosts/botworker to run")
 	// 和 roomd / matchd 一样的默认（2026-12-18，用户定）。
 	botPreludes := flag.Bool("bot-preludes", true,
 		"allow bots to move before firing; -bot-preludes=false turns it off")
@@ -161,6 +168,17 @@ func main() {
 	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, ctx: ctx,
 		opts: roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
 		logf: logf}
+	if *botQueue != "" {
+		// 队列那一侧不碰网络：连不上 Redis 在第一次推任务时报。
+		opts, err := redis.ParseURL(*botQueue)
+		if err != nil {
+			die("-bot-queue: %v", err)
+		}
+		s.rdb = redis.NewClient(opts)
+		defer s.rdb.Close()
+		s.queue = taskqueue.NewRedis(s.rdb, taskqueue.DefaultStream, taskqueue.DefaultGroup,
+			fmt.Sprintf("battled-%d", os.Getpid()), 0, 0)
+	}
 	if *pubFile != "" {
 		if s.pub, err = wire.LoadTicketPublicKey(*pubFile); err != nil {
 			die("-ticket-key: %v", err)
@@ -198,8 +216,8 @@ func main() {
 			s.battle.Join(wire.NewConn(raw))
 		}
 	}()
-	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%v",
-		s.game, *control, *hz, s.pub != nil, s.record, s.botSeat != "")
+	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%s",
+		s.game, *control, *hz, s.pub != nil, s.record, s.botMode())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/room/start", s.start)
@@ -208,6 +226,17 @@ func main() {
 	if err := http.ListenAndServe(*control, mux); err != nil {
 		die("%v", err)
 	}
+}
+
+// botMode 是日志里"bot 从哪来"：本机 exec、队列，或者这个 battle 不跑 bot。
+func (s *server) botMode() string {
+	switch {
+	case s.queue != nil:
+		return "queue"
+	case s.botSeat != "":
+		return "local"
+	}
+	return "off"
 }
 
 // isService 验 `Authorization: Service <hex>`：和 apid 收的是同一份凭据。
@@ -254,9 +283,14 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = os.RemoveAll(p.dir)
 	}}
-	var workers *roomutil.Bots
+	var workers roomutil.Spawner
 	if len(req.Bots) > 0 {
-		workers = roomutil.NewBots(s.botSeat, s.game, req.Room, p.tickets, s.opts, logf)
+		// 两条路：本机 `exec`（-bot-seat），或者推进队列让 botworker 在别处跑（-bot-queue）。
+		if s.queue != nil {
+			workers = roomutil.NewQueuedBots(s.queue, s.game, req.Room, p.tickets, s.opts, logf)
+		} else {
+			workers = roomutil.NewBots(s.botSeat, s.game, req.Room, p.tickets, s.opts, logf)
+		}
 		sr.OnAbandoned = func(seat int) { workers.Spawn(seat, true) }
 	}
 	if err := s.battle.Start(s.ctx, sr); err != nil {
@@ -335,7 +369,12 @@ func (s *server) prepare(req startRequest) (*roomParams, error) {
 			_ = os.RemoveAll(p.dir)
 			return nil, fmt.Errorf("bot seat %d needs a ticket: this battle checks tickets (-ticket-key)", b.Seat)
 		}
-		if len(raw) > 0 {
+		if len(raw) == 0 {
+			p.tickets[b.Seat] = ""
+		} else if s.queue != nil {
+			// 走队列：票是 hex，跟着正文走，落到文件是 botworker 的事。
+			p.tickets[b.Seat] = b.Ticket
+		} else {
 			if p.dir == "" {
 				if p.dir, err = os.MkdirTemp(s.work, fmt.Sprintf("room-%d-", req.Room)); err != nil {
 					return nil, err
@@ -347,14 +386,12 @@ func (s *server) prepare(req startRequest) (*roomParams, error) {
 				return nil, err
 			}
 			p.tickets[b.Seat] = f
-		} else {
-			p.tickets[b.Seat] = ""
 		}
 		p.fill[b.Seat] = b.Fill
 	}
-	if len(p.tickets) > 0 && s.botSeat == "" {
+	if len(p.tickets) > 0 && s.botSeat == "" && s.queue == nil {
 		_ = os.RemoveAll(p.dir)
-		return nil, errors.New("this battle has no -bot-seat, so it cannot run bots")
+		return nil, errors.New("this battle has no -bot-seat and no -bot-queue, so it cannot run bots")
 	}
 	if p.abandon > 0 {
 		for seat := 0; seat < req.Seats; seat++ {

@@ -30,7 +30,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -254,6 +258,52 @@ func TestOnlyTheFillSeatsGetABotAtTheStart(t *testing.T) {
 	}
 	if out := b.output(); strings.Contains(out, "botworker seat 0: started") {
 		t.Fatalf("a bot sat down on seat 0, which a person holds:\n%s", out)
+	}
+}
+
+// bot 走队列：battled 带了 -bot-queue、没带 -bot-seat，开局就坐着的两个席位各变成
+// 一条任务进了流（这里没人消费，所以房间里一直没人）。票跟着正文走（hex），不落
+// 文件。两边都没带的 battled 开不了有 bot 的房间。
+func TestBotsGoToTheQueueWhenThereIsNoBotSeat(t *testing.T) {
+	srv := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	bare := newTestBattle(t)
+	if code, out := bare.call(t, http.MethodPost, "/v1/room/start",
+		`{"room":7,"seats":2,"ticks":60,"bots":[{"seat":1,"fill":true}]}`, true); code != http.StatusBadRequest ||
+		!strings.Contains(out, "cannot run bots") {
+		t.Fatalf("a battled with neither -bot-seat nor -bot-queue opened a room with bots: %d %s", code, out)
+	}
+
+	b := newTestBattle(t, "-bot-queue", "redis://"+srv.Addr())
+	b.start(t, `{"room":7,"seats":2,"ticks":60,"bots":[{"seat":0},{"seat":1,"fill":true}]}`)
+	deadline := time.Now().Add(10 * time.Second)
+	var msgs []redis.XMessage
+	for time.Now().Before(deadline) {
+		res, err := rdb.XRange(context.Background(), taskqueue.DefaultStream, "-", "+").Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) > 0 {
+			msgs = res
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("%d bot tasks are in the stream, want 1 (seat 1 fills; seat 0's ticket is only for a takeover):\n%s",
+			len(msgs), b.output())
+	}
+	var task roomutil.BotTask
+	if err := json.Unmarshal([]byte(msgs[0].Values["body"].(string)), &task); err != nil {
+		t.Fatalf("the stream holds %v, which is not a BotTask: %v", msgs[0].Values, err)
+	}
+	if task.Addr != b.game || task.Room != 7 || task.Seat != 1 || task.Resume || task.Ticket != "" {
+		t.Fatalf("queued %+v, want room 7 seat 1 at %s, no resume, no ticket", task, b.game)
+	}
+	if out := b.output(); !strings.Contains(out, "botworker seat 1: queued as") {
+		t.Fatalf("battled did not say it queued the bot:\n%s", out)
 	}
 }
 
