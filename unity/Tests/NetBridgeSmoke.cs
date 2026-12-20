@@ -8,12 +8,16 @@ using BoomSquad;
 //
 // 退出码同 roomcli：0 全绿；1 这个客户端自己的某条断言不成立；2 没跑起来，或者握手级拒绝。
 //
-// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice
+// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16]
+//
+// `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `RoomClient.Pump`（收帧在后台线程上），两帧之间等这么久。
+// 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
 internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
         string gate = null, match = null, name = null;
+        int frameMs = 16;
         for (int i = 0; i + 1 < args.Length; i += 2)
         {
             switch (args[i])
@@ -21,6 +25,13 @@ internal static class NetBridgeSmoke
                 case "-gate": gate = args[i + 1]; break;
                 case "-match": match = args[i + 1]; break;
                 case "-name": name = args[i + 1]; break;
+                case "-frame-ms":
+                    if (!int.TryParse(args[i + 1], out frameMs) || frameMs < 0)
+                    {
+                        Console.Error.WriteLine("netsmoke: -frame-ms wants a number of milliseconds, got \"" + args[i + 1] + "\"");
+                        return 2;
+                    }
+                    break;
                 default:
                     Console.Error.WriteLine("netsmoke: unknown flag " + args[i]);
                     return 2;
@@ -28,7 +39,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16]");
             return 2;
         }
 
@@ -55,8 +66,24 @@ internal static class NetBridgeSmoke
             Console.Error.WriteLine("script   {0} input(s) for seat {1}", script.Count, seat.Seat);
 
             room.Ready(script);
+
+            // Unity 主循环的缩影：收帧在后台线程上（`StartReceiving`），每帧 `Pump` 一次 —— 排空收到的、
+            // step 到许可、把到期的意图发出去。主线程从不在 Recv 上阻塞。
+            room.StartReceiving();
             Stopwatch clock = Stopwatch.StartNew();
-            room.RunToEnd(script);
+            TimeSpan lastFrame = TimeSpan.Zero;
+            while (!room.Done)
+            {
+                if (room.Pump(script) > 0)
+                    lastFrame = clock.Elapsed;
+                else if (clock.Elapsed - lastFrame > TimeSpan.FromSeconds(10))
+                {
+                    Console.WriteLine("client   FAIL  no server frame for 10 s at tick " + room.Tick +
+                        " — the connection is dead or the room is stuck");
+                    return 1;
+                }
+                System.Threading.Thread.Sleep(frameMs);
+            }
 
             ulong hash = room.Match.StateHash();
             Console.WriteLine("client   seat={0} tick={1} hash={2} winner={3} turns={4} rejects={5}",

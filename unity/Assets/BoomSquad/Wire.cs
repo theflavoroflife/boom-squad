@@ -50,6 +50,7 @@ namespace BoomSquad
     public sealed class WireException : Exception
     {
         public WireException(string message) : base(message) { }
+        public WireException(string message, Exception inner) : base(message, inner) { }
     }
 
     public static class Wire

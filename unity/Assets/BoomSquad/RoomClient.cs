@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace BoomSquad
 {
@@ -24,9 +25,11 @@ namespace BoomSquad
     // 一个席位的锁步客户端（hosts/roomcli/main.go 的 run 那一段，给 Unity 用）。
     //
     // Connect：Auth（票）+ Hello → Welcome，按服务端给的契约和内容开局。
-    // Ready 之后：收 Confirm 就把权威帧按 tick 入日志、step 到 upto；每个 TurnEnded 自报哈希并和
-    // 服务端那份比（分段哈希能说出哪一段不一样）；Bye 收场。意图由调用方按 tick 交进来
-    // （`Pump` 一个剧本，或者 `SendIntent` 一条），`slot` 永远填 0 —— 席位归属由服务端盖。
+    // Ready 之后：StartReceiving 起一条后台线程收帧；主线程每帧调一次 Pump —— 排空收到的（Confirm 就把
+    // 权威帧按 tick 入日志，step 到 upto）、每个 TurnEnded 自报哈希并和服务端那份比（分段哈希能说出哪一段
+    // 不一样）、把到期的意图发出去、Bye 收场。**主线程从不在 Recv 上阻塞**：Unity 的一帧里等不到的东西
+    // 就是卡住的渲染。意图由调用方按 tick 交进来（`Pump` 带一个剧本，或者 `SendIntent` 一条），
+    // `slot` 永远填 0 —— 席位归属由服务端盖。
     //
     // 重连（Snapshot 装回去）不在这一版里：Snapshot 收到只校验、记一行。
     public sealed class RoomClient : IDisposable
@@ -40,6 +43,14 @@ namespace BoomSquad
         readonly byte[] ticket;
         readonly Action<string> log;
         WireConn conn;
+
+        // 收帧线程和主线程之间的信箱：线程收一条塞一条，`Pump` 整批取走。`readerError` 是线程死掉的
+        // 原因，留给下一次 `Pump` 在主线程上抛 —— 一条后台线程上的异常没人接，而"连接早就断了"
+        // 必须变成主线程上的一次响亮失败。
+        Thread reader;
+        readonly object inboxGate = new object();
+        readonly Queue<Frame> inbox = new Queue<Frame>();
+        Exception readerError;
 
         public SimMatch Match { get; private set; }
         // 本地 tick：已经 step 了几次。
@@ -118,22 +129,67 @@ namespace BoomSquad
         // 输入在 tick 1 上。
         public void Ready(IList<SimInput> script)
         {
-            Pump(script);
+            SendDue(script);
             conn.Send(Wire.Data(MsgType.Ready, new byte[0]));
         }
 
-        // 阻塞地跑到这一局结束（Bye）。收一条、step 到底、把到期的意图发出去，循环。
-        public void RunToEnd(IList<SimInput> script)
+        // 起收帧线程。之后服务端的消息只从 `Pump` 出来；在这之前收到的 Welcome 已经在 `Connect` 里读掉了。
+        public void StartReceiving()
         {
-            while (!Done)
+            if (reader != null)
+                throw new InvalidOperationException("this client is already receiving.");
+            if (conn == null)
+                throw new InvalidOperationException("Connect before receiving.");
+            // IsBackground：一条卡在 Recv 上的线程不许拦住进程退出。
+            reader = new Thread(ReadLoop) { IsBackground = true, Name = "RoomClient reader" };
+            reader.Start();
+        }
+
+        void ReadLoop()
+        {
+            try
             {
-                Frame f = conn.Recv();
+                while (true)
+                {
+                    Frame f = conn.Recv();
+                    lock (inboxGate)
+                        inbox.Enqueue(f);
+                }
+            }
+            catch (Exception e)
+            {
+                // 服务端在 Bye 之后关连接是正常的收场；在 Bye 之前关是故障。哪一种由 `Pump` 判 ——
+                // 那时它知道 Bye 处理过没有。
+                lock (inboxGate)
+                    readerError = e;
+            }
+        }
+
+        // 每帧一次：排空收帧线程送来的消息、step 到许可、把到期的意图发出去。返回这次处理了几条消息。
+        //
+        // 先处理信箱里剩下的，再看线程有没有死：服务端可能先发了几条再断，而那几条里的 Bye 就是正常收场。
+        // 死在 Bye 之前的话，抛 WireException —— 主线程上一帧还在等的东西永远不会再来了。
+        public int Pump(IList<SimInput> script)
+        {
+            Frame[] got;
+            Exception dead;
+            lock (inboxGate)
+            {
+                got = inbox.ToArray();
+                inbox.Clear();
+                dead = readerError;
+            }
+            foreach (Frame f in got)
+            {
                 if (f.Channel != Channel.Data)
                     throw new WireException("the server used channel " + (int)f.Channel + ", which this client does not speak");
                 Handle(f);
-                Advance();
-                Pump(script);
             }
+            if (!Done && dead != null)
+                throw new WireException("the connection died at tick " + Tick + ": " + dead.Message, dead);
+            Advance();
+            SendDue(script);
+            return got.Length;
         }
 
         // 收一条服务端的消息。只该由客户端发的类型是错的：安静忽略的那天，一个把方向搞反了的服务端
@@ -300,7 +356,7 @@ namespace BoomSquad
         }
 
         // 把剧本里到期的意图（tick <= 当前 tick + LeadTicks）发出去。
-        public void Pump(IList<SimInput> script)
+        public void SendDue(IList<SimInput> script)
         {
             if (script == null)
                 return;
