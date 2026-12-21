@@ -6,7 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**验证债：版本 2 的录像**（`4c0a431`）：装饰物之前落的局是版本 2 的 `.wrpl`，C# 那条分支
+   从没放过一份 —— `TestCSharpClientPlaysARecordedReplay` 现在把版本 3 那份切掉末尾、头部改成 2 放一遍（`content=N`、`verified=True`、谁都不戴），
+   变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
    对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
    冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
    编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
@@ -3155,6 +3157,11 @@ left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的�
 跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局 —— 而布局一变 `SIM_VERSION` 就要
 跟着变，它是协议的一部分，所以单独一刀）；回合计时只是文字，没有画成条。
 
+**验证债：版本 2 的录像**（2026-12-21，`4c0a431`；`hosts/matchd/csharp_test.go` 的 `TestCSharpClientPlaysARecordedReplay`）：装饰物之前落的局是版本 2
+的 `.wrpl`（帧后有内容块、没有"戴着什么"），C# 那条分支（`Replay.Parse` 的 `format == 2`）一直有、但从没放过一份。现在测试把版本 3 那份
+切掉末尾的 `wornLen` 字节、头部 `ReplayFormatOffset` 改成 `ReplayFormatWithContent`，`-play-replay` 放一遍：`content=N`、`verified=True`、
+没有 `seat … wears` 那几行（`Worn` 是 null）。变异（`target/hv/mut-debt.py`）：C# 把版本 2 当成不认的格式 → 那一份被拒、测试红。
+
 **准星线**（2026-12-21，`f9d6900`；`crates/sim-ffi/src/lib.rs`、`unity/Assets/BoomSquad/AimGuide.cs`（新）/ `SimNative.cs` / `SimMatch.cs` /
 `WormDrawer.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：Unity 壳里开发窗口那条瞄准虚线（`draw.rs`）的对应物。
 Rust 那边只多一个导出 `sim_dir(steps, out Vec2)`（瞄准角 → `trig::dir`，炮弹初速度用的那一个；`Angle::from_steps` 取模，负数 / 超过一圈
@@ -3181,7 +3188,8 @@ HUD 的第三块。`Hud.Over` = `IsOver`，`Hud.Winner` = 收场之后还有虫�
 `Nobody`，开局那行成了 `over=0`，测试抓到（"the game is still on"）。验了的：`TestCSharpHudNamesTheWinner` 先红在 0 行带 `over=`
 的 hud，绿时核开局 `over=-`、收场那行的 `over=` 等于冒烟 `winner=` 的那个数、`game over   team N wins` 那一行；三条 HUD 测试 +
 `TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟再多六行）+ `TestUnityShellCompiles` 绿。
-跳过的：没在编辑器里看过（本机没 Unity）；平局那条（`game over   draw`）没有冒烟走到过；变异脚本没写。
+跳过的：没在编辑器里看过（本机没 Unity）；平局那条（`game over   draw`）没有冒烟走到过。变异脚本 2026-12-21 补上（`target/hv/mut-debt.py`：
+赢的那队报错一队 → 红在 `over=1` 想要 `over=0`；`Over` 永远 false → 红在 `over=-`）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
