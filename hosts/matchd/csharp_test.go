@@ -395,6 +395,60 @@ func TestCSharpHotSeatMapsKeys(t *testing.T) {
 	}
 }
 
+// 对手那一队没有人按键：轮到它的时候，`HotSeat.AutoPass` 过了 N 个 tick（冒烟 `-autopass N`）就替它发一帧 EndTurn，不用等
+// 它的 1,800 tick 超时（上一条测试里本地席位开火之后要等 2,000 多个 tick 才轮回）。核对：正好两次（对手的第 2、第 4 回合）、
+// 都是席位 1；第一次在开火之后，本地席位拿回回合（Move x=1 那一帧）是在它之后 60–300 个 tick（结束回合之后至少 Settling
+// 60 tick 才换手）；第二次在本地回车之后 119–300 个 tick（Settling 60 + 对手的第 60 个能输入的 tick）；键盘的帧还是那 19 帧（替对手发的那一帧
+// 不走键盘那一路）；收场时是第 5 回合、轮到本地席位。
+func TestCSharpHotSeatPassesTheOpponentsTurn(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat", "7", "-autopass", "60").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat -autopass: %v\n%s", err, out)
+	}
+	pass := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+auto-pass seat (\d+) EndTurn`).FindAllStringSubmatch(string(out), -1)
+	if len(pass) != 2 {
+		t.Fatalf("the opponent's turn was passed %d time(s), want 2 (turns 2 and 4):\n%s", len(pass), out)
+	}
+	if pass[0][2] != "1" || pass[1][2] != "1" {
+		t.Fatalf("the turn was passed for seat %s / %s, want seat 1 both times:\n%s", pass[0][2], pass[1][2], out)
+	}
+	first, _ := strconv.Atoi(pass[0][1])
+	second, _ := strconv.Atoi(pass[1][1])
+	post := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+Move x=1\s+client\s+hotseat\s+tick (\d+)\s+Move x=0\s+client\s+hotseat\s+tick (\d+)\s+EndTurn`).
+		FindStringSubmatch(string(out))
+	if post == nil {
+		t.Fatalf("the C# hot-seat smoke did not resume the local seat after the shot:\n%s", out)
+	}
+	resume, _ := strconv.Atoi(post[1])
+	enter, _ := strconv.Atoi(post[3])
+	if first <= 121 || resume-first < 60 || resume-first > 300 {
+		t.Fatalf("the first pass came at tick %d and seat 0 got the turn back at %d, want the pass after the shot and the handover 60-300 ticks later:\n%s",
+			first, resume, out)
+	}
+	if second-enter < 119 || second-enter > 300 {
+		t.Fatalf("the second pass came %d ticks after the local EndTurn (tick %d), want 119-300:\n%s", second-enter, enter, out)
+	}
+	if n := len(regexp.MustCompile(`client\s+hotseat\s+tick \d+\s+(Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllString(string(out), -1)); n != 19 {
+		t.Fatalf("the C# hot-seat smoke sent %d keyboard frames, want 19 (the same script as without -autopass):\n%s", n, out)
+	}
+	done := regexp.MustCompile(`client\s+hotseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+)`).FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# hot-seat smoke did not finish:\n%s", out)
+	}
+	if done[2] != "21" || done[4] != "5" {
+		t.Fatalf("the hot-seat run ended at frames=%s turns=%s, want 21 / 5 (19 keyboard frames + 2 passes; turn 5 is seat 0's again):\n%s",
+			done[2], done[4], out)
+	}
+	// 钉住整局（哈希是第一次跑出来的数，没有第二份实现可以对）。
+	if want := "client   hotseat  done seed=7 ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5"; !strings.Contains(string(out), want) {
+		t.Fatalf("the hot-seat run with -autopass changed; want %q:\n%s", want, out)
+	}
+}
+
 // 同一件事对着真的 apid + PostgreSQL（只在本机跑，CI 的 Windows 列没有库）：`GET /v1/matches` 的第一行是刚打完的
 // 这一局、状态 settled；`GET /v1/profile` 的局数是 1（和 bot 打的一局不动等级分）；`GET /v1/replay` 拿到的录像和
 // battled 落盘的那份一样长。结算和落盘在收场之后一会儿才到，客户端要等一等再问 —— 先等到 settled 再读战绩，

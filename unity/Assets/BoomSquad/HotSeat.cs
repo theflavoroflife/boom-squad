@@ -61,9 +61,40 @@ namespace BoomSquad
         // 最多 15 帧：走 + 瞄 + 9 个数字 + 跳 ×2 + 开火 + 结束回合。
         public const int MaxFrames = 15;
 
-        // 上一次 `Poll` 发出的帧（只有前 `Count` 个有效）。调用方原样交给 `SimMatch.Step`。
+        // 上一次 `Poll` / `AutoPass` 发出的帧（只有前 `Count` 个有效）。调用方原样交给 `SimMatch.Step`。
         public SimInput[] Frames { get; } = new SimInput[MaxFrames];
         public int Count { get; private set; }
+
+        // 对手那一队没有人按键：轮到它之后过这么多 tick 就替它结束回合（0 = 不替，等它 turn_ticks 超时 —— 本地开局
+        // 1,800 tick，30 秒）。结束回合之后还要 Settling 至少 60 tick 才换手，所以 60 等于"对手每回合停两秒"。
+        public int AutoPassAfter { get; set; } = 60;
+        int waiting;
+
+        // 轮不到本地席位时替对手结束回合：别的席位能输入了就数着，数满 `AutoPassAfter` 发一帧它的 EndTurn
+        // （结算中 / 轮到本地时把数的清零，下次从它自己的回合开头数）。返回这一 tick 的帧数（0 或 1，帧在 `Frames`）。
+        public int AutoPass(SimMatch match, byte slot, byte seats)
+        {
+            Count = 0;
+            byte other = byte.MaxValue;
+            for (byte s = 0; s < seats; s++)
+            {
+                if (s != slot && match.AcceptsInput(s))
+                {
+                    other = s;
+                    break;
+                }
+            }
+            if (other == byte.MaxValue || AutoPassAfter <= 0)
+            {
+                waiting = 0;
+                return 0;
+            }
+            if (++waiting < AutoPassAfter)
+                return 0;
+            waiting = 0;
+            Add(match.Tick, other, Intent.EndTurn);
+            return 1;
+        }
 
         // 读一次键盘，返回这一 tick 要送进 sim 的帧数（帧在 `Frames`）。
         public int Poll(SimMatch match, byte slot, Keys keys)

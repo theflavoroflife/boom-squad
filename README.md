@@ -515,6 +515,13 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 weapon= walk= phase=`，收场一行 `client   hotseat  done seed=7 ticks=2207 frames=19 hash=0x… turns=4`；自己的断言不成立就
 `client   FAIL` 退出 1。
 
+**对手的回合自动结束**（2026-12-21 起）：热座里对手那一队没有人按键，轮到它时原来要等满 1,800 tick（30 秒）才换手。
+`HotSeat.AutoPass(match, slot, seats)`：轮不到本地席位时，别的席位能输入了就数着，数满 `AutoPassAfter`（默认 60）发一帧
+它的 `EndTurn`（结算中 / 轮到本地时清零，下次从它自己回合的开头数）；`AutoPassAfter = 0` 不替。键盘那一路（`Poll`）不受影响
+—— 替对手发的那一帧不是按键变出来的。冒烟 `-hotseat 7 -autopass 60`：同一份按键表打一局，替对手结束回合的那一帧单独一行
+`client   hotseat  tick 286  auto-pass seat 1 EndTurn`（对手的第 2、第 4 回合各一次），轮回本地从第 2087 tick 提前到第 346 tick，
+收场 `ticks=586 frames=21 … turns=5`。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -530,8 +537,9 @@ weapon= walk= phase=`，收场一行 `client   hotseat  done seed=7 ticks=2207 f
   **热座的入口**（2026-12-21）：勾了 `hotSeat`（没填录像）也不联机 —— `Start` 本地开一局（`hotSeatSeed`，默认 7），`Update` 按
   真实时间攒 tick（`hotSeatTicksPerSecond`，默认 60 = 开发窗口的节奏），每个 tick `ReadKeys(Input.GetKey / GetKeyDown)` →
   `Seat.Poll(Local, 0, …)` → `Local.Step`，"刚按下"只算这一帧的第一个 tick（一次性动作一次按键只发一次）；每帧
-  `terrain.Sync(Local, 这一步里挖出来的矩形, false)`、`worms.Sync(Local)`（谁都不戴装饰物）；左上角那一行是
-  `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加一行键位。
+  `terrain.Sync(Local, 这一步里挖出来的矩形, false)`、`worms.Sync(Local)`（谁都不戴装饰物）；轮到对手时
+  `Seat.AutoPass(Local, 0, 这局有几方)` 过了 `hotSeatAutoPassTicks`（默认 60；0 = 不替）个 tick 替它结束回合；左上角那一行是
+  `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加 `(settling)` / `(opponent's turn, passed automatically)` 加一行键位。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
@@ -591,7 +599,10 @@ C# 把内容块从"戴着什么"前面切出来、用同一份内容开局，放
 （第 2087 tick）先 `Move x=1`、下一 tick `Move x=0`、再两 tick `EndTurn`，收场 `turns=4`（1 本地开火 → 2 对手超时 → 3 本地结束回合 →
 4 对手）（先红：`-hotseat` 是未知参数）。收场的哈希 `0xd7decdd381a6d138` 是第一次跑出来的数，没有第二份实现可以对（Go 这边
 没有"喂帧给 wasm"的入口），它钉住的是"同样的按键 → 同样的局"。`TestUnityShellCompiles` 先红（替身没有 `Input` / `KeyCode`），
-替身补上这两个之后绿。
+替身补上这两个之后绿。`TestCSharpHotSeatPassesTheOpponentsTurn` —— `-hotseat 7 -autopass 60`：正好两次、都是席位 1；第一次
+（第 286 tick）之后 60 tick 本地拿回回合（结束回合之后 Settling 至少 60 tick 才换手），第二次在本地回车之后 119 tick（Settling 60 +
+对手的第 60 个能输入的 tick）；键盘的帧还是 19 帧；收场 `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`（先红：`-autopass`
+是未知参数）。`TestUnityShellCompiles` 照常绿（`AutoPass` 没用到新的 UnityEngine API）。
 
 没验的：热座在编辑器里**没按过一个键**（没装 Unity）—— 键名（`KeyCode.LeftArrow` / `Alpha1` / `Return` …）、`Input.GetKey` /
 `GetKeyDown` 的签名是照手册写的替身，60 Hz 的手感、按住 ↑ 转多快、一次性动作会不会重复发，都没试过；`HotSeat` 的那条测试

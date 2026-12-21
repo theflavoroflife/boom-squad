@@ -18,7 +18,8 @@ namespace BoomSquad
     // 喂的是 `session.Match` + `RoomClient.CarvedThisFrame`，这一路喂的是 `player.Match` + `ReplayPlayer.CarvedThisFrame`。
     //
     // 勾了 `hotSeat`（没填录像）也不联机：本地开一局（`SimMatch.LocalSpec`），键盘照 sim-dev 的映射变成帧（`HotSeat`），
-    // 每个 tick 读一次、step 一次，不要服务端。画画的两个组件喂的是这一局的 `Match` + 这一步里挖出来的矩形。
+    // 每个 tick 读一次、step 一次，不要服务端。轮到对手时没有人按键：`HotSeat.AutoPass` 过了 `hotSeatAutoPassTicks`
+    // 个 tick 替它结束回合。画画的两个组件喂的是这一局的 `Match` + 这一步里挖出来的矩形。
     //
     // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试只拿一个 UnityEngine 替身
     // 把它编一遍（`TestUnityShellCompiles`）；它能编的依据是用的都是十年没变过的 API（CreatePrimitive /
@@ -45,6 +46,8 @@ namespace BoomSquad
         [SerializeField] ulong hotSeatSeed = 7;
         [Tooltip("每秒走多少 tick（sim-dev 是 60：一个回合 1800 tick = 30 秒）。")]
         [SerializeField] float hotSeatTicksPerSecond = 60f;
+        [Tooltip("轮到对手时过多少 tick 替它结束回合（对手没有人按键）。0 = 不替，等它 30 秒超时。")]
+        [SerializeField] int hotSeatAutoPassTicks = 60;
 
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
@@ -56,6 +59,8 @@ namespace BoomSquad
         // 热座那一路（`hotSeat` 勾了才有）：这一局和读键盘的；另外两路它们是 null。
         public SimMatch Local { get; private set; }
         public HotSeat Seat { get; private set; }
+        // 热座这一局有几方（`SimSpec.Teams`）：替对手结束回合时要找的是哪一方能输入。
+        byte hotSeats;
         // 这一步里挖出来的地形（每帧清一次，交给 `TerrainPainter`）。
         readonly List<TerrainRect> carvedThisFrame = new List<TerrainRect>();
         // 没凑够一个 tick 的零头（按真实时间攒）。
@@ -81,7 +86,9 @@ namespace BoomSquad
                 {
                     TurnView t = Local.Turn;
                     return "Hot-seat  tick " + Local.Tick + "  turn " + t.Index + "  worm " + t.Worm + "  aim " + t.Aim +
-                        "  power " + t.Power + "  weapon " + t.Weapon + (Local.IsOver ? "  over" : Local.AcceptsInput(0) ? "" : "  (waiting)") +
+                        "  power " + t.Power + "  weapon " + t.Weapon + (Local.IsOver ? "  over" : Local.AcceptsInput(0) ? ""
+                            : Local.Worm(t.Worm).Team == 0 ? "  (settling)"
+                            : "  (opponent's turn" + (hotSeatAutoPassTicks > 0 ? ", passed automatically)" : ")")) +
                         "\n←→ walk   ↑↓ aim (Shift ×8)   X/Z power   1–9 weapon   J jump   B backflip   Space fire   Enter end turn";
                 }
                 if (Session == null)
@@ -121,8 +128,10 @@ namespace BoomSquad
             }
             if (hotSeat)
             {
-                Local = new SimMatch(SimMatch.LocalSpec(hotSeatSeed), hotSeatSeed);
-                Seat = new HotSeat();
+                SimSpec spec = SimMatch.LocalSpec(hotSeatSeed);
+                Local = new SimMatch(spec, hotSeatSeed);
+                Seat = new HotSeat { AutoPassAfter = hotSeatAutoPassTicks };
+                hotSeats = spec.Teams;
                 Debug.Log("hotseat   seed " + hotSeatSeed + " map " + Local.MapBounds.X1 + "x" + Local.MapBounds.Y1);
                 return;
             }
@@ -181,6 +190,8 @@ namespace BoomSquad
                 for (int i = 0; i < steps && !Local.IsOver; i++)
                 {
                     int n = Seat.Poll(Local, 0, new Keys(held, i == 0 ? pressed : HotKey.None));
+                    if (n == 0)
+                        n = Seat.AutoPass(Local, 0, hotSeats); // 轮到对手：没有人按键，过一会儿替它结束回合
                     Local.Step(Seat.Frames, n);
                     for (int e = 0; e < Local.EventCount; e++)
                         if (Local.EventKind(e) == Wire.EvTerrainCarved)

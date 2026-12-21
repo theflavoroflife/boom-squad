@@ -13,7 +13,7 @@ using BoomSquad;
 //
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
 //      NetBridgeSmoke -play-replay recording.wrpl
-//      NetBridgeSmoke -hotseat 7
+//      NetBridgeSmoke -hotseat 7 [-autopass 60]
 //
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
@@ -34,7 +34,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -49,6 +49,7 @@ internal static class NetBridgeSmoke
                 case "-play-replay": playReplay = args[i + 1]; break;
                 case "-hats": hats = args[i + 1]; break;
                 case "-hotseat": hotSeat = args[i + 1]; break;
+                case "-autopass": autoPass = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -88,11 +89,17 @@ internal static class NetBridgeSmoke
                 Console.Error.WriteLine("netsmoke: -hotseat wants a seed, got \"" + hotSeat + "\"");
                 return 2;
             }
-            return HotSeatRun(seed);
+            int passAfter = 0;
+            if (autoPass != null && (!int.TryParse(autoPass, out passAfter) || passAfter < 0))
+            {
+                Console.Error.WriteLine("netsmoke: -autopass wants a number of ticks, got \"" + autoPass + "\"");
+                return 2;
+            }
+            return HotSeatRun(seed, passAfter);
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS]]");
             return 2;
         }
 
@@ -322,12 +329,17 @@ internal static class NetBridgeSmoke
     //
     //   按键表：1–3 按着 →（走）；6–7 按着 ↑；9–10 按着 Shift+↓；12–13 按着 X；15–16 按着 Shift+Z；18 敲 3；19 敲 5；20 敲 1；
     //           22 敲 J；40 敲 B；120 敲空格；之后一直按着 →、130 再敲空格 / 回车 / J（开火后的 Resolving / Settling 和对手的
-    //           回合里这些都不该变成帧）；轮回本地席位（对手 1800 tick 超时）时先发一帧 Move x=1，下一 tick 松开一帧 0，
-    //           再过两 tick 敲回车结束回合，然后停。
-    static int HotSeatRun(ulong seed)
+    //           回合里这些都不该变成帧）；轮回本地席位时先发一帧 Move x=1，下一 tick 松开一帧 0，再过两 tick 敲回车结束回合，
+    //           然后多走 120 tick 停。
+    //   `-autopass N`（默认 0 = 关）：轮到对手时 `HotSeat.AutoPass` 过了 N 个 tick 替它结束回合（一帧它的 EndTurn，单独一行
+    //           `auto-pass seat S EndTurn`），不用等它 1800 tick 超时；这时回车之后再多走 240 tick（对手的第 4 回合也被替掉、
+    //           第 5 回合轮回本地），收场要是第 5 回合。
+    static int HotSeatRun(ulong seed, int autoPassAfter)
     {
-        var match = new SimMatch(SimMatch.LocalSpec(seed), seed);
+        SimSpec spec = SimMatch.LocalSpec(seed);
+        var match = new SimMatch(spec, seed);
         var seat = new HotSeat();
+        seat.AutoPassAfter = autoPassAfter;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // 开局状态刻意是 Settling（state.rs：于是"开局"和"换手"走同一条路）：先空走一步，第 1 tick 起才是第一个 Aiming 回合。
         match.Step(seat.Frames, 0);
@@ -339,6 +351,7 @@ internal static class NetBridgeSmoke
         if (turn.Index != 1 || turn.Aim != (worm.Facing < 0 ? 640 : 896) || turn.Power != 32768 || !match.AcceptsInput(0))
             return Fail("the first turn does not look the way turn.rs says (turn " + turn.Index + " aim " + turn.Aim + " power " + turn.Power + ")");
         int frames = 0, resume = -1;
+        int after = autoPassAfter > 0 ? 240 : 120; // 回合 3 回车之后走到哪儿停
         uint tick;
         for (tick = match.Tick; tick < 6000; tick++)
         {
@@ -385,14 +398,23 @@ internal static class NetBridgeSmoke
             if (tick == 121 && match.AcceptsInput(0))
                 return Fail("the Fire at tick 120 did not leave Aiming (seat 0 still accepts input at tick 121)");
             // 回车之后先 Settling（至少 60 tick，等尘埃落定）才换手：多走一截再看回合数（对手的回合有 1800 tick，走不出去）。
-            if (resume >= 0 && tick == (uint)(resume + 120))
+            if (resume >= 0 && tick == (uint)(resume + after))
                 break;
             int n = seat.Poll(match, 0, new Keys(held, pressed));
+            if (n == 0)
+                n = seat.AutoPass(match, 0, spec.Teams);
             for (int i = 0; i < n; i++)
             {
                 SimInput f = seat.Frames[i];
                 if (f.Tick != tick)
                     return Fail("a frame for tick " + f.Tick + " came out at tick " + tick);
+                if (f.Slot != 0)
+                {
+                    // 替对手发的那一帧（`AutoPass`）：键盘那一路永远只有席位 0 的帧。
+                    Console.WriteLine("client   hotseat  tick {0}  auto-pass seat {1} {2}", f.Tick, f.Slot, f.Kind);
+                    frames++;
+                    continue;
+                }
                 string args = f.Kind == Intent.Move || f.Kind == Intent.Jump ? " x=" + f.X
                     : f.Kind == Intent.Aim ? " angle=" + f.Angle + " power=" + f.Power
                     : f.Kind == Intent.UseItem ? " weapon=" + f.Weapon : "";
@@ -403,9 +425,12 @@ internal static class NetBridgeSmoke
         }
         if (resume < 0)
             return Fail("seat 0 never got the turn back within " + tick + " ticks");
-        // 回车结束了本地的回合：现在轮到对手（回合 1 本地开火 → 2 对手超时 → 3 本地结束回合 → 4 对手），本地席位一帧也不该发。
-        if (match.Turn.Index != 4 || match.AcceptsInput(0))
-            return Fail("after EndTurn the turn is " + match.Turn.Index + " and seat 0 accepts input: " + match.AcceptsInput(0) + ", want turn 4 and no");
+        // 回车结束了本地的回合：不替对手结束时现在轮到对手（回合 1 本地开火 → 2 对手超时 → 3 本地结束回合 → 4 对手），本地席位
+        // 不该能输入；替对手结束时第 4 回合也被替掉了，第 5 回合轮回本地。
+        uint wantTurn = autoPassAfter > 0 ? 5u : 4u;
+        bool wantAccepts = autoPassAfter > 0;
+        if (match.Turn.Index != wantTurn || match.AcceptsInput(0) != wantAccepts)
+            return Fail("after EndTurn the turn is " + match.Turn.Index + " and seat 0 accepts input: " + match.AcceptsInput(0) + ", want turn " + wantTurn + " and " + wantAccepts);
         Console.WriteLine("client   hotseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} ({5:F1}s)",
             seed, match.Tick, frames, match.StateHash(), match.Turn.Index, clock.Elapsed.TotalSeconds);
         return 0;
