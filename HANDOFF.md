@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**sim-dev 拿录像回来看（`--fetch-replay`）**（`995166a`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**装饰物戴上（`--wear` / `POST /v1/cosmetic/wear`）**（`679f40e`）：
+   买了之后戴上的服务端一半 + 三个客户端：戴的存成第二个 bitset `player_cosmetic.worn`（迁移 008），只能戴已有的（404
+   `not owned` / `no such cosmetic`），种类 = id 第一个 `_` 前面那截（帽子 / 墓碑 / 皮肤）每种只戴一件、再戴一件就是换；
+   apid `POST /v1/cosmetic/wear?id=ID` / `GET /v1/cosmetic/worn`（一行一个 id）；roomnet `wear` / `worn`；sim-dev
+   `--wear ID --name NAME` 打 `-- wearing hat_crown, grave_cross`、`--shop` 里正戴着的标 `worn`；C# `GateClient.Worn / Wear`，
+   冒烟 `-api` 最后打 `client   worn 1 hat_party` / `client   wearing hat_party grave_cross`。先红后绿（econ 1 条 PG、apid 8 行、
+   roomnet 1 条、sim-dev 5 条、C# 替身 apid 那条），变异 `target/hv/mut-csharp-wear.py` 两条全红；本机端到端 `target/hv/wear-e2e.sh`
+   对着真 gated + apid + PG 戴、换、被拒、中文都对。**戴着的还没带进房间**（对手眼里看不见）—— 下一刀。
+   再前面是 **sim-dev 拿录像回来看（`--fetch-replay`）**（`995166a`）：
    `sim-dev --fetch-replay BATTLE --name NAME [-o FILE]`：登录、`roomnet::fetch_replay`（`GET /v1/replay?battle=…`，带会话）
    把 `.wrpl` 的字节原样拿回来（`request()` 拆出 `request_raw()`，`\r\n\r\n` 在字节里找）、写进 `<battle>.wrpl`（或 `-o FILE`）、
    打 `-- saved … (N bytes); opening it`、交给 `--replay` 那条路打开。对局号在解析参数时就要是 `^[A-Za-z0-9_-]{1,64}$`
@@ -78,7 +86,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -542,6 +550,12 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`479b444`（交接：sim-dev 拿录像回来看，和 `995166a` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 112 次运行，run id 50738097627）：闸表作业 05:49:12→06:03:22Z（14 分 10 秒）；`go test` 那一步到 05:56:02，matchd 342.5 /
+  battled 78.0 / botworker 26.2 / taskqueue 17.9 秒；`-race` 那一步到 05:58:03，worms 9.4 / battled 72.9 / taskqueue 19.4 /
+  botworker 21.6 秒，没有报告；闸表 45 条 05:58:19→06:03:17Z（4 分 58 秒），第 45 条 `bot-noise`：8,705 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0x2d10330d754ae72d` ≠ 第 41 条的 `0x0f1f38b8966a35f1`；Windows 列 05:49:07→05:53:48Z（4 分 41 秒）、
+  Apple 124 秒、Linux 121 秒、wasm 34 秒、fmt + clippy 20 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`1fd2892`（交接：C# 客户端读商城目录、买东西，和 `ba80f4b` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 111 次运行，run id 50735061677）：闸表作业 05:25:18→05:38:47Z（13 分 29 秒）；`go test` 那一步到 05:31:46，matchd 321.1 /
   battled 71.6 / botworker 23.9 / taskqueue 18.9 秒；`-race` 那一步到 05:33:33，worms 8.8 / battled 68.2 / taskqueue 19.6 /
@@ -2126,6 +2140,33 @@ matchd（`-api` 结算、bot 1 秒后补位））：一局 37 秒打完（1951 t
 （登录 + HTTP + 文件，由端到端盖着）；窗口打开之后的操作和 `--replay` 一样、没有再看；`-o` 指向写不进去的地方那条
 （退出码 2）只在代码里、没跑过。
 
+**装饰物戴上（`--wear` / `POST /v1/cosmetic/wear`）**（2026-12-21，`679f40e`，`svc/econ/cosmetic.go`（`WearCosmetic` / `Worn` /
+`ErrNotOwned` / `ErrNoSuchCosmetic` / `clearBit`）、`svc/pgschema/schema/008_cosmetic_worn.sql`、`hosts/apid/main.go`（两条接口、
+`economy` 接口多两个方法）、`crates/roomnet/src/matchq.rs`（`wear` / `worn` / `id_lines`）、`crates/sim-dev/src/{main,shop}.rs`、
+`crates/loc/src/lib.rs`（`DevShopWorn` / `DevWearing`、用法）、`unity/Assets/BoomSquad/GateClient.cs`（`Worn` / `Wear` / `Ids`）、
+`README.md`「装饰物」「开发窗口里看商城、买东西、戴上」「Unity 场景里的壳」）：买了之后**戴上**的服务端一半 + 三个客户端。
+戴的存成第二个 bitset `player_cosmetic.worn`（迁移 008；bit 下标同 `owned`），**只能戴已有的**（`ErrNotOwned` → 404
+`not owned`；id 不在表里 → `ErrNoSuchCosmetic` → 404 `no such cosmetic`；少了 `id` → 400），一个 id 的**种类**是第一个 `_`
+前面那截（`hat` / `grave` / `skin`），每种只戴一件 —— 再戴同种的一件就是把原先那件换下来，别种的不动；`WearCosmetic` 在一个
+事务里 `INSERT … ON CONFLICT DO NOTHING` + `SELECT … FOR UPDATE` + 清同种的位 + 置这一位，不动 `owned`。apid：
+`POST /v1/cosmetic/wear?id=ID`（200 戴着的一览，一行一个 id）、`GET /v1/cosmetic/worn`。roomnet：`wear` / `worn` 只用 std，
+`id_lines()` 解析一行一个 id（空正文 = 空一览），非 200 是带原文的 Protocol 错。sim-dev：`--wear ID --name NAME` 打
+`-- wearing hat_crown, grave_cross`（中文 `-- 戴着 hat_crown、grave_cross`），`--shop` 里正戴着的标 `worn`、有但没戴的 `owned`，
+和 `--shop` / `--buy` / 打局的旗子互斥。C#：`GateClient.Worn(session)` / `Wear(session, id)`；冒烟 `-api` 最后打 `client   worn N …`、
+把刚买的那件戴上 `client   wearing …`（没买成也没有已有的就 `client   wearing nothing: nothing is owned`）。先红后绿：
+econ `TestWearCosmetic`（PG：买三件 → 戴 → 换 → `Cosmetics` 还是三件）、apid 表 8 行、roomnet
+`wear_and_worn_are_one_id_per_line_or_the_refusal`、sim-dev 参数 4 种坏法 + `--shop` 的 `worn` 标记 + `wearing` 两种语言、C# 替身
+apid 那条先红在缺 `Worn` / `Wear`（编译错），绿后期望 `client   worn 1 hat_party` / `client   wearing hat_party grave_cross` 和
+第 7 / 8 次请求的路径；真 apid + PG 那条（本机）新账号买不起 → `client   worn 0` / `nothing is owned`。变异
+`target/hv/mut-csharp-wear.py` 两条全红（戴已有的而不是刚买的、`Worn` 回空）。本机端到端 `target/hv/wear-e2e.sh`（真 gated +
+真 apid（本地 PG、dev 内购换成 1040 金币））：`--wear skin_gold` → `answered 404: not owned` 退 2、`--wear nope` → 404
+`no such cosmetic` 退 2、`--wear hat_party` → `-- wearing hat_party`、再 `grave_cross` → `hat_party, grave_cross`、再 `hat_crown` →
+`hat_crown, grave_cross`（帽子换掉）、再戴一次 `hat_crown` 不变、`--shop` 里 `hat_party  … owned` 另两件 `worn`、curl
+`/v1/cosmetic/worn` = `hat_crown grave_cross` 而 `/v1/cosmetics` 还是三件、不带 id → `id is required`、中文 `-- 戴着
+hat_crown、grave_cross` / 目录 `戴着` / `已拥有`、apid 日志 `cosmetic player=1 wear=…`。跳过的：`shop::run` 的 `--wear` 分支
+没有单元测试（登录 + HTTP，由端到端盖着）；`clearBit` 越过字节长度只顺带；两个玩家同时戴同一行的 `FOR UPDATE` 只在代码里、
+没做过并发测试；**戴着的装饰物还没带进房间**（Welcome / 对手眼里看不见，录像里也没有）—— 这是下一刀。
+
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
 `hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
@@ -2657,8 +2698,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
 2. ~~客户端界面~~ ✅ 只读部分：`sim-dev --match --name` 显示钱包 / 等级分 / 装饰物和一局的差值；
-   ✅ 控制台里看商城、买东西：`sim-dev --shop` / `--buy ID`（2026-12-21，本机对着真 apid + 本地 PG 看到过）
-   （窗口里的商店界面、换装饰物没做）
+   ✅ 控制台里看商城、买东西、戴上：`sim-dev --shop` / `--buy ID` / `--wear ID`（2026-12-21，本机对着真 apid + 本地 PG 看到过）
+   （换装饰物的服务端 + 控制台有了（`POST /v1/cosmetic/wear`）；窗口里的商店界面、戴着的在场景里看得见没做）
 3. ~~Steam 登录平台~~ ✅ 服务端那一半：`gated -steam-key -steam-appid`，只在假 Steam API 上测过；
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
@@ -3053,7 +3094,9 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
-- **窗口里的商店界面、换装饰物**（M6 的 UI；控制台里 `--shop` / `--buy` 已有，Unity 的商店界面读 `GET /v1/catalog`）
+- **把戴着的装饰物带进房间**：`player_cosmetic.worn` 有了，但 Welcome / 对手眼里 / 录像里都还没有它（局里怎么显示是 M6 的 UI）
+- **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
+  `GateClient.Wear / Worn` 已有）
 - **欠下的验证**：见 §5
 
 本机验证了两种录像格式。第 38 条闸删掉源文件后复放到 `0xa05b4a39e402e6dd`，
