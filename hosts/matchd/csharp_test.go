@@ -459,6 +459,38 @@ func TestCSharpHudCountsDownTheTurn(t *testing.T) {
 	}
 }
 
+// 收场（`Hud.Winner`：`IsOver` 之后还有虫子活着的那一队，同归于尽是 `Nobody`）：hud 行末尾多一段 `over=队号`（没收场 / 平局 `over=-`），
+// 收场那一行的 `over=` 要等于收场那一行 `winner=` 的那个数；`Lines()` 的最后一行换成 `game over   team N wins`。
+func TestCSharpHudNamesTheWinner(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7: %v\n%s", err, out)
+	}
+	hud := regexp.MustCompile(`client\s+botseat\s+tick (\d+)\s+hud .* on=(\S+) over=(\S+)`).FindAllStringSubmatch(string(out), -1)
+	if len(hud) < 3 {
+		t.Fatalf("the C# bot-seat smoke printed %d hud lines with over=, want at least 3:\n%s", len(hud), out)
+	}
+	done := regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=\d+ frames=\d+ hash=0x[0-9a-f]{16} turns=\d+ winner=(-?\d+)`).
+		FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# bot-seat smoke did not finish:\n%s", out)
+	}
+	if hud[0][3] != "-" {
+		t.Fatalf("the hud at tick 1 is %q, want over=- (the game is still on)", hud[0][0])
+	}
+	last := hud[len(hud)-1]
+	if last[3] != done[1] {
+		t.Fatalf("the last hud line is %q, want over=%s (the winner the smoke named)", last[0], done[1])
+	}
+	if !strings.Contains(string(out), "client   hudlines  game over   team "+done[1]+" wins") {
+		t.Fatalf("the C# smoke did not print the game-over line for team %s:\n%s", done[1], out)
+	}
+}
+
 // 装饰物 id → 场景里画成什么（`Hats.Of`）：形状看前缀、颜色看字节和，和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据；
 // 名册 → 一席一段的表（`Hats.Table`）按席位号放（一队一格，四队就是四格）、席位号超出队数的丢掉、没出现的席位是空的。冒烟 `-hats` 不联机，只算这几行
 // （Unity 那半 —— `WormDrawer` 按这张表给每队的球加几何体 —— 只有 `TestUnityShellCompiles` 编一遍）。

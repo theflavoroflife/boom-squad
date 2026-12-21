@@ -24,6 +24,9 @@ namespace BoomSquad
         public byte OnTurn { get; private set; }
         // 回合那一行：第几个回合、相位、瞄准相位还剩几秒、瞄准角、力度。
         public Clock Turn { get; private set; }
+        // 收场了没有、谁赢了（收场之后还有虫子活着的那一队；同归于尽是 `Nobody`；没收场时 `Winner` 也是 `Nobody`）。
+        public bool Over { get; private set; }
+        public byte Winner { get; private set; }
 
         public struct Clock
         {
@@ -57,6 +60,20 @@ namespace BoomSquad
             hud.Teams = teams;
             hud.Turn = ReadClock(match);
             hud.OnTurn = Nobody;
+            hud.Over = match.IsOver;
+            hud.Winner = Nobody;
+            if (hud.Over)
+            {
+                // 收场之后至多一队还有活虫：找到的那一队就是赢家（和 sim 的 `advance_turn` 同一条判据）；一支都没有是同归于尽，留 Nobody。
+                for (int i = 0; i < teams.Length; i++)
+                {
+                    if (teams[i].Alive > 0)
+                    {
+                        hud.Winner = (byte)i;
+                        break;
+                    }
+                }
+            }
             for (byte i = 0; i < teams.Length; i++)
             {
                 if (match.AcceptsInput(i))
@@ -105,7 +122,7 @@ namespace BoomSquad
                 " left=" + (c.Timed ? c.SecondsLeft + "s" : "-") + " aim=" + c.AimDegrees + " power=" + c.PowerPercent;
         }
 
-        // `0=200/2 1=200/2 on=0`：每队 `队号=血/活着几只`，轮到谁 `on=队号`（没人 `on=-`）。
+        // `0=200/2 1=200/2 on=0 over=-`：每队 `队号=血/活着几只`，轮到谁 `on=队号`（没人 `on=-`），收场 `over=赢的队号`（没收场 / 平局 `over=-`）。
         public string Describe()
         {
             var sb = new StringBuilder();
@@ -116,19 +133,23 @@ namespace BoomSquad
                 sb.Append(Teams[i].Index).Append('=').Append(Teams[i].Hp).Append('/').Append(Teams[i].Alive);
             }
             sb.Append(" on=").Append(OnTurn == Nobody ? "-" : OnTurn.ToString());
+            sb.Append(" over=").Append(Winner == Nobody ? "-" : Winner.ToString());
             return sb.ToString();
         }
 
-        // OnGUI 的几行：一队一行 `team 0   200 hp   2 worms   < on turn`（轮不到的最后那一段没有），最后一行是回合
-        // `turn 3   weapon 1   29 s left   aim 45°   power 50%`（不计时时中间那一段是 `no clock`）。
+        // OnGUI 的几行：一队一行 `team 0   200 hp   2 worms   < on turn`（轮不到的最后那一段没有），然后是回合
+        // `turn 3   weapon 1   29 s left   aim 45°   power 50%`（不计时时中间那一段是 `no clock`），收场之后再多一行
+        // `game over   team 0 wins`（平局 `game over   draw`）。
         public string[] Lines()
         {
-            var lines = new string[Teams.Length + 1];
+            var lines = new string[Teams.Length + 1 + (Over ? 1 : 0)];
             for (int i = 0; i < Teams.Length; i++)
                 lines[i] = "team " + Teams[i].Index + "   " + Teams[i].Hp + " hp   " + Teams[i].Alive + (Teams[i].Alive == 1 ? " worm" : " worms") +
                     (OnTurn == Teams[i].Index ? "   < on turn" : "");
             lines[Teams.Length] = "turn " + Turn.Index + "   weapon " + Turn.Weapon + "   " +
                 (Turn.Timed ? Turn.SecondsLeft + " s left" : "no clock") + "   aim " + Turn.AimDegrees + "°   power " + Turn.PowerPercent + "%";
+            if (Over)
+                lines[Teams.Length + 1] = Winner == Nobody ? "game over   draw" : "game over   team " + Winner + " wins";
             return lines;
         }
     }

@@ -814,6 +814,9 @@ internal static class NetBridgeSmoke
             return Fail("GameOver named winner " + winner);
         Console.WriteLine("client   botseat  tick {0}  hud {1}", match.Tick, Hud.Read(match).Describe());
         Console.WriteLine("client   botseat  tick {0}  turn {1}", match.Tick, Hud.Read(match).DescribeTurn());
+        // 收场之后 OnGUI 会画的几行（`Hud.Lines()`，一队一行 + 回合那一行 + 收场那一行）。
+        foreach (string line in Hud.Read(match).Lines())
+            Console.WriteLine("client   hudlines  {0}", line);
 
         // 放一遍：新的 SimMatch，从 tick 0 起每 tick 只喂日志里属于这个 tick 的帧。
         var again = new SimMatch(spec, seed);

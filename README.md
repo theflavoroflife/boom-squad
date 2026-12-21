@@ -599,6 +599,11 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 （收场那一行 `phase=4 … left=-`），开头另有六行定死的 `client   hudclock  ticks=31 … left=30s` / `ticks=60 … left=29s` / `ticks=1799 … left=1s` /
 `unlimited … left=-` / `settling … left=-`；`TestCSharpHudCountsDownTheTurn` 核这六行和那三行（两处变异各红一次：向下取整、收场后还计时）。
 
+**收场**（同一天起）：`Hud.Over`（= `IsOver`）、`Hud.Winner`（收场之后还有虫子活着的那一队，同归于尽和没收场都是 `Nobody`）；
+`Describe()` 行末多一段 `over=队号`（没收场 / 平局 `over=-`），`Lines()` 收场之后多一行 `game over   team 0 wins`（平局 `game over   draw`）。
+冒烟收场之后把 `Lines()` 逐行打成 `client   hudlines  …`；`TestCSharpHudNamesTheWinner` 核开局 `over=-`、收场那行的 `over=` 等于冒烟
+`winner=` 的那个数、`game over` 那一行。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
