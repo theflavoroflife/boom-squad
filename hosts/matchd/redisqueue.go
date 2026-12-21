@@ -17,16 +17,20 @@ import (
 //	match-queue          有序集合：成员是账号，分是排队序号（谁先来谁在前）
 //	match-queue:since    哈希：账号 → 从什么时候开始等（微秒）
 //	match-queue:session  哈希：账号 → 会话（十六进制）
+//	match-queue:mmr      哈希：账号 → 等级分（排队时问 apid 问到的；没问的没有这一格）
 //	match-queue:seq      计数器：下一个排队序号
 //	match-queue:room     计数器：下一个房间号（几个撮合器共用，所以不重号）
 //	match-results        流：开好的局的结果；每个 matchd 各自从流里读，不消费组
 //
 // 排队、离队、凑一局各是一段 Lua：几个撮合器同时动手的时候，一个人只会被
-// 凑进一局、一个房间号只发一次。
+// 凑进一局、一个房间号只发一次。凑一局分两步：先看一眼整条队、在 Go 里按
+// `pick` 挑人（和进程内的队同一个策略），再让 Lua **按账号**把这几个恰好拿走 ——
+// 有一个已经被别的撮合器拿走了就一个也不拿，回来重看一遍。
 const (
 	queueKey     = "match-queue"
 	sinceKey     = "match-queue:since"
 	sessionKey   = "match-queue:session"
+	mmrKey       = "match-queue:mmr"
 	seqKey       = "match-queue:seq"
 	roomKey      = "match-queue:room"
 	resultStream = "match-results"
@@ -41,31 +45,24 @@ local seq = redis.call('INCR', KEYS[4])
 redis.call('ZADD', KEYS[1], seq, ARGV[1])
 redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
 redis.call('HSET', KEYS[3], ARGV[1], ARGV[3])
+if ARGV[4] ~= '0' then redis.call('HSET', KEYS[5], ARGV[1], ARGV[4]) end
 return 1
 `)
 
-// takeScript 回 {}（没人能凑）或 {房间号, 账号, 开始等的微秒, 会话十六进制, …}。
+// takeScript 的 ARGV 是要拿走的账号。回 {}（有人已经不在队里了：一个也没拿）或
+// {房间号, 会话十六进制, …}（和 ARGV 一一对应；没有会话的是空串）。
 var takeScript = redis.NewScript(`
-local n = redis.call('ZCARD', KEYS[1])
-local seats, fillAfter, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-local take = 0
-if n >= seats then
-  take = seats
-elseif n > 0 and fillAfter > 0 then
-  local head = redis.call('ZRANGE', KEYS[1], 0, 0)
-  if now - tonumber(redis.call('HGET', KEYS[2], head[1])) >= fillAfter then take = n end
+for _, id in ipairs(ARGV) do
+  if not redis.call('ZSCORE', KEYS[1], id) then return {} end
 end
-if take == 0 then return {} end
 local out = {redis.call('INCR', KEYS[4])}
-local ids = redis.call('ZRANGE', KEYS[1], 0, take - 1)
-for i, id in ipairs(ids) do
-  out[#out + 1] = id
-  out[#out + 1] = redis.call('HGET', KEYS[2], id)
+for _, id in ipairs(ARGV) do
   out[#out + 1] = redis.call('HGET', KEYS[3], id) or ''
 end
-redis.call('ZREMRANGEBYRANK', KEYS[1], 0, take - 1)
-redis.call('HDEL', KEYS[2], unpack(ids))
-redis.call('HDEL', KEYS[3], unpack(ids))
+redis.call('ZREM', KEYS[1], unpack(ARGV))
+redis.call('HDEL', KEYS[2], unpack(ARGV))
+redis.call('HDEL', KEYS[3], unpack(ARGV))
+redis.call('HDEL', KEYS[5], unpack(ARGV))
 return out
 `)
 
@@ -78,8 +75,8 @@ var _ line = (*redisLine)(nil)
 
 func (l *redisLine) Join(e entry) error {
 	ok, err := joinScript.Run(context.Background(), l.rdb,
-		[]string{queueKey, sinceKey, sessionKey, seqKey},
-		strconv.FormatUint(e.account, 10), e.since.UnixMicro(), hex.EncodeToString(e.session)).Int()
+		[]string{queueKey, sinceKey, sessionKey, seqKey, mmrKey},
+		strconv.FormatUint(e.account, 10), e.since.UnixMicro(), hex.EncodeToString(e.session), strconv.Itoa(e.mmr)).Int()
 	if err != nil {
 		return err
 	}
@@ -97,47 +94,86 @@ func (l *redisLine) Leave(account uint64) error {
 	pipe.ZRem(ctx, queueKey, id)
 	pipe.HDel(ctx, sinceKey, id)
 	pipe.HDel(ctx, sessionKey, id)
+	pipe.HDel(ctx, mmrKey, id)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+// snapshot 是整条队此刻的样子，按排队先后。
+func (l *redisLine) snapshot(ctx context.Context) ([]entry, error) {
+	ids, err := l.rdb.ZRange(ctx, queueKey, 0, -1).Result()
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	sinces, err := l.rdb.HMGet(ctx, sinceKey, ids...).Result()
+	if err != nil {
+		return nil, err
+	}
+	mmrs, err := l.rdb.HMGet(ctx, mmrKey, ids...).Result()
+	if err != nil {
+		return nil, err
+	}
+	q := make([]entry, 0, len(ids))
+	for i, id := range ids {
+		account, err := strconv.ParseUint(id, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		since, err := strconv.ParseInt(luaString(sinces[i]), 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		var mmr int
+		if mmrs[i] != nil {
+			if mmr, err = strconv.Atoi(luaString(mmrs[i])); err != nil {
+				return nil, err
+			}
+		}
+		q = append(q, entry{account: account, since: time.UnixMicro(since), mmr: mmr})
+	}
+	return q, nil
 }
 
 func (l *redisLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint64, []entry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
 	defer cancel()
-	raw, err := takeScript.Run(ctx, l.rdb, []string{queueKey, sinceKey, sessionKey, roomKey},
-		seats, fillAfter.Microseconds(), now.UnixMicro()).Result()
-	if err != nil {
-		return 0, nil, err
-	}
-	flat, _ := raw.([]interface{})
-	if len(flat) == 0 {
-		return 0, nil, nil
-	}
-	room, err := strconv.ParseUint(luaString(flat[0]), 10, 64)
-	if err != nil {
-		return 0, nil, err
-	}
-	group := make([]entry, 0, (len(flat)-1)/3)
-	for i := 1; i+2 < len(flat); i += 3 {
-		account, err := strconv.ParseUint(luaString(flat[i]), 10, 64)
+	for attempt := 0; attempt < 5; attempt++ {
+		q, err := l.snapshot(ctx)
 		if err != nil {
 			return 0, nil, err
 		}
-		since, err := strconv.ParseInt(luaString(flat[i+1]), 10, 64)
+		group := pick(q, seats, fillAfter, now)
+		if len(group) == 0 {
+			return 0, nil, nil
+		}
+		ids := make([]interface{}, len(group))
+		for i, e := range group {
+			ids[i] = strconv.FormatUint(e.account, 10)
+		}
+		raw, err := takeScript.Run(ctx, l.rdb, []string{queueKey, sinceKey, sessionKey, roomKey, mmrKey}, ids...).Result()
 		if err != nil {
 			return 0, nil, err
 		}
-		// 没有会话（-dev）存的是空串：回来还得是 nil，不是空的 []byte ——
-		// 开房的那个看的是"有没有会话"（`Seat.Session != nil`）。
-		var session []byte
-		if s := luaString(flat[i+2]); s != "" {
-			if session, err = hex.DecodeString(s); err != nil {
-				return 0, nil, err
+		flat, _ := raw.([]interface{})
+		if len(flat) == 0 {
+			continue // 看上的某人已经被别的撮合器拿走了：重看一遍
+		}
+		room, err := strconv.ParseUint(luaString(flat[0]), 10, 64)
+		if err != nil {
+			return 0, nil, err
+		}
+		for i := range group {
+			// 没有会话（-dev）存的是空串：回来还得是 nil，不是空的 []byte ——
+			// 开房的那个看的是"有没有会话"（`Seat.Session != nil`）。
+			if s := luaString(flat[1+i]); s != "" {
+				if group[i].session, err = hex.DecodeString(s); err != nil {
+					return 0, nil, err
+				}
 			}
 		}
-		group = append(group, entry{account: account, session: session, since: time.UnixMicro(since)})
+		return room, group, nil
 	}
-	return room, group, nil
+	return 0, nil, errors.New("the queue changed under this matcher five times in a row")
 }
 
 // luaString 把 Lua 数组里的一格变成字符串：整数回的是 int64，字符串回的是 string。

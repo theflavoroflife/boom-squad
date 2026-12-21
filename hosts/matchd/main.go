@@ -411,7 +411,8 @@ func main() {
 		"the service credential (gated -gen-service-token): bot tickets in the account mode, "+
 			"and -battle opens rooms only for a matcher that presents it")
 	api := flag.String("api", "",
-		"apid's address: record each battle there and have the room settle it (empty = no settlement)")
+		"apid's address: record each battle there and have the room settle it (empty = no settlement); "+
+			"also where a queueing player's rating comes from (GET /v1/profile) — close ratings pair first")
 	queueURL := flag.String("queue", "",
 		"redis://host:port: keep the queue in Redis so that several matchd share it (empty = in this process)")
 	shutdownGrace := flag.Duration("shutdown-grace", 30*time.Second,
@@ -542,6 +543,11 @@ func main() {
 	}
 	m := NewMatcher(*seats, *fillAfter, l.open)
 	m.logf = logf
+	if *api != "" {
+		// 有人排队就问 apid 他的等级分：撮合按分数相近优先（`pick`）；没给 -api（-dev）谁的等级分都不知道，
+		// 还是先来后到。
+		m.rating = ratingFrom(*api)
+	}
 	if *queueURL != "" {
 		opts, err := redis.ParseURL(*queueURL)
 		if err != nil {
@@ -721,7 +727,11 @@ func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate st
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	logf("queue    account %d waiting", account)
+	if m.rating != nil {
+		logf("queue    account %d waiting (mmr %d)", account, wt.mmr)
+	} else {
+		logf("queue    account %d waiting", account)
+	}
 	select {
 	case res := <-wt.done:
 		if res.err != nil {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"math"
+	"sort"
 	"sync"
 	"time"
 )
@@ -35,12 +37,23 @@ type OpenFunc func(room uint64, seats []Seat) ([]Assignment, error)
 // 自己和自己打 —— 而 gate 会给两个席位都签票，房间没有任何理由拒绝。
 var ErrDuplicate = errors.New("this account is already in the queue")
 
-// entry 是排队里的一个人：从什么时候开始等。
+// entry 是排队里的一个人：从什么时候开始等、他的等级分（0 = 不知道：`-dev` 模式、或者 apid 没答上来 ——
+// 不知道的人和谁都合得来，见 `pick`）。
 type entry struct {
 	account uint64
 	session []byte
 	since   time.Time
+	mmr     int
 }
+
+// RatingFunc 给出一个排队者的等级分（matchd 问的是 apid 的 `GET /v1/profile`，带这个人的会话）。
+type RatingFunc func(account uint64, session []byte) (int, error)
+
+// 等级分差在窗口里的两个人才算同伴；窗口随排在最前面的那个人等的时间变宽（等得越久越愿意将就）。
+const (
+	mmrWindow    = 200
+	mmrPerSecond = 100
+)
 
 type result struct {
 	a   Assignment
@@ -49,6 +62,7 @@ type result struct {
 
 type waiter struct {
 	account uint64
+	mmr     int         // 排队时问到的等级分（0 = 不知道）：只是给日志看的
 	done    chan result // 容量 1：投递方不等接收方
 	taken   bool        // 已经被 `Take` 拿去开房：收场时不给他 503，他的结果照常送来
 }
@@ -79,9 +93,9 @@ type delivery struct {
 	r       result
 }
 
-// Matcher 是撮合的全部策略：凑满一局，或者等够了就用 bot 填。
+// Matcher 是撮合的全部策略：凑满一局（等级分相近的优先，见 `pick`），或者等够了就用 bot 填。
 //
-// 它没有 MMR、没有组队、没有模式 —— 先有能凑一局的东西（这一刀刻意
+// 它没有组队、没有模式 —— 先有能凑一局的东西（这一刀刻意
 // 不做的那张表）。
 type Matcher struct {
 	seats     int
@@ -91,6 +105,7 @@ type Matcher struct {
 	logf      func(string, ...any)
 	line      line
 	mail      mailbox
+	rating    RatingFunc // nil = 不问，谁的等级分都不知道
 
 	mu       sync.Mutex
 	stopping bool               // 收场开始了（`Stop`）：不再凑新的局、不再收排队的人
@@ -126,7 +141,17 @@ func (m *Matcher) Stop() {
 }
 
 // Enqueue 排队。返回的 waiter 上会来**恰好一个**结果。`session` 见 `Seat`。
+//
+// 排队的人的等级分在这时问一次（不持锁：那是一次 HTTP）。问不到不是不能玩 —— 按不知道处理，
+// 他和谁都合得来。
 func (m *Matcher) Enqueue(account uint64, session []byte) (*waiter, error) {
+	var mmr int
+	if m.rating != nil {
+		var err error
+		if mmr, err = m.rating(account, session); err != nil {
+			m.logf("queue    account %d: no rating (%v); it will match anyone", account, err)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopping {
@@ -135,10 +160,10 @@ func (m *Matcher) Enqueue(account uint64, session []byte) (*waiter, error) {
 	if _, dup := m.waiting[account]; dup {
 		return nil, ErrDuplicate
 	}
-	if err := m.line.Join(entry{account: account, session: session, since: m.now()}); err != nil {
+	if err := m.line.Join(entry{account: account, session: session, since: m.now(), mmr: mmr}); err != nil {
 		return nil, err
 	}
-	w := &waiter{account: account, done: make(chan result, 1)}
+	w := &waiter{account: account, mmr: mmr, done: make(chan result, 1)}
 	m.waiting[account] = w
 	return w, nil
 }
@@ -275,18 +300,67 @@ func (l *memLine) Leave(account uint64) error {
 }
 
 func (l *memLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint64, []entry, error) {
-	n := 0
-	switch {
-	case len(l.queue) >= seats:
-		n = seats
-	case len(l.queue) > 0 && fillAfter > 0 && now.Sub(l.queue[0].since) >= fillAfter:
-		n = len(l.queue)
-	default:
+	group := pick(l.queue, seats, fillAfter, now)
+	if len(group) == 0 {
 		return 0, nil, nil
 	}
-	group := append([]entry(nil), l.queue[:n]...)
-	l.queue = l.queue[n:]
+	chosen := make(map[uint64]bool, len(group))
+	for _, e := range group {
+		chosen[e.account] = true
+	}
+	var rest []entry
+	for _, e := range l.queue {
+		if !chosen[e.account] {
+			rest = append(rest, e)
+		}
+	}
+	l.queue = rest
 	room := l.nextRoom
 	l.nextRoom++
 	return room, group, nil
+}
+
+// pick 是撮合的策略本身（进程内的队和 Redis 里的队共用它）：排在最前面的那个人当锚 —— 他等得最久，
+// 他等的时间决定他愿意和差多少分的人一局（`mmrWindow` 起步、每秒宽 `mmrPerSecond`）；合得来的人按
+// 分数差从小到大挑。凑不满一局、锚也没等够 `fillAfter`：谁也不动（回空）。等级分不知道的（0）
+// 和谁都合得来，那样就是先来后到 —— `-dev` 模式下和从前一模一样。
+//
+// 只看锚和别人的差，不看被挑中的人彼此的差：锚 1000、窗口 300 的时候 700 和 1300 都合得来，
+// 他们俩差 600。先这样：三个以上真人同时排队的情形现在本来就少。
+func pick(q []entry, seats int, fillAfter time.Duration, now time.Time) []entry {
+	if len(q) == 0 {
+		return nil
+	}
+	head := q[0]
+	window := mmrWindow + mmrPerSecond*int(now.Sub(head.since)/time.Second)
+	near := make([]entry, 0, len(q)-1)
+	for _, e := range q[1:] {
+		if e.mmr == 0 || head.mmr == 0 || abs(e.mmr-head.mmr) <= window {
+			near = append(near, e)
+		}
+	}
+	if len(near)+1 < seats && (fillAfter <= 0 || now.Sub(head.since) < fillAfter) {
+		return nil
+	}
+	// 稳定排序：分数差一样的（或者都不知道的）保持先来后到。
+	sort.SliceStable(near, func(i, j int) bool { return distance(head, near[i]) < distance(head, near[j]) })
+	if len(near) > seats-1 {
+		near = near[:seats-1]
+	}
+	return append([]entry{head}, near...)
+}
+
+// distance 是两个人等级分的差；有一个不知道就是"说不清"，排在所有知道的人后面。
+func distance(a, b entry) int {
+	if a.mmr == 0 || b.mmr == 0 {
+		return math.MaxInt
+	}
+	return abs(a.mmr - b.mmr)
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
