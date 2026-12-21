@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端读商城目录、买东西**（`ba80f4b`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**sim-dev 拿录像回来看（`--fetch-replay`）**（`995166a`）：
+   `sim-dev --fetch-replay BATTLE --name NAME [-o FILE]`：登录、`roomnet::fetch_replay`（`GET /v1/replay?battle=…`，带会话）
+   把 `.wrpl` 的字节原样拿回来（`request()` 拆出 `request_raw()`，`\r\n\r\n` 在字节里找）、写进 `<battle>.wrpl`（或 `-o FILE`）、
+   打 `-- saved … (N bytes); opening it`、交给 `--replay` 那条路打开。对局号在解析参数时就要是 `^[A-Za-z0-9_-]{1,64}$`
+   （它拼成文件名）、要 `--name`、和 `--match` / `--connect` / `--replay` / `--shop` 互斥。先红后绿：roomnet 1 条、sim-dev 2 条
+   （参数那 8 种坏法；原因就是用法时用法只打一遍 —— 之前 `--shop` 不带 `--name` 这类错都打两遍）；本机端到端
+   `target/hv/fetch-e2e.sh` 对着真 gated + apid + matchd 打一局（1951 tick、528 字节）再拿回来，和 matchd 落盘的逐字节相同；
+   `nope` / 别人的局 404 退 2。坑：`apid` 要带和 matchd 同一个 `-service-token` 文件，否则 matchd 开局那一步 401、队列 503。
+   再前面是 **C# 客户端读商城目录、买东西**（`ba80f4b`）：
    `GateClient.Catalog(session)`（`GET /v1/catalog` → `CatalogItem[]`）和 `GateClient.Buy(session, id, key)`（带 `Idempotency-Key`
    的 `POST /v1/cosmetic/buy?id=…` → `Wallet`；402 / 409 / 404 是 `GateRefusedException`）；冒烟 `NetBridgeSmoke -api` 打完之后
    打目录、买第一件还没有的。替身 apid 那条（CI 的 Windows 列）先红在 "did not print client   catalog 2 items"，绿后期望四行
@@ -70,7 +78,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -534,6 +542,18 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`1fd2892`（交接：C# 客户端读商城目录、买东西，和 `ba80f4b` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 111 次运行，run id 50735061677）：闸表作业 05:25:18→05:38:47Z（13 分 29 秒）；`go test` 那一步到 05:31:46，matchd 321.1 /
+  battled 71.6 / botworker 23.9 / taskqueue 18.9 秒；`-race` 那一步到 05:33:33，worms 8.8 / battled 68.2 / taskqueue 19.6 /
+  botworker 19.7 秒，没有报告；闸表 45 条 05:33:48→05:38:42Z（4 分 54 秒），第 45 条 `bot-noise`：8,411 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0x231e658909bb6979` ≠ 第 41 条的 `0x3da86366aa063e5b`；Windows 列 05:25:14→05:29:47Z（4 分 33 秒）、
+  Apple 125 秒、Linux 116 秒、wasm 34 秒、fmt + clippy 21 秒、矩阵 4 秒。
+- **2026-12-21（UTC），`9a793b8`（交接：商城目录接口 + 开发窗口里能看能买，和 `11357c4` 同一次推送）在 GitHub Actions 上全绿**
+  （7 个作业，第 110 次运行，run id 50734034387）：闸表作业 05:17:15→05:31:17Z（14 分 02 秒）；`go test` 那一步到 05:24:02，
+  matchd 345.7 / battled 78.1 / botworker 28.2 / taskqueue 18.9 秒；`-race` 那一步到 05:26:01，worms 9.3 / battled 71.9 /
+  taskqueue 20.4 / botworker 21.3 秒，没有报告；闸表 45 条 05:26:17→05:31:15Z（4 分 58 秒），第 45 条 `bot-noise`：8,783 tick、
+  席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0xa821f916151e7cbb` ≠ `0x2b28be4c11e1d003`；Windows 列 05:17:10→05:21:32Z（4 分 22 秒）、
+  Apple 115 秒、Linux 74 秒、wasm 43 秒、fmt + clippy 19 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`bc79647`（交接：bot 的手抖接到联机，和 `a55fb90` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 109 次运行，run id 50730915097）：闸表作业 04:51:04→05:03:47Z（12 分 43 秒）；`go test` 那一步到 04:57:01，matchd 294.2 /
   battled 64.8 / botworker 18.4 / taskqueue 18.8 秒；`-race` 那一步到 04:58:37，worms 8.5 / battled 64.2 / taskqueue 18.9 /
@@ -2082,6 +2102,29 @@ sim-dev 多了 `--shop --name`（抬头：地址、几件、手上的金币；�
 冒烟把 owned 打成 `-`、钱包两栏对调）；第一版里两条写得不对（删掉整句让 `try` 变成 `if` 的身体 → 编译错，算"红得不对"），
 改成改名字。跳过的：回答里没有钱包行 / `duplicate` 那条 C# 路径没有测试（替身不回那种回答）；场景里的商店界面没画
 （要 Unity 编辑器）；真 apid 那条买成的路只在 sim-dev 那一刀验过（C# 这边新账号只能是 402）。
+
+**sim-dev 拿录像回来看（`--fetch-replay`）**（2026-12-21，`995166a`，`crates/roomnet/src/{lib,matchq}.rs`（`fetch_replay`、
+`request_raw`）、`crates/sim-dev/src/{main,replay_fetch}.rs`、`crates/loc/src/lib.rs`（`DevReplaySaved` / `DevReplayBadId`、用法两种
+语言）、`README.md`「录像」「开发窗口里拿一局的录像回来看」）：`roomcli -fetch-replay` 的窗口版。`sim-dev --fetch-replay
+BATTLE --name NAME [-o FILE]`：以 `--name` 在 gate 登录，`roomnet::fetch_replay`（`GET /v1/replay?battle=…`，带会话）把
+`.wrpl` 的字节原样拿回来 —— `request()` 拆成 `request_raw()`（`\r\n\r\n` 在字节里找，正文不经过 `from_utf8_lossy`）和一层
+文本包装；写进 `<battle>.wrpl`（或 `-o FILE`），打 `-- saved FILE (N bytes); opening it`，然后交给 `replay_view::run`
+（和 `--replay` 同一条路、同一个退出码）。不是自己的局 / 没有这一局 404、apid 连不上、写不进文件都是退 2、原话打出来。
+对局号在解析参数时就查 `^[A-Za-z0-9_-]{1,64}$`（它拼成文件名）、要 `--name`、和 `--match` / `--connect` / `--replay` /
+`--shop` 互斥、`-o` 只跟它走。先红后绿：roomnet `fetch_replay_returns_the_bytes_or_the_refusal`（红在"找不到函数"；假 apid
+回正文里带 `\r\n\r\n` 的二进制 → 字节一个不差、路径和会话带对、404 带原话）、sim-dev
+`fetch_replay_needs_a_name_and_a_safe_battle_id`（8 种坏法）、`the_file_is_the_battle_name_unless_told_otherwise`；顺手修了
+"原因就是用法时用法打两遍"（`complaint()`，先红后绿，变异 `target/hv/mut-fetch-usage.py` 一条红）—— 这之前所有互斥 /
+少 `--name` 的错都把用法打两遍。本机端到端 `target/hv/fetch-e2e.sh`（真 gated + 真 apid（本地 PG、`-record-dir`）+ 真
+matchd（`-api` 结算、bot 1 秒后补位））：一局 37 秒打完（1951 tick、20 帧、528 字节、`0xadce564c7cfb7121`、席位 1 赢、结算
++10 金币），`--fetch-replay … -o fetched.wrpl` 打 `-- saved … (528 bytes); opening it` 后窗口打开（15 秒后杀掉，退出码 124），
+`cmp` 和 matchd 落盘的 `b1797831741-1-f24794188a00.wrpl` 逐字节相同；`nope` → `answered 404: no such battle` 退 2；换成
+`stranger-…` 登录要同一局 → 同一句 404 退 2；`a/b` → `a/b: a battle id is 1..64 of [A-Za-z0-9_-]` 退 2；不带 `--name` →
+用法（现在只打一遍）退 2；中文 `-- 已存到 ….wrpl（528 字节）；打开看`；apid 关掉 → `由于目标计算机积极拒绝… (os error
+10061)` 退 2。第一遍跑红在 matchd 开局那一步 `api: start …: 401 Unauthorized a service credential is required`（队列把人拒成
+503）：`apid` 要带 `-service-token`（和 matchd 同一个文件），脚本补上了。跳过的：`replay_fetch::run` 本身没有单元测试
+（登录 + HTTP + 文件，由端到端盖着）；窗口打开之后的操作和 `--replay` 一样、没有再看；`-o` 指向写不进去的地方那条
+（退出码 2）只在代码里、没跑过。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
