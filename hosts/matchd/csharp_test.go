@@ -502,6 +502,40 @@ func TestCSharpHotSeatOpponentIsTheBot(t *testing.T) {
 	}
 }
 
+// 热座里两个人共用一个键盘（冒烟 `-hotseat 7 -two-humans 1`，`BoomSquadRunner` 勾 `hotSeatTwoHumans` 那条路的形状）：轮到谁，
+// 同一套按键就是谁的 —— 对手的回合里按键表的帧是席位 1 的（`client   hotseat  tick T  keys seat 1 <意图> …`），没有人替它结束
+// 回合（没有 `auto-pass` 行）；本地席位开火之后照样拿回回合（冒烟自己查）；收场的帧数 = 席位 0 的键盘帧 + 席位 1 的键盘帧。
+// **不钉哈希**：按键表是给席位 0 的回合写的，对手的回合里它按出来的东西没有第二份实现可以对。
+func TestCSharpHotSeatTwoHumansShareTheKeyboard(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat", "7", "-two-humans", "1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat -two-humans 1: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "auto-pass") {
+		t.Fatalf("seat 1 was passed for while a second player had the keyboard:\n%s", out)
+	}
+	them := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+keys seat 1 (Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllStringSubmatch(string(out), -1)
+	if len(them) == 0 {
+		t.Fatalf("the second player never sent a frame during seat 1's turn:\n%s", out)
+	}
+	done := regexp.MustCompile(`client\s+hotseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+) two-humans=1`).
+		FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# hot-seat smoke did not finish with two humans:\n%s", out)
+	}
+	mine := regexp.MustCompile(`client\s+hotseat\s+tick \d+\s+(Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllString(string(out), -1)
+	if done[2] != strconv.Itoa(len(mine)+len(them)) {
+		t.Fatalf("the run counted %s frames, want %d keyboard frames of seat 0 + %d of seat 1:\n%s", done[2], len(mine), len(them), out)
+	}
+	if turns, _ := strconv.Atoi(done[4]); turns < 3 {
+		t.Fatalf("the run ended at turn %s, want at least 3 (seat 0 fires → seat 1 → seat 0 ends its turn → seat 1):\n%s", done[4], out)
+	}
+}
+
 // 两个席位都由原生库里的 bot 打（`BotSeat` → `sim_bot_*` → `bot::seat::Thinker`，和 `bot-match` 同一个 bot）：一局打到
 // GameOver；每次决策都有 `nodes > 0`、决策数不少于回合数；每一帧都是此刻的 tick、都是自己席位的（冒烟里查）；把喂过的帧
 // 原样放一遍哈希一样（`client   botseat  replay hash=… ok`，C# 这一侧的 `a_bot_game_replays_exactly`）。

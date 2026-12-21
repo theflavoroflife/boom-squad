@@ -36,7 +36,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -55,6 +55,7 @@ internal static class NetBridgeSmoke
                 case "-autopass": autoPass = args[i + 1]; break;
                 case "-hotseat-bot": hotSeatBot = args[i + 1]; break;
                 case "-opponent": opponent = args[i + 1]; break;
+                case "-two-humans": twoHumans = args[i + 1]; break;
                 case "-threaded": threaded = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
@@ -128,11 +129,21 @@ internal static class NetBridgeSmoke
                 Console.Error.WriteLine("netsmoke: -opponent knows only \"bot\", got \"" + opponent + "\"");
                 return 2;
             }
-            return HotSeatRun(seed, passAfter, opponent != null);
+            if (twoHumans != null && twoHumans != "0" && twoHumans != "1")
+            {
+                Console.Error.WriteLine("netsmoke: -two-humans wants 0 or 1, got \"" + twoHumans + "\"");
+                return 2;
+            }
+            if (twoHumans == "1" && (opponent != null || passAfter > 0))
+            {
+                Console.Error.WriteLine("netsmoke: -two-humans 1 means a second player has the keyboard: no -opponent bot, no -autopass");
+                return 2;
+            }
+            return HotSeatRun(seed, passAfter, opponent != null, twoHumans == "1");
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED [-threaded 1]]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot | -two-humans 1]] [-hotseat-bot SEED [-threaded 1]] [-seek-check 1]");
             return 2;
         }
 
@@ -370,7 +381,10 @@ internal static class NetBridgeSmoke
 //   `-opponent bot`：对手那一队由原生库里的 bot 打（`BotSeat(1)`，`BoomSquadRunner` 热座那一路的形状）：轮不到席位 0 先问它，
 //           它也没有帧才轮到 `AutoPass`。bot 的帧单独一行 `client   hotseat  tick T  bot seat 1 <意图> …`；回车之后只多走 100 tick
 //           （对手的那个回合走不完），收场时回合在 bot 手里；收场一行多一段 ` opponent=bot decisions=D`。不钉哈希、不钉回合数。
-    static int HotSeatRun(ulong seed, int autoPassAfter, bool opponentBot)
+//   `-two-humans 1`：两个人共用一个键盘（`BoomSquadRunner` 勾 `hotSeatTwoHumans` 那条路的形状）：轮到谁，按键表就是谁的 ——
+//           轮不到席位 0 而席位 1 能输入时 `Poll(match, 1, …)`，它的帧一行 `client   hotseat  tick T  keys seat 1 <意图> …`；
+//           没有 bot、没有 `auto-pass`；收场一行多一段 ` two-humans=1`。不钉哈希（按键表是给席位 0 的回合写的）。
+    static int HotSeatRun(ulong seed, int autoPassAfter, bool opponentBot, bool twoHumans)
     {
         SimSpec spec = SimMatch.LocalSpec(seed);
         var match = new SimMatch(spec, seed);
@@ -438,7 +452,9 @@ internal static class NetBridgeSmoke
             // 回车之后先 Settling（至少 60 tick，等尘埃落定）才换手：多走一截再看回合数（对手的回合有 1800 tick，走不出去）。
             if (resume >= 0 && tick == (uint)(resume + after))
                 break;
-            int n = seat.Poll(match, 0, new Keys(held, pressed));
+            // 两个人共用键盘：轮到谁，按键就是谁的。
+            byte onTurn = twoHumans && !match.AcceptsInput(0) && match.AcceptsInput(1) ? (byte)1 : (byte)0;
+            int n = seat.Poll(match, onTurn, new Keys(held, pressed));
             SimInput[] due = seat.Frames;
             bool fromBot = false;
             if (n == 0 && opponent != null)
@@ -451,7 +467,7 @@ internal static class NetBridgeSmoke
                 if (fromBot)
                     due = opponent.Frames;
             }
-            if (n == 0)
+            if (n == 0 && !twoHumans)
                 n = seat.AutoPass(match, 0, spec.Teams);
             for (int i = 0; i < n; i++)
             {
@@ -466,6 +482,8 @@ internal static class NetBridgeSmoke
                         : f.Kind == Intent.UseItem ? " weapon=" + f.Weapon : "";
                     if (fromBot)
                         Console.WriteLine("client   hotseat  tick {0}  bot seat {1} {2}{3}", f.Tick, f.Slot, f.Kind, botArgs);
+                    else if (twoHumans)
+                        Console.WriteLine("client   hotseat  tick {0}  keys seat {1} {2}{3}", f.Tick, f.Slot, f.Kind, botArgs);
                     else
                         Console.WriteLine("client   hotseat  tick {0}  auto-pass seat {1} {2}", f.Tick, f.Slot, f.Kind);
                     frames++;
@@ -489,7 +507,8 @@ internal static class NetBridgeSmoke
         if (match.Turn.Index != wantTurn || match.AcceptsInput(0) != wantAccepts)
             return Fail("after EndTurn the turn is " + match.Turn.Index + " and seat 0 accepts input: " + match.AcceptsInput(0) + ", want turn " + wantTurn + " and " + wantAccepts);
         Console.WriteLine("client   hotseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4}{5} ({6:F1}s)",
-            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, opponent != null ? " opponent=bot decisions=" + decisions : "", clock.Elapsed.TotalSeconds);
+            seed, match.Tick, frames, match.StateHash(), match.Turn.Index,
+            opponent != null ? " opponent=bot decisions=" + decisions : twoHumans ? " two-humans=1" : "", clock.Elapsed.TotalSeconds);
         if (opponent != null)
             opponent.Dispose();
         return 0;

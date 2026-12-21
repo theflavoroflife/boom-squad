@@ -52,6 +52,8 @@ namespace BoomSquad
         [SerializeField] int hotSeatAutoPassTicks = 60;
         [Tooltip("轮到对手时由原生库里的 bot 替它打（和 bot-match 同一个 bot；想的那一步在线程上，期间画面照刷）。不勾就是上面那个：过一会儿替它结束回合。")]
         [SerializeField] bool hotSeatOpponentBot = true;
+        [Tooltip("两个人共用一个键盘（真正的热座）：轮到对手时同一套按键就是它的。勾了就不起 bot、也不替它结束回合。")]
+        [SerializeField] bool hotSeatTwoHumans;
 
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
@@ -99,6 +101,7 @@ namespace BoomSquad
                         "  power " + t.Power + "  weapon " + t.Weapon + (Local.IsOver ? "  over" : Local.AcceptsInput(0) ? ""
                             : Local.Worm(t.Worm).Team == 0 ? "  (settling)"
                             : "  (opponent's turn" + (Opponent != null ? ", the bot plays it" + (Opponent.Thinking ? " (thinking)" : "") + ")"
+                                : hotSeatTwoHumans ? ", player 2 has the keys)"
                                 : hotSeatAutoPassTicks > 0 ? ", passed automatically)" : ")")) +
                         "\n←→ walk   ↑↓ aim (Shift ×8)   X/Z power   1–9 weapon   J jump   B backflip   Space fire   Enter end turn";
                 }
@@ -142,11 +145,11 @@ namespace BoomSquad
                 SimSpec spec = SimMatch.LocalSpec(hotSeatSeed);
                 Local = new SimMatch(spec, hotSeatSeed);
                 Seat = new HotSeat { AutoPassAfter = hotSeatAutoPassTicks };
-                if (hotSeatOpponentBot)
+                if (hotSeatOpponentBot && !hotSeatTwoHumans)
                     Opponent = new BotSeat(1);
                 hotSeats = spec.Teams;
                 Debug.Log("hotseat   seed " + hotSeatSeed + " map " + Local.MapBounds.X1 + "x" + Local.MapBounds.Y1 +
-                    (Opponent != null ? "  opponent=bot" : ""));
+                    (Opponent != null ? "  opponent=bot" : hotSeatTwoHumans ? "  two-humans" : ""));
                 return;
             }
             Session = new OnlineSession(gate, match, api == "" ? null : api, playerName, Debug.Log);
@@ -244,7 +247,9 @@ namespace BoomSquad
                     }
                     else
                     {
-                        n = Seat.Poll(Local, 0, new Keys(held, i == 0 ? pressed : HotKey.None));
+                        // 两个人共用键盘（`hotSeatTwoHumans`）：轮到谁，按键就是谁的；一个人时按键永远是席位 0 的。
+                        byte onTurn = hotSeatTwoHumans && !Local.AcceptsInput(0) && Local.AcceptsInput(1) ? (byte)1 : (byte)0;
+                        n = Seat.Poll(Local, onTurn, new Keys(held, i == 0 ? pressed : HotKey.None));
                         due = Seat.Frames;
                         if (n == 0 && Opponent != null)
                         {
@@ -257,8 +262,8 @@ namespace BoomSquad
                                 due = Opponent.Frames;
                         }
                     }
-                    if (n == 0)
-                        n = Seat.AutoPass(Local, 0, hotSeats); // 对手不是 bot（或者它这一 tick 没有帧）：过一会儿替它结束回合
+                    if (n == 0 && !hotSeatTwoHumans)
+                        n = Seat.AutoPass(Local, 0, hotSeats); // 对手不是 bot、也不是第二个人（或者 bot 这一 tick 没有帧）：过一会儿替它结束回合
                     Local.Step(due, n);
                     for (int e = 0; e < Local.EventCount; e++)
                         if (Local.EventKind(e) == Wire.EvTerrainCarved)

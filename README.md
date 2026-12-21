@@ -559,6 +559,13 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 `TestCSharpThreadedBotSeatPlaysTheSameGame` 拿它和同步的 `-hotseat-bot 7` 比 ticks / frames / hash / turns / winner / decisions，
 要求一模一样（`ticks=1181 frames=23 hash=0x88dcf6b939e1ec11 turns=7 winner=0 decisions=8`），同步那一遍不许有 `on-thread`。
 
+**两个人共用一个键盘**（2026-12-21 起）：真正的热座 —— `BoomSquadRunner` 勾 `hotSeatTwoHumans`：不起 bot、也不替对手结束
+回合，轮到谁同一套按键就是谁的（`Seat.Poll(Local, 轮到的那一方, …)`，`HotSeat` 本来就没有自己的状态，席位只是帧上的一个数）；
+状态框在对手的回合里是 `(opponent's turn, player 2 has the keys)`。冒烟 `-hotseat 7 -two-humans 1`：同一份按键表，轮不到席位 0
+而席位 1 能输入的那几个 tick 帧是它的（`client   hotseat  tick 227  keys seat 1 Move x=1`），没有 `auto-pass` 行，收场多一段
+` two-humans=1`（seed 7：`ticks=2207 frames=20 … turns=4`，19 帧是席位 0 的、1 帧是席位 1 的）；不钉哈希（按键表是给席位 0 的
+回合写的）。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -582,7 +589,8 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
   `Opponent.Think(Local)` 立刻拿帧；它这一 tick 没有帧才 `Seat.AutoPass(Local, 0, 这局有几方)` 过了 `hotSeatAutoPassTicks`
   （默认 60；0 = 不替）个 tick 替它结束回合；左上角那一行是 `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加
   `(settling)` / `(opponent's turn, the bot plays it)`（想着的时候多一个 `(thinking)`）/ `(opponent's turn, passed automatically)`
-  加一行键位。
+  加一行键位。勾了 `hotSeatTwoHumans`（上面「两个人共用一个键盘」）就不起 bot、也不替它结束回合：轮到谁，同一套按键就是谁的，
+  状态框是 `(opponent's turn, player 2 has the keys)`。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
