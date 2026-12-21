@@ -45,6 +45,9 @@ message StartBattleRequest {
   string abandon_after = 9;
   // 每个席位的 bot：票（hex，不认身份的房间里可以为空）和它是不是从开局就坐着。
   repeated BotSeat bots = 10;
+  // 每个席位开局那刻戴着的装饰物（一席一段、id 用 : 连；空 = 没戴）：battle 把它录进录像
+  // （容器版本 3）。不给 = 没问过，录像是版本 2。
+  repeated string worn = 11;
 }
 
 message BotSeat {

@@ -1,7 +1,7 @@
 //! 录像容器 `.wrpl` —— 一局游戏在磁盘上的样子（OVERVIEW §10、§12）。
 //!
 //! ```text
-//! 录像 = { 开局契约, 地图种子, 内容指纹, 输入帧序列, 期望答案, 可选内容块 }
+//! 录像 = { 开局契约, 地图种子, 内容指纹, 输入帧序列, 期望答案, 可选内容块, 可选"戴着什么"块 }
 //! 一局 20 分钟（72 000 tick）≈ 几 KB
 //! ```
 //!
@@ -35,7 +35,9 @@
 //!
 //! ## 容器版本和 sim 版本是两件事
 //!
-//! [`FORMAT_VER`] 用内建内容，[`FORMAT_WITH_CONTENT`] 在帧后存完整内容块。
+//! [`FORMAT_VER`] 用内建内容，[`FORMAT_WITH_CONTENT`] 在帧后存完整内容块，
+//! [`FORMAT_WITH_WORN`] 再在那之后存一块"每个席位开局那刻戴着什么"（[`WornBlock`]）——
+//! 它只是给人看的元数据，不参与模拟；放在容器里是为了让一份录像自己就能画出那一局的帽子。
 //! [`ReplayHeader::abi_version`] 管的是 sim 的协议版本
 //! （[`crate::SIM_VERSION`]），每次发布都可能动，靠**版本归档**解决
 //! （§16.1：播放器加载录像声明的那个版本的 wasm，**永远不写迁移代码**）。
@@ -62,6 +64,19 @@ pub const FORMAT_VER: u16 = 1;
 
 /// 容器版本 2：版本 1 的布局，帧后附一份完整的 [`Content`]。
 pub const FORMAT_WITH_CONTENT: u16 = 2;
+
+/// 容器版本 3：版本 2 的布局，内容块之后再附一块 [`WornBlock`]（每个席位戴着什么）。
+///
+/// 那一块的长度写在头部 [`ReplayHeader::_reserved`] 的前两个字节里（[`ReplayHeader::worn_len`]），
+/// 读者才能从文件末尾把它切下来；块本身也是自描述的，切下来的那块要用 [`WornBlock::parse`] 再验一遍。
+pub const FORMAT_WITH_WORN: u16 = 3;
+
+/// 一块 [`WornBlock`] 里最多的席位数。
+pub const MAX_WORN_SEATS: usize = 8;
+/// 一个席位最多戴几件。
+pub const MAX_WORN_IDS: usize = 8;
+/// 一个装饰物 id 最长几个字节（和 apid 的 `worn=` 同一个上限）。
+pub const MAX_WORN_ID_LEN: usize = 32;
 
 /// 头部字节数。宿主按它定位第一帧。
 pub const HEADER_BYTES: usize = 128;
@@ -131,7 +146,15 @@ pub struct ReplayHeader {
     /// 现在唯一真的版本闸是 [`abi_version`](Self::abi_version)。
     pub sim_semver: [u8; 16],
     /// 预留。头部总长不变地加字段就从这里取（§9 的"三种扩展情况"第二行）。
+    /// 前两个字节已经用掉了：版本 3 的 [`worn_len`](Self::worn_len)（u16，小端）；其余仍是零。
     pub _reserved: [u8; 32],
+}
+
+impl ReplayHeader {
+    /// 版本 3 末尾那一块（[`WornBlock`]）有多少字节；别的版本是 0。
+    pub fn worn_len(&self) -> usize {
+        u16::from_le_bytes([self._reserved[0], self._reserved[1]]) as usize
+    }
 }
 
 const _: () = assert!(core::mem::size_of::<ReplayHeader>() == HEADER_BYTES);
@@ -175,6 +198,161 @@ pub const SEG_CONTENT: usize = segment("content");
 /// 地形指纹取自哪一段。
 pub const SEG_TERRAIN: usize = segment("terrain");
 
+// ── "戴着什么"那一块（版本 3） ──────────────────────────────────
+
+/// 版本 3 末尾那一块：每个席位开局那刻戴着的装饰物 id。
+///
+/// 布局（全是无符号单字节长度 + UTF-8 字节）：
+///
+/// ```text
+/// u8 seats | 每席：u8 n | 每件：u8 len | len 字节
+/// ```
+///
+/// 它**自描述**：不用头部里那个长度也能从头读到尾，所以读到末尾还剩字节、或者没读完，
+/// 都是坏块。头部里的 [`worn_len`](ReplayHeader::worn_len) 只是让读者知道从文件末尾切多少。
+/// 不分配：读者拿着切片一路走。
+#[derive(Clone, Copy, Debug)]
+pub struct WornBlock<'a> {
+    bytes: &'a [u8],
+    seats: u8,
+}
+
+impl<'a> WornBlock<'a> {
+    /// 解一块。席位数、件数、id 长度、id 的字符（`A-Z a-z 0-9 _ -`）、刚好读完，缺一不可。
+    pub fn parse(bytes: &'a [u8]) -> Result<WornBlock<'a>, ReplayError> {
+        let bad = |at: usize| ReplayError::new(ReplayErrorKind::WornBlock, bytes.len() as u64, at as u64);
+        let Some((&seats, rest)) = bytes.split_first() else {
+            return Err(bad(0));
+        };
+        if seats as usize > MAX_WORN_SEATS {
+            return Err(bad(0));
+        }
+        let mut at = 1;
+        let mut rest = rest;
+        for _ in 0..seats {
+            let Some((&n, r)) = rest.split_first() else {
+                return Err(bad(at));
+            };
+            at += 1;
+            rest = r;
+            if n as usize > MAX_WORN_IDS {
+                return Err(bad(at - 1));
+            }
+            for _ in 0..n {
+                let Some((&len, r)) = rest.split_first() else {
+                    return Err(bad(at));
+                };
+                at += 1;
+                rest = r;
+                if len == 0 || len as usize > MAX_WORN_ID_LEN {
+                    return Err(bad(at - 1));
+                }
+                let (id, r) = rest.split_at_checked(len as usize).ok_or_else(|| bad(at))?;
+                if !id.iter().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')) {
+                    return Err(bad(at));
+                }
+                at += len as usize;
+                rest = r;
+            }
+        }
+        if !rest.is_empty() {
+            return Err(bad(at));
+        }
+        Ok(WornBlock { bytes, seats })
+    }
+
+    /// 席位数。
+    pub fn seats(&self) -> usize {
+        self.seats as usize
+    }
+
+    /// 第 `seat` 席戴着的 id。越界的席位什么都没戴（bot 的席位也往往如此）。
+    pub fn ids(&self, seat: usize) -> WornIds<'a> {
+        let mut rest = self.bytes.get(1..).unwrap_or(&[]);
+        for _ in 0..seat.min(self.seats as usize) {
+            let Some((&n, r)) = rest.split_first() else { break };
+            rest = r;
+            for _ in 0..n {
+                let Some((&len, r)) = rest.split_first() else { return WornIds { rest: &[], left: 0 } };
+                match r.split_at_checked(len as usize) {
+                    Some((_, r)) => rest = r,
+                    None => return WornIds { rest: &[], left: 0 },
+                }
+            }
+        }
+        let (&left, rest) = match rest.split_first() {
+            Some(x) => x,
+            None => return WornIds { rest: &[], left: 0 },
+        };
+        WornIds { rest, left }
+    }
+}
+
+/// [`WornBlock::ids`] 的迭代器。
+#[derive(Clone, Debug)]
+pub struct WornIds<'a> {
+    rest: &'a [u8],
+    left: u8,
+}
+
+impl<'a> Iterator for WornIds<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.left == 0 {
+            return None;
+        }
+        let (&len, r) = self.rest.split_first()?;
+        let (id, r) = r.split_at_checked(len as usize)?;
+        // `parse` 验过字符都是 ASCII，所以这里不会失败；万一失败就当没有了
+        self.left -= 1;
+        self.rest = r;
+        Some(core::str::from_utf8(id).unwrap_or(""))
+    }
+}
+
+/// 一块 [`WornBlock`] 写出来有多少字节：`worn[seat]` 是那一席的 id。
+pub const fn worn_block_bytes(worn: &[&[&str]]) -> usize {
+    let mut n = 1;
+    let mut seat = 0;
+    while seat < worn.len() {
+        n += 1;
+        let mut i = 0;
+        while i < worn[seat].len() {
+            n += 1 + worn[seat][i].len();
+            i += 1;
+        }
+        seat += 1;
+    }
+    n
+}
+
+/// 把 `worn`（`worn[seat]` = 那一席的 id）写进 `out`，返回写了多少字节。
+/// `out` 不够长、席位数或件数或 id 超限就一个字节都不写、返回 0。
+pub fn encode_worn_block(worn: &[&[&str]], out: &mut [u8]) -> usize {
+    if worn.len() > MAX_WORN_SEATS || out.len() < worn_block_bytes(worn) {
+        return 0;
+    }
+    let ok = |id: &str| !id.is_empty() && id.len() <= MAX_WORN_ID_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if worn.iter().any(|ids| ids.len() > MAX_WORN_IDS || ids.iter().any(|id| !ok(id))) {
+        return 0;
+    }
+    let mut at = 0;
+    out[at] = worn.len() as u8;
+    at += 1;
+    for ids in worn {
+        out[at] = ids.len() as u8;
+        at += 1;
+        for id in ids.iter() {
+            out[at] = id.len() as u8;
+            at += 1;
+            out[at..at + id.len()].copy_from_slice(id.as_bytes());
+            at += id.len();
+        }
+    }
+    at
+}
+
 // ── 错误 ────────────────────────────────────────────────────────
 
 /// 一份录像放不出来的原因。
@@ -208,6 +386,8 @@ pub enum ReplayErrorKind {
     StateHash = 11,
     /// 内容块缺失、出现在错误的版本，或未通过内容校验。
     ContentBlock = 12,
+    /// "戴着什么"那一块缺失（版本 3 却说长 0）或者自己解不开。
+    WornBlock = 13,
 }
 
 impl ReplayErrorKind {
@@ -228,6 +408,7 @@ impl ReplayErrorKind {
             ReplayErrorKind::TerrainHash => "TerrainHash",
             ReplayErrorKind::StateHash => "StateHash",
             ReplayErrorKind::ContentBlock => "ContentBlock",
+            ReplayErrorKind::WornBlock => "WornBlock",
         }
     }
 
@@ -247,13 +428,14 @@ impl ReplayErrorKind {
             10 => ReplayErrorKind::TerrainHash,
             11 => ReplayErrorKind::StateHash,
             12 => ReplayErrorKind::ContentBlock,
+            13 => ReplayErrorKind::WornBlock,
             _ => return None,
         })
     }
 }
 
 /// [`ReplayErrorKind`] 的最大合法值。宿主用它把 1..=N 逐个问一遍。
-pub const MAX_ERROR_KIND: u8 = ReplayErrorKind::ContentBlock as u8;
+pub const MAX_ERROR_KIND: u8 = ReplayErrorKind::WornBlock as u8;
 
 /// 错误 + 两个数。
 ///
@@ -301,12 +483,16 @@ impl ReplayHeader {
                 u32::from_le_bytes(self.magic) as u64,
             ));
         }
-        if !matches!(self.format_ver, FORMAT_VER | FORMAT_WITH_CONTENT) {
+        if !matches!(self.format_ver, FORMAT_VER | FORMAT_WITH_CONTENT | FORMAT_WITH_WORN) {
             return Err(ReplayError::new(
                 ReplayErrorKind::FormatVersion,
-                FORMAT_WITH_CONTENT as u64,
+                FORMAT_WITH_WORN as u64,
                 self.format_ver as u64,
             ));
+        }
+        if self.format_ver == FORMAT_WITH_WORN && self.worn_len() == 0 {
+            // 块至少有一个字节（席位数）。说长 0 的版本 3 是一个写了一半的头部。
+            return Err(ReplayError::new(ReplayErrorKind::WornBlock, 0, 0));
         }
         if self.abi_version != crate::SIM_VERSION {
             return Err(ReplayError::new(
@@ -489,7 +675,8 @@ pub fn replay(
     replay_with_content(h, frames, None, state, scratch, events)
 }
 
-/// 放一份录像。版本 2 必须提供文件末尾的内容块，版本 1 使用内建内容。
+/// 放一份录像。版本 2 / 3 必须提供文件末尾的内容块，版本 1 使用内建内容。
+/// 版本 3 末尾的 [`WornBlock`] 由宿主先切下来（长度在 [`ReplayHeader::worn_len`]），这里不需要它。
 pub fn replay_with_content(
     h: &ReplayHeader,
     frames: &[InputFrame],
@@ -513,7 +700,7 @@ pub fn open_checked(
 ) -> Result<(), ReplayError> {
     h.validate(frames)?;
 
-    let needs_content = h.format_ver == FORMAT_WITH_CONTENT;
+    let needs_content = h.format_ver != FORMAT_VER;
     if needs_content != content.is_some() {
         return Err(ReplayError::new(
             ReplayErrorKind::ContentBlock,

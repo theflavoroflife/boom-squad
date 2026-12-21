@@ -21,6 +21,8 @@ struct Recording {
     header: ReplayHeader,
     frames: Vec<InputFrame>,
     content: Option<Content>,
+    /// 版本 3 末尾那一块：每个席位开局那刻戴着的装饰物 id（版本 1 / 2 是空的）。
+    worn: Vec<Vec<String>>,
 }
 
 impl Recording {
@@ -29,7 +31,21 @@ impl Recording {
             .split_at_checked(HEADER_BYTES)
             .ok_or_else(|| fmt1(Msg::DevReplayHeader.get(lang), &HEADER_BYTES.to_string()))?;
         let header: ReplayHeader = bytemuck::pod_read_unaligned(header);
-        let content = if header.format_ver == replay::FORMAT_WITH_CONTENT {
+        // 版本 3 的最末尾是"戴着什么"那一块：按头部说的长度切下来，再让块自己证明自己解得开。
+        let mut worn = Vec::new();
+        if header.format_ver == replay::FORMAT_WITH_WORN {
+            let n = header.worn_len();
+            let from = body.len().checked_sub(n).ok_or_else(|| {
+                fmt1(Msg::DevReplayContent.get(lang), &n.to_string())
+            })?;
+            let (rest, block) = body.split_at(from);
+            body = rest;
+            let block = replay::WornBlock::parse(block).map_err(replay_error)?;
+            worn = (0..block.seats())
+                .map(|seat| block.ids(seat).map(str::to_string).collect())
+                .collect();
+        }
+        let content = if header.format_ver != replay::FORMAT_VER {
             let size = std::mem::size_of::<Content>();
             let from = body
                 .len()
@@ -59,6 +75,7 @@ impl Recording {
             header,
             frames,
             content,
+            worn,
         })
     }
 
@@ -150,6 +167,21 @@ impl<'a> Playback<'a> {
     }
 }
 
+/// 录像里每个席位戴着什么，一席一行；版本 1 / 2 的录像一块都没有，就一行都不打。
+fn worn_lines(lang: Lang, worn: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for (seat, ids) in worn.iter().enumerate() {
+        let look = if ids.is_empty() {
+            "-".to_string()
+        } else {
+            crate::shop::joined(lang, ids)
+        };
+        out.push_str(&fmt2(Msg::DevReplayWorn.get(lang), &seat.to_string(), &look));
+        out.push('\n');
+    }
+    out
+}
+
 fn replay_error(error: ReplayError) -> String {
     format!(
         "{} ({:#x} / {:#x})",
@@ -184,6 +216,7 @@ fn show(lang: Lang, path: &str) -> Result<(), String> {
     let mut window = Window::new(title, W, H, WindowOptions::default())
         .map_err(|err| format!("{}: {err}", Msg::DevErrOpenWindow.get(lang)))?;
     println!("{}", Msg::DevReplayKeys.get(lang));
+    print!("{}", worn_lines(lang, &recording.worn));
     let end = recording.header.tick_count;
     let mut paused = false;
     let mut speed = 1;
@@ -264,6 +297,37 @@ fn show(lang: Lang, path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use sim::{golden, hash};
+
+    /// 版本 3：内容块之后还有一块"每个席位戴着什么"，从头部说的长度切下来、再验一遍。
+    #[test]
+    fn the_window_reader_reads_what_each_seat_wore() {
+        let worn: [&[&str]; 2] = [&["hat_party", "grave_cross"], &[]];
+        let mut block = [0u8; 64];
+        let n = replay::encode_worn_block(&worn, &mut block);
+        let mut header = golden::header();
+        header.format_ver = replay::FORMAT_WITH_WORN;
+        header._reserved[0] = n as u8;
+        let mut bytes = bytemuck::bytes_of(&header).to_vec();
+        bytes.extend(bytemuck::cast_slice(&golden::M0_SCRIPT));
+        bytes.extend(bytemuck::bytes_of(&Content::default_content()));
+        bytes.extend(&block[..n]);
+        let file = Recording::decode(&bytes, Lang::En).unwrap();
+        assert_eq!(file.worn, vec![vec!["hat_party", "grave_cross"], vec![]]);
+        let mut state = bytemuck::zeroed_box::<State>();
+        file.open(&mut state).unwrap();
+
+        // 头部说的长度切下来一块解不开的（这里少了一个字节，剩下的是内容块的尾巴）→ 拒
+        assert!(Recording::decode(&bytes[..bytes.len() - 1], Lang::En).is_err());
+        // 块本身坏了（席位数 9）→ 拒
+        let mut bad = bytes.clone();
+        let at = bad.len() - n;
+        bad[at] = 9;
+        assert!(Recording::decode(&bad, Lang::En).is_err());
+        // 名册那两行文案
+        assert_eq!(worn_lines(Lang::En, &file.worn), "-- replay seat 0 wears hat_party, grave_cross\n-- replay seat 1 wears -\n");
+        assert_eq!(worn_lines(Lang::Zh, &file.worn), "-- 录像 席位 0：戴着 hat_party、grave_cross\n-- 录像 席位 1：戴着 -\n");
+        assert_eq!(worn_lines(Lang::En, &[]), "");
+    }
 
     #[test]
     fn the_window_reader_plays_both_archive_formats() {

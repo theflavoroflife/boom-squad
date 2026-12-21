@@ -718,11 +718,15 @@ func (in *Instance) GoldenReplayHeader() []byte {
 
 // 录像读写共用的容器字段，和 sim::replay::ReplayHeader 对齐。
 const (
-	ReplayFormatOffset      = 4 // u16
+	ReplayFormatOffset      = 4 // u16：1 = 只有帧，2 = 帧后有内容块，3 = 内容块之后还有一块"戴着什么"
+	ReplayFormatPlain       = 1
 	ReplayFormatWithContent = 2
+	ReplayFormatWithWorn    = 3
+	// 版本 3 头部里"戴着什么"那一块的长度（u16），在预留区的前两个字节。
+	ReplayWornLenOffset = 96
 )
 
-// ReplayFileSize 是一份 n 帧的版本 1 录像的长度。版本 2 再加 Sizes.Content。
+// ReplayFileSize 是一份 n 帧的版本 1 录像的长度。版本 2 再加 Sizes.Content，版本 3 再加"戴着什么"那一块。
 //
 // 宿主自己算 `128 + 20*n` 的那天，算错的症状是读最后一帧时少 20 个
 // 字节 —— 一局少放一次开火，然后回放报 `StateHash`，一条指向物理的诊断。

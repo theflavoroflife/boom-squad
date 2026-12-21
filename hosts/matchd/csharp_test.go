@@ -361,6 +361,8 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	}
 	c.service = strings.TrimSpace(string(raw))
 	c.fakeApid(t) // 录像的名字就是局号：battled 只在 matchd 带了 `-api`（有局号可报）时才录
+	// 开局那刻戴着的跟着录像走（容器版本 3）：C# 读回来，一席一行。
+	c.wornFor = func(string) (int, string) { return 0, "hat_party\ngrave_cross\n" }
 	gate := "http://" + freePort(t)
 	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
 		"-listen", host(gate))
@@ -422,6 +424,15 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	}
 	for _, want := range []string{fmt.Sprintf("client   replay %s ticks=%d ", filepath.Base(recording), ticks),
 		fmt.Sprintf("hash=0x%x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
+		}
+	}
+	// 头部记的格式是 3，末尾那一块说的就是开局那刻每个席位戴的（人两件、bot 没戴）。
+	if format := binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]); format != simhost.ReplayFormatWithWorn {
+		t.Fatalf("%s says container format %d, want %d", recording, format, simhost.ReplayFormatWithWorn)
+	}
+	for _, want := range []string{"client   replay   seat 0 wears hat_party,grave_cross", "client   replay   seat 1 wears -"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
 		}

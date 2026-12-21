@@ -87,6 +87,8 @@ type InputOnlyRecorder struct {
 	scenSpec    []byte
 	scenMapSeed uint64
 	scenContent []byte
+	// scenWorn 是每个席位开局那刻戴着什么（`SetWorn`；nil = 不记，录出来的就是版本 1 / 2）。
+	scenWorn [][]string
 
 	begun bool
 }
@@ -142,6 +144,16 @@ func (rec *InputOnlyRecorder) Frames(frames []byte) error {
 	return nil
 }
 
+// SetWorn 告诉录像器每个席位开局那刻戴着什么（`worn[seat]`，id 一件一个；bot 的席位是空的）。
+// 调了它录出来的就是版本 3：内容块之后多一块自描述的"戴着什么"（`EncodeWornBlock`），
+// 头部预留区的前两个字节记它的长度。戴着什么不影响物理，只是让一份录像自己就能画出那一局的帽子。
+func (rec *InputOnlyRecorder) SetWorn(worn [][]string) {
+	rec.scenWorn = slices.Clone(worn)
+	for seat := range rec.scenWorn {
+		rec.scenWorn[seat] = slices.Clone(rec.scenWorn[seat])
+	}
+}
+
 // End 把文件写出来。
 func (rec *InputOnlyRecorder) End(out core.BattleOutcome) error {
 	if !rec.begun {
@@ -167,18 +179,36 @@ func (rec *InputOnlyRecorder) End(out core.BattleOutcome) error {
 	binary.LittleEndian.PutUint64(hdr[hdrTerrainHash:], rec.terrainHash)
 	binary.LittleEndian.PutUint64(hdr[hdrExpectedHash:], out.Hash)
 	copy(hdr[hdrSpec:hdrSpec+SpecBytes], rec.scenSpec)
-	if len(rec.scenContent) != 0 {
+	content := rec.scenContent
+	var worn []byte
+	switch {
+	case rec.scenWorn != nil:
+		// 版本 3：戴着那一块排在内容块**之后**，所以内容块总要在 —— 默认内容的房间
+		// 就把内建内容写进去（320 字节），放的时候 `Open` 拿到的是同一份东西。
+		if len(content) == 0 {
+			var err error
+			if content, err = rec.in.DefaultContent(); err != nil {
+				return fmt.Errorf("worms: a recording with worn cosmetics needs the content block: %w", err)
+			}
+		}
+		if worn = EncodeWornBlock(rec.scenWorn); worn == nil {
+			return fmt.Errorf("worms: what the seats wore cannot be encoded: %q", rec.scenWorn)
+		}
+		binary.LittleEndian.PutUint16(hdr[simhost.ReplayFormatOffset:], simhost.ReplayFormatWithWorn)
+		binary.LittleEndian.PutUint16(hdr[simhost.ReplayWornLenOffset:], uint16(len(worn)))
+	case len(rec.scenContent) != 0:
 		binary.LittleEndian.PutUint16(hdr[simhost.ReplayFormatOffset:], simhost.ReplayFormatWithContent)
 	}
 	// `sim_semver` 留零（见 hdrSemver）。模板已经是零，这里只是不去碰它。
 
 	// 文件长度**向 sim 问**，不自己算 `128 + 20*n`：算错的症状是读最后
 	// 一帧时少 20 个字节 —— 一局少放一次开火，然后回放报 `StateHash`，
-	// 一条指向物理的诊断。
-	want := uint64(rec.in.ReplayFileSize(n)) + uint64(len(rec.scenContent))
-	file := append(append(hdr, frames...), rec.scenContent...)
+	// 一条指向物理的诊断。`ReplayFileSize` 是版本 1 的，后面两块自己加。
+	want := uint64(rec.in.ReplayFileSize(n)) + uint64(len(content)) + uint64(len(worn))
+	file := append(append(hdr, frames...), content...)
+	file = append(file, worn...)
 	if uint64(len(file)) != want {
-		return fmt.Errorf("worms: the recording is %d bytes, expected %d frames to occupy %d bytes including header and content",
+		return fmt.Errorf("worms: the recording is %d bytes, expected %d frames to occupy %d bytes including header, content and worn",
 			len(file), n, want)
 	}
 	if err := publishReplay(rec.path, file); err != nil {

@@ -21,37 +21,15 @@ import (
 // 那一局）赢家是 -1，和房间当时报的一样。
 func ReplayOutcome(in *simhost.Instance, file []byte) (core.BattleOutcome, error) {
 	out := core.BattleOutcome{Winner: -1}
-	hdrLen := int(in.Sizes().ReplayHeader)
-	if len(file) < hdrLen {
-		return out, fmt.Errorf("worms: the recording is %d bytes, the header alone is %d", len(file), hdrLen)
-	}
-	hdr, body := file[:hdrLen], file[hdrLen:]
-	var content []byte
-	if binary.LittleEndian.Uint16(hdr[simhost.ReplayFormatOffset:]) == simhost.ReplayFormatWithContent {
-		n := int(in.Sizes().Content)
-		if len(body) < n {
-			return out, fmt.Errorf("worms: the recording is %d bytes, too short for its %d-byte content block",
-				len(file), n)
-		}
-		body, content = body[:len(body)-n], body[len(body)-n:]
-	}
-	if len(body)%InputFrameBytes != 0 {
-		return out, fmt.Errorf("worms: the recording has %d bytes after the header, not a multiple of %d",
-			len(body), InputFrameBytes)
-	}
-	frames := uint32(len(body) / InputFrameBytes)
-	if want := binary.LittleEndian.Uint32(hdr[hdrFrameCount:]); frames != want {
-		return out, fmt.Errorf("worms: the recording holds %d frames, its header says %d", frames, want)
-	}
-	if want := uint64(in.ReplayFileSize(frames)) + uint64(len(content)); uint64(len(file)) != want {
-		return out, fmt.Errorf("worms: the recording is %d bytes, expected %d for %d frames and content",
-			len(file), want, frames)
+	// 版本 3 末尾的"戴着什么"在 `SplitReplay` 里切掉、验过；放录像用不到它。
+	hdr, body, content, _, err := SplitReplay(in, file)
+	if err != nil {
+		return out, err
 	}
 	ticks := binary.LittleEndian.Uint32(hdr[hdrTickCount:])
 	expect := binary.LittleEndian.Uint64(hdr[hdrExpectedHash:])
 
 	// 没带内容块的录像用的是 sim 的默认内容（roomd 录的都带，这一支是给手工录的）。
-	var err error
 	if len(content) == 0 {
 		if content, err = in.DefaultContent(); err != nil {
 			return out, err

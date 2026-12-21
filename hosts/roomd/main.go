@@ -48,6 +48,8 @@ func main() {
 	snapshotAt := flag.String("snapshot-at", "",
 		"comma-separated ticks at which to broadcast a Snapshot (for the rejoin gate)")
 	record := flag.String("record", "", "write the match to this .wrpl file")
+	wornFlag := flag.String("worn", "", "what each seat wears when the match starts, from matchd: "+
+		"seats separated by commas, one seat's cosmetic ids by colons (recorded as container version 3)")
 	expect := flag.String("expect", "",
 		`require this final hash: a hex value, or "golden" for sim_golden_hash()`)
 	sizesOnly := flag.Bool("sizes", false,
@@ -166,6 +168,14 @@ func main() {
 	if *record != "" {
 		r := worms.NewInputOnlyRecorder(in, *record, logf)
 		r.SetScenario(cfg.Spec, cfg.MapSeed, cfg.Content)
+		// 戴着什么跟着录像走（版本 3）。写不成一块的表不挡开局：当作不知道，录像仍是版本 1 / 2。
+		if *wornFlag != "" {
+			if worn := worms.WornList(strings.Split(*wornFlag, ",")); worn != nil {
+				r.SetWorn(worn)
+			} else {
+				logf("worn     -worn %q cannot be recorded, ignored", *wornFlag)
+			}
+		}
 		rec = r
 	}
 

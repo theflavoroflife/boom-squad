@@ -4,12 +4,15 @@ namespace BoomSquad
 {
     // 一份 `.wrpl` 录像：`worms.InputOnlyRecorder` 写的（服务端把每一局都录下来）。头部 `sim_replay_header_size()`
     // 个字节（现在 128），然后每帧 20 字节（`SimInput`，按 tick 非降序），带自定义内容的版本（头部第 4 字节的
-    // u16 是 2）末尾再跟一块内容。下面几个偏移是宿主手抄的，和 `worms/record.go` 的那张表同一份 —— 抄错的症状
+    // u16 是 2）末尾再跟一块内容；版本 3 在内容块之后还跟一块"每个席位开局戴着什么"（长度在头部第 96 字节的
+    // u16）。下面几个偏移是宿主手抄的，和 `worms/record.go` 的那张表同一份 —— 抄错的症状
     // 是一份能放、哈希却对不上的录像，所以 `Parse` 把长度、帧数、顺序都核对一遍再交给 sim。
     public sealed class Replay
     {
-        public const int FormatOffset = 4;         // u16：2 = 末尾带内容
+        public const int FormatOffset = 4;         // u16：2 = 末尾带内容，3 = 内容之后还有一块"戴着什么"
         public const ushort FormatWithContent = 2;
+        public const ushort FormatWithWorn = 3;
+        public const int WornLenOffset = 96;       // u16：版本 3 里"戴着什么"那一块的长度
         public const int FrameCountOffset = 12;    // u32
         public const int TickCountOffset = 16;     // u32
         public const int MapSeedOffset = 24;       // u64
@@ -20,6 +23,7 @@ namespace BoomSquad
         public ulong MapSeed, ExpectedHash;
         public SimSpec Spec;
         public byte[] Content;      // null = 这一局用的是 sim 的默认内容
+        public string[][] Worn;     // 版本 3：每个席位开局那刻戴着的装饰物 id（没戴的席位是空数组）；null = 版本 1 / 2
         public SimInput[] Inputs;   // 按 tick 非降序
 
         public static Replay Parse(byte[] file)
@@ -37,13 +41,28 @@ namespace BoomSquad
             Buffer.BlockCopy(file, SpecOffset, spec, 0, spec.Length);
             r.Spec = SimMatch.SpecFromBytes(spec);
             int body = file.Length - header;
-            if (BitConverter.ToUInt16(file, FormatOffset) == FormatWithContent)
+            ushort format = BitConverter.ToUInt16(file, FormatOffset);
+            if (format == FormatWithWorn)
+            {
+                // 版本 3 的最末尾是"戴着什么"：按头部说的长度切下来，再让块自己证明自己解得开。
+                int n = BitConverter.ToUInt16(file, WornLenOffset);
+                if (n == 0 || body < n)
+                    throw new WireException("the recording is version 3 but its worn block is " + n + " bytes (the file has " + body + " after the header)");
+                r.Worn = ParseWornBlock(file, file.Length - n, n);
+                body -= n;
+            }
+            else if (format != 1 && format != FormatWithContent)
+            {
+                throw new WireException("the recording says format version " + format + ", this client reads 1, 2 and 3");
+            }
+            if (format != 1)
             {
                 int n = checked((int)SimNative.sim_content_size());
                 if (body < n)
                     throw new WireException("the recording is " + file.Length + " bytes, too short for its " + n + "-byte content block");
                 r.Content = new byte[n];
-                Buffer.BlockCopy(file, file.Length - n, r.Content, 0, n);
+                // 内容块紧跟在帧后面（版本 3 里"戴着什么"那一块已经从它后面切掉了，所以不能从文件末尾数）。
+                Buffer.BlockCopy(file, header + body - n, r.Content, 0, n);
                 body -= n;
             }
             if (body % frameBytes != 0)
@@ -52,9 +71,10 @@ namespace BoomSquad
             if (frames != r.Frames)
                 throw new WireException("the recording holds " + frames + " frames, its header says " + r.Frames);
             long content = r.Content == null ? 0 : r.Content.Length;
-            if ((long)file.Length != (long)SimNative.sim_replay_file_size(r.Frames) + content)
+            long worn = r.Worn == null ? 0 : BitConverter.ToUInt16(file, WornLenOffset);
+            if ((long)file.Length != (long)SimNative.sim_replay_file_size(r.Frames) + content + worn)
                 throw new WireException("the recording is " + file.Length + " bytes, expected " +
-                    ((long)SimNative.sim_replay_file_size(r.Frames) + content) + " for " + r.Frames + " frames and content");
+                    ((long)SimNative.sim_replay_file_size(r.Frames) + content + worn) + " for " + r.Frames + " frames, content and worn");
             r.Inputs = new SimInput[frames];
             for (int i = 0; i < frames; i++)
                 r.Inputs[i] = Wire.DecodeInput(file, header + i * frameBytes);
@@ -63,6 +83,45 @@ namespace BoomSquad
                 if (r.Inputs[i].Tick < r.Inputs[i - 1].Tick)
                     throw new WireException("frame " + i + " is scheduled for tick " + r.Inputs[i].Tick + ", before frame " + (i - 1));
             return r;
+        }
+
+        // 版本 3 末尾那一块（`worms.ParseWornBlock` 同一张判据）：u8 席位数 | 每席 u8 件数 | 每件 u8 长度 + ASCII。
+        // 它自描述：读完必须刚好到块尾；席位数、件数、长度、字符任何一样不对都是整份录像拒收。
+        static string[][] ParseWornBlock(byte[] file, int at, int n)
+        {
+            int end = at + n;
+            Func<string> bad = () => "the worn block does not parse at byte " + (at - (end - n)) + " of " + n;
+            int seats = file[at++];
+            if (seats > 8)
+                throw new WireException(bad());
+            var worn = new string[seats][];
+            for (int seat = 0; seat < seats; seat++)
+            {
+                if (at >= end)
+                    throw new WireException(bad());
+                int count = file[at++];
+                if (count > 8)
+                    throw new WireException(bad());
+                var ids = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    if (at >= end)
+                        throw new WireException(bad());
+                    int len = file[at++];
+                    if (len == 0 || len > 32 || at + len > end)
+                        throw new WireException(bad());
+                    string id = System.Text.Encoding.ASCII.GetString(file, at, len);
+                    foreach (char c in id)
+                        if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-'))
+                            throw new WireException(bad());
+                    ids[i] = id;
+                    at += len;
+                }
+                worn[seat] = ids;
+            }
+            if (at != end)
+                throw new WireException(bad());
+            return worn;
         }
     }
 

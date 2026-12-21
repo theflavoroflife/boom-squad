@@ -205,6 +205,8 @@ pub enum Msg {
     DevRosterSeat,
     /// `{0}` = 对局号，`{1}` = 原因
     DevRosterUnavailable,
+    /// `{0}` = 席位，`{1}` = 录像里那一席开局那刻戴着的一览（已经按语言拼好；没戴是 `-`）
+    DevReplayWorn,
     /// `{0}` = id，`{1}` = 金币，`{2}` = 钻石
     DevBought,
     /// `{0}` = 文件，`{1}` = 字节数
@@ -548,6 +550,10 @@ impl Msg {
                 "-- roster {0} unavailable: {1}",
                 "-- 名册 {0} 拿不到：{1}",
             ],
+            Msg::DevReplayWorn => [
+                "-- replay seat {0} wears {1}",
+                "-- 录像 席位 {0}：戴着 {1}",
+            ],
             Msg::DevBought => [
                 "-- bought {0}; now {1} coins, {2} gems",
                 "-- 已购买 {0}；现在 {1} 金币、{2} 钻石",
@@ -677,6 +683,7 @@ mod tests {
             Msg::DevWearing,
             Msg::DevRosterSeat,
             Msg::DevRosterUnavailable,
+            Msg::DevReplayWorn,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

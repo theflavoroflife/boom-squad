@@ -48,7 +48,8 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 `L` 用输入日志从头跑一遍再比对哈希 —— 窗口里那一局和矩阵里那一格
 必须是同一个东西。
 
-用 `--replay 路径.wrpl` 可在窗口里回放默认规则录像或自带内容的新版录像。
+用 `--replay 路径.wrpl` 可在窗口里回放默认规则录像或自带内容的新版录像（容器版本 3 的录像
+还带着每个席位开局戴的装饰物：控制台一席一行 `-- replay seat 0 wears hat_party, grave_cross`，没戴是 `-`）。
 `P` 暂停或继续，暂停时按 `.` 前进一 tick，`←` / `→` 前后跳转 5 秒，
 `1` / `2` / `4` 切换播放倍速，`R` 从头播放。跳转保持暂停或播放状态。
 播到结尾会比对终局哈希，通过后画面停在最后一帧，标题栏显示校验结果。
@@ -483,12 +484,14 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 `GateRefusedException`。冒烟在握手之前打 `client   roster N seats`、一席一行 `client   roster   seat 0 player 5 wears hat_party,grave_cross`）。
 
 放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
-终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长 / 帧的 tick 非降序
-都核对，不对就 `WireException`；`new ReplayPlayer(file)` 用和联机时一样的 `SimMatch(spec, mapSeed, content)` 开局，
+终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把帧后那块自定义内容切出来，= 3 的版本再把内容之后那块
+"戴着什么"切出来 —— `Replay.Worn`，一席一个 `string[]`，长度在头部第 96 字节的 u16 里，块必须刚好解得开），
+长度 / 帧数 / 总长 / 帧的 tick 非降序都核对，不对就 `WireException`；`new ReplayPlayer(file)` 用和联机时一样的 `SimMatch(spec, mapSeed, content)` 开局，
 `Step()` 推一个 tick（喂的是盖着这个 tick 的那一段帧，同 `worms.ReplayOutcome`），渲染层在两步之间读 `Match`；
 `Winner` 是 `GameOver` 事件带的队伍（没走到就是 -1），放完（`Done`）之后 `Verified` 说终局哈希等不等于头部记的 ——
 对不上的录像不能当证据看。冒烟 `NetBridgeSmoke -play-replay recording.wrpl` 不登录、不排队，放到尾打一行
-`client   replay … ticks= frames= hash= winner= verified=`，退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
+`client   replay … ticks= frames= hash= winner= verified=`（版本 3 的录像在放之前先一席一行
+`client   replay   seat 0 wears hat_party,grave_cross`，没戴 `-`），退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
 
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
@@ -527,7 +530,8 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 （真 apid + PG + 录像目录，录像的字节数和 battled 落盘的一样；CI 跑不到 —— Windows 列没有库、闸表作业没有 csc ——
 只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。放录像的一条：
 `TestCSharpClientPlaysARecordedReplay` —— C# 客户端在 battled 里打一局（替身 apid 给 battle id，battled 把
-`<battle>.wrpl` 录下来），同一个冒烟再把它放到尾：1694 ticks / 30 帧，终局哈希和头部记的一样、verified=True；
+`<battle>.wrpl` 录下来；替身 apid 说他戴着 `hat_party` / `grave_cross`，录下来的就是容器版本 3），同一个冒烟再把它
+放到尾：终局哈希和头部记的一样、verified=True，放之前打出 `client   replay   seat 0 wears hat_party,grave_cross` / `seat 1 wears -`；
 把头部的期望哈希翻一位再放，退出 1、`verified=False`（CI 的 Windows 列跑得到，不用 PG）；变异
 `target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。
 
@@ -539,8 +543,9 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
-放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放，`Replay.Parse` 的几条拒绝（截了尾、帧数不符、tick
-乱序）没有逐条测，场景里还没有"看录像"的入口（只有冒烟）。
+放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放（版本 3 的那份带的是默认内容），`Replay.Parse` 的几条拒绝
+（截了尾、帧数不符、tick 乱序、"戴着什么"的块坏了）没有逐条测（块的判据在 Go / Rust 那边逐条测过），场景里还没有
+"看录像"的入口（只有冒烟）。
 
 ## 投机与回滚
 
@@ -1684,7 +1689,8 @@ cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 修改源文件后，重启撮合器生效。
 
 `RECORD_DIR=target/match-replays ./scripts/dev-match.sh` 为完成的撮合对局保留录像。
-直接启动服务时用 `matchd -record-dir target/match-replays`。录像按对局 ID 命名，
+直接启动服务时用 `matchd -record-dir target/match-replays`（带 `-api` 时每一局都是容器版本 3，带着开局戴的装饰物，
+见下面「换内容」）。录像按对局 ID 命名，
 写完才以 `.wrpl` 出现在目录里，服务重启后也能用 `sim-dev --replay` 或
 `roomcli -replay` 打开。撮合器会在开放排队前检查目录能否写入。
 
@@ -2481,6 +2487,10 @@ curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?batt
   `battle <id>`，客户端拿它换名册：roomcli 打 `client   roster battle …: 0=5:hat_party,grave_cross 1=0:-`，
   `sim-dev --match` 打 `-- seat 0: player 5 wears hat_party, grave_cross`，C# 是 `GateClient.Roster`。bot 的席位
   账号是 0、戴着 `-`。画在对手身上是 M6 的 UI，还没做
+- **带进录像**（2026-12-21，容器版本 3，格式见下面「换内容：`roomd -rules`」那一段）：matchd 把 `record()` 问来的
+  每个席位戴的递给 roomd（`-worn "hat_party:grave_cross,"`）或写进开局契约（`worn`，battled 录），录像末尾多一块
+  "戴着什么"；`roomcli -replay` 一席一行 `replay   seat 0 wears hat_party,grave_cross`、`sim-dev --replay` 打
+  `-- replay seat 0 wears hat_party, grave_cross`、C# `Replay.Worn`。一份录像自己就能画出那一局的帽子，不用回 apid 问
 - 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子 → 戴上 → 下一局里对手看得到**
 
 ### 窗口里看账号（`sim-dev --match --name --api`）
@@ -2672,6 +2682,22 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
   用 `roomcli -replay match.wrpl -expect ""` 独立回放。录像容器版本 2 在输入帧
   后附上 320 字节的完整内容块。播放器校验内容块和头部指纹后才开始模拟。
   默认规则录像沿用版本 1。闸 38 删掉源规则文件后重放，并检查缺失内容块会被拒绝。
+- **录像容器版本 3：带着每个席位开局那刻戴的装饰物**（2026-12-21，装饰物那一条的下一半）。带了 `-api` 的 matchd
+  开的每一局都是这个版本：内容块之后再附一块
+  `u8 席位数 | 每席 u8 件数 | 每件 u8 长度 + ASCII id`（id `^[A-Za-z0-9_-]{1,32}$`，≤ 8 席、每席 ≤ 8 件，块必须刚好读完），
+  长度记在头部第 96 字节的 u16（`_reserved` 的前两个字节），`format_ver = 3`；默认内容的房间也把 320 字节的默认内容
+  写进去（放的时候 `Open` 拿到的是同一份东西）。链路：matchd `record()` 问 apid 来的 `seating.worn` → roomd
+  `-worn "hat_party:grave_cross,"`（席位用 `,`、一席的 id 用 `:`；`worms.WornList` → `InputOnlyRecorder.SetWorn`）或
+  开局契约的 `worn`（JSON 一席一段；gRPC `repeated string worn = 11`）→ battled `SetWorn`。读的人三家都切在同一处：
+  Go `worms.SplitReplay`（`ReplayOutcome` / `apid -reconcile` / `roomcli -replay` 都走它，`roomcli` 多打一席一行
+  `replay   seat 0 wears hat_party,grave_cross`）、Rust `sim::replay::WornBlock`（`validate` 认 1 / 2 / 3，版本 3 的
+  长度为 0 是 `WornBlock` 错；`sim-dev --replay` 打 `-- replay seat 0 wears …`）、C# `Replay.Worn`。戴着什么不参与物理：
+  同一局放出来还是同一个哈希。先红后绿：`crates/sim/tests/replay.rs` 3 条（块的往返、坏块、版本 3 的头部要有内容
+  和块）、sim-dev 1 条、`worms/worn_test.go` 2 条（块的往返 / 8 种坏块、录出来的版本 3 能放）、matchd 链路 3 条
+  （roomd、battled HTTP、battled gRPC：录像切开来席 0 戴 `hat_party` / `grave_cross`、bot 席空）、C# 冒烟那条多两行；
+  闸 38 的录像那一半（版本 2 的文件、截了头的）手工重跑过不变。跳过的：闸表里没有版本 3 的录像（`roomcli -replay`
+  打戴着的那两行只手工跑过）；`roomd -worn` 收到写不成块的表时"记一行日志、照录"只手工跑过一次（`-worn "a b,"`），没有测试；Redis 队列那条不传 worn、没动；
+  Unity 场景里还没按 `Replay.Worn` 画帽子（§8）
 
 `matchd -rules` 给该撮合服务开的房间使用同一份内容。热座重开和 `L` 重放校验也都
 使用启动时加载的内容。

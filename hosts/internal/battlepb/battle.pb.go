@@ -52,7 +52,10 @@ type StartBattleRequest struct {
 	// 空或 "0" = 不判定。判定了就要求每个席位都有 bot。
 	AbandonAfter string `protobuf:"bytes,9,opt,name=abandon_after,json=abandonAfter,proto3" json:"abandon_after,omitempty"`
 	// 每个席位的 bot：票（hex，不认身份的房间里可以为空）和它是不是从开局就坐着。
-	Bots          []*BotSeat `protobuf:"bytes,10,rep,name=bots,proto3" json:"bots,omitempty"`
+	Bots []*BotSeat `protobuf:"bytes,10,rep,name=bots,proto3" json:"bots,omitempty"`
+	// 每个席位开局那刻戴着的装饰物（一席一段、id 用 : 连；空 = 没戴）：battle 把它录进录像
+	// （容器版本 3）。不给 = 没问过，录像是版本 2。
+	Worn          []string `protobuf:"bytes,11,rep,name=worn,proto3" json:"worn,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -153,6 +156,13 @@ func (x *StartBattleRequest) GetAbandonAfter() string {
 func (x *StartBattleRequest) GetBots() []*BotSeat {
 	if x != nil {
 		return x.Bots
+	}
+	return nil
+}
+
+func (x *StartBattleRequest) GetWorn() []string {
+	if x != nil {
+		return x.Worn
 	}
 	return nil
 }
@@ -444,7 +454,7 @@ var File_battle_v1_battle_proto protoreflect.FileDescriptor
 
 const file_battle_v1_battle_proto_rawDesc = "" +
 	"\n" +
-	"\x16battle/v1/battle.proto\x12\x14boom.squad.battle.v1\"\xa8\x02\n" +
+	"\x16battle/v1/battle.proto\x12\x14boom.squad.battle.v1\"\xbc\x02\n" +
 	"\x12StartBattleRequest\x12\x12\n" +
 	"\x04room\x18\x01 \x01(\x04R\x04room\x12\x14\n" +
 	"\x05seats\x18\x02 \x01(\x05R\x05seats\x12\x14\n" +
@@ -456,7 +466,8 @@ const file_battle_v1_battle_proto_rawDesc = "" +
 	"\x06settle\x18\b \x01(\tR\x06settle\x12#\n" +
 	"\rabandon_after\x18\t \x01(\tR\fabandonAfter\x121\n" +
 	"\x04bots\x18\n" +
-	" \x03(\v2\x1d.boom.squad.battle.v1.BotSeatR\x04bots\"I\n" +
+	" \x03(\v2\x1d.boom.squad.battle.v1.BotSeatR\x04bots\x12\x12\n" +
+	"\x04worn\x18\v \x03(\tR\x04worn\"I\n" +
 	"\aBotSeat\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x16\n" +
 	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12\x12\n" +

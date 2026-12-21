@@ -106,7 +106,7 @@ fn corruptions() -> Vec<Corruption> {
         Corruption {
             what: "容器格式是将来的版本",
             kind: ReplayErrorKind::FormatVersion,
-            hdr: |h| h.format_ver = replay::FORMAT_WITH_CONTENT + 1,
+            hdr: |h| h.format_ver = replay::FORMAT_WITH_WORN + 1,
             frames: no_frames,
         },
         Corruption {
@@ -173,6 +173,12 @@ fn corruptions() -> Vec<Corruption> {
             what: "版本 2 没有附内容块",
             kind: ReplayErrorKind::ContentBlock,
             hdr: |h| h.format_ver = replay::FORMAT_WITH_CONTENT,
+            frames: no_frames,
+        },
+        Corruption {
+            what: "版本 3 的头部说戴着的那块长 0",
+            kind: ReplayErrorKind::WornBlock,
+            hdr: |h| h.format_ver = replay::FORMAT_WITH_WORN,
             frames: no_frames,
         },
     ]
@@ -304,6 +310,86 @@ fn a_recorded_replay_plays_back() {
     assert_ne!(got, golden::M0_HASH);
     assert_ne!(h.terrain_hash, golden::M0_TERRAIN_HASH, "地图种子没起作用");
     assert_eq!(h.content_hash, golden::M0_WEAPONS_HASH, "武器表是同一张");
+}
+
+// ── 版本 3：末尾多一块"每个席位戴着什么" ─────────────────────────
+
+/// 版本 3 在内容块之后再附一块：席位数、每席件数、每件长度 + 字节。
+/// 它是自描述的 —— 读者不用信头部里那个长度，长度只是让读者能从末尾切下它。
+#[test]
+fn the_worn_block_is_self_describing() {
+    let worn: [&[&str]; 3] = [&["hat_party", "grave_cross"], &[], &["skin_gold"]];
+    let mut out = [0u8; 64];
+    let n = replay::encode_worn_block(&worn, &mut out);
+    assert_eq!(n, replay::worn_block_bytes(&worn));
+    // 3 席；席 0 两件：9 字节 + 11 字节；席 1 零件；席 2 一件 9 字节
+    assert_eq!(n, 1 + (1 + 10 + 12) + 1 + (1 + 10));
+    assert_eq!(&out[..3], &[3, 2, 9]);
+    assert_eq!(&out[3..12], b"hat_party");
+
+    let block = replay::WornBlock::parse(&out[..n]).expect("自己写的那块读不回来");
+    assert_eq!(block.seats(), 3);
+    assert_eq!(block.ids(0).collect::<Vec<_>>(), ["hat_party", "grave_cross"]);
+    assert_eq!(block.ids(1).count(), 0);
+    assert_eq!(block.ids(2).collect::<Vec<_>>(), ["skin_gold"]);
+    assert_eq!(block.ids(3).count(), 0, "越界的席位什么都没戴");
+
+    // 缓冲不够就不写：返回 0，而不是写一半
+    let mut small = [0u8; 4];
+    assert_eq!(replay::encode_worn_block(&worn, &mut small), 0);
+    assert!(small.iter().all(|b| *b == 0));
+}
+
+/// 坏的那块都是同一种拒绝：截断、多一个字节、席位数太多、id 带空格、空的 id、太长的 id。
+#[test]
+fn a_broken_worn_block_is_rejected() {
+    let good: [&[&str]; 1] = [&["hat_party"]];
+    let mut out = [0u8; 64];
+    let n = replay::encode_worn_block(&good, &mut out);
+    let kind = |bytes: &[u8]| replay::WornBlock::parse(bytes).unwrap_err().kind;
+    assert_eq!(kind(&[]), ReplayErrorKind::WornBlock);
+    assert_eq!(kind(&out[..n - 1]), ReplayErrorKind::WornBlock, "截断");
+    assert_eq!(kind(&out[..=n]), ReplayErrorKind::WornBlock, "多一个字节");
+    assert_eq!(kind(&[9]), ReplayErrorKind::WornBlock, "9 席");
+    assert_eq!(kind(&[1, 9]), ReplayErrorKind::WornBlock, "一席 9 件");
+    assert_eq!(kind(&[1, 1, 4, b'a', b'b', b'c', b' ']), ReplayErrorKind::WornBlock, "空格");
+    assert_eq!(kind(&[1, 1, 0]), ReplayErrorKind::WornBlock, "空的 id");
+    let mut long = [0u8; 40];
+    long[..3].copy_from_slice(&[1, 1, 33]);
+    assert_eq!(kind(&long[..36]), ReplayErrorKind::WornBlock, "33 字节的 id");
+}
+
+/// 版本 3 的头部：块长 0 在 `validate` 里就拒（不用任何缓冲）；它和版本 2 一样要内容块；
+/// 戴着什么不影响物理 —— 带上内建内容放出来的还是 golden 的哈希。
+#[test]
+fn a_version_three_header_needs_content_and_a_worn_block() {
+    let mut h = golden::header();
+    h.format_ver = replay::FORMAT_WITH_WORN;
+    assert_eq!(
+        h.validate(&golden::M0_SCRIPT).unwrap_err().kind,
+        ReplayErrorKind::WornBlock
+    );
+    h._reserved[0] = 36;
+    assert_eq!(h.worn_len(), 36);
+    assert_eq!(h.validate(&golden::M0_SCRIPT), Ok(()));
+
+    let mut b = Bufs::new();
+    assert_eq!(
+        b.play(&h, &golden::M0_SCRIPT).unwrap_err().kind,
+        ReplayErrorKind::ContentBlock,
+        "版本 3 没有附内容块"
+    );
+    let content = sim::content::Content::default_content();
+    let got = replay::replay_with_content(
+        &h,
+        &golden::M0_SCRIPT,
+        Some(&content),
+        &mut b.state,
+        &mut b.scratch,
+        &mut b.events,
+    )
+    .expect("版本 3 的录像放不出来");
+    assert_eq!(got, golden::M0_HASH);
 }
 
 #[test]

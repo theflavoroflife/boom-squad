@@ -55,6 +55,9 @@ type startRequest struct {
 	AbandonAfter string `json:"abandon_after"`
 	// Bots 是每个席位的 bot 票（hex）；Fill = 这个席位开局就是 bot 坐着。
 	Bots []botRequest `json:"bots"`
+	// Worn 是每个席位开局那刻戴着的装饰物（一席一段、id 用 : 连；"" = 没戴）：battle 把它录进录像
+	// （容器版本 3）。不给 = 没问过，录像是版本 2。
+	Worn []string `json:"worn"`
 }
 
 type botRequest struct {
@@ -96,6 +99,9 @@ func (l *launcher) openRemote(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 	if l.api != "" {
 		req.BattleID, req.Settle = s.battle, l.api
+	}
+	if s.worn != nil {
+		req.Worn = wornParts(s.worn)
 	}
 	addr, err := l.postStart(req)
 	if err != nil {
@@ -269,7 +275,7 @@ func (l *launcher) rpcStart(ref battleRef, req startRequest) (string, error) {
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Service "+hex.EncodeToString(l.service))
 	in := &battlepb.StartBattleRequest{Room: req.Room, Seats: int32(req.Seats), Ticks: req.Ticks,
-		MapSeed: req.MapSeed, BattleId: req.BattleID, Settle: req.Settle, AbandonAfter: req.AbandonAfter}
+		MapSeed: req.MapSeed, BattleId: req.BattleID, Settle: req.Settle, AbandonAfter: req.AbandonAfter, Worn: req.Worn}
 	for _, b := range req.Bots {
 		in.Bots = append(in.Bots, &battlepb.BotSeat{Seat: int32(b.Seat), Ticket: b.Ticket, Fill: b.Fill})
 	}

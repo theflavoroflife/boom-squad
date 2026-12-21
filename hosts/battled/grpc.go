@@ -131,7 +131,7 @@ func (b battleServer) StartBattle(ctx context.Context, in *battlepb.StartBattleR
 	}
 	req := startRequest{Room: in.Room, Seats: int(in.Seats), Ticks: in.Ticks,
 		Seed: in.Seed, MapSeed: in.MapSeed, Record: in.Record,
-		BattleID: in.BattleId, Settle: in.Settle, AbandonAfter: in.AbandonAfter}
+		BattleID: in.BattleId, Settle: in.Settle, AbandonAfter: in.AbandonAfter, Worn: in.Worn}
 	for _, bot := range in.Bots {
 		req.Bots = append(req.Bots, botRequest{Seat: int(bot.Seat), Ticket: bot.Ticket, Fill: bot.Fill})
 	}

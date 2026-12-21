@@ -316,6 +316,11 @@ internal static class NetBridgeSmoke
             Console.WriteLine("client   FAIL  " + e.Message + " (" + e.GetType().Name + ")");
             return 1;
         }
+        // 版本 3 的录像带着每个席位开局那刻戴的：一席一行（没戴是 -）。
+        if (player.Replay.Worn != null)
+            for (int seat = 0; seat < player.Replay.Worn.Length; seat++)
+                Console.WriteLine("client   replay   seat {0} wears {1}", seat,
+                    player.Replay.Worn[seat].Length == 0 ? "-" : string.Join(",", player.Replay.Worn[seat]));
         using (player)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();

@@ -103,7 +103,7 @@ pub fn roster(lang: Lang, seats: &[roomnet::RosterSeat]) -> String {
 }
 
 /// 几个 id 按语言拼成一行：英文逗号、中文顿号。
-fn joined(lang: Lang, ids: &[String]) -> String {
+pub(crate) fn joined(lang: Lang, ids: &[String]) -> String {
     let sep = match lang {
         Lang::En => ", ",
         Lang::Zh => "、",

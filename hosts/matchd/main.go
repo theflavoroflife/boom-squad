@@ -142,6 +142,7 @@ type seating struct {
 	human  []Assignment // 人的席位：席位号和票；开局就是 bot 的席位是零值
 	fill   []int        // 开局就坐着的 bot 席位
 	who    []string     // 日志用：每个席位是谁
+	worn   [][]string   // 每个席位开局那刻戴着的 id（`record` 问 apid 来的；nil = 没问过，不带 -api）
 }
 
 // seat 向 gated 要这一局的每一张票。matchd **不持有私钥** —— 签票只有 gate 能做。
@@ -180,42 +181,52 @@ func (l *launcher) record(s *seating, seats []Seat) error {
 	}
 	// 插不进去就不开这一局 —— 一局开了却没有记录，它的结果就无处可结算。
 	ids := make([]string, len(seats))
-	worn := make([]string, len(seats))
+	s.worn = make([][]string, len(seats))
 	for i, p := range seats {
 		ids[i] = strconv.FormatUint(p.Account, 10)
-		worn[i] = l.wornOf(p)
+		s.worn[i] = l.wornOf(p)
 	}
-	return l.startBattle(s.battle, strings.Join(ids, ","), strings.Join(worn, ","))
+	return l.startBattle(s.battle, strings.Join(ids, ","), strings.Join(wornParts(s.worn), ","))
 }
 
-// wornOf 是开局这一刻 `p` 戴着的装饰物（id 用 : 连起来；"" = 没戴、bot、或者 apid 没答上来）。
+// wornParts 把每个席位的 id 一览写成"一席一段、id 用 : 连"的表：apid `worn=` 的正文（再用 , 连起来），
+// 也是 roomd 的 `-worn` 和开局契约里的 `worn`。
+func wornParts(worn [][]string) []string {
+	parts := make([]string, len(worn))
+	for seat, ids := range worn {
+		parts[seat] = strings.Join(ids, ":")
+	}
+	return parts
+}
+
+// wornOf 是开局这一刻 `p` 戴着的装饰物（id 一件一个；nil = 没戴、bot、或者 apid 没答上来）。
 // 带着那个人的会话问 apid（`GET /v1/cosmetic/worn`），和要票一样：matchd 自己不持有任何能替真人
 // 说话的凭据。答不上来不挡开局 —— 那一局就当他什么都没戴（对手眼里少一顶帽子，好过开不了局）。
 // 这一份在开局时定下来：之后再换的算下一局。
-func (l *launcher) wornOf(p Seat) string {
+func (l *launcher) wornOf(p Seat) []string {
 	if p.Session == nil {
-		return ""
+		return nil
 	}
 	req, err := http.NewRequest(http.MethodGet, l.api+"/v1/cosmetic/worn", nil)
 	if err != nil {
 		logf("worn     account %d: %v", p.Account, err)
-		return ""
+		return nil
 	}
 	req.Header.Set("Authorization", "Session "+hex.EncodeToString(p.Session))
 	resp, err := gateDo(req)
 	if err != nil {
 		logf("worn     account %d: %v", p.Account, err)
-		return ""
+		return nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		logf("worn     account %d: %v", p.Account, err)
-		return ""
+		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		logf("worn     account %d: %s %s", p.Account, resp.Status, strings.TrimSpace(string(body)))
-		return ""
+		return nil
 	}
 	var ids []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
@@ -223,7 +234,7 @@ func (l *launcher) wornOf(p Seat) string {
 			ids = append(ids, id)
 		}
 	}
-	return strings.Join(ids, ":")
+	return ids
 }
 
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
@@ -304,6 +315,10 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 	if err := l.record(s, seats); err != nil {
 		return nil, err
+	}
+	// 问过 apid 戴着什么（带了 -api）又在录像：让 roomd 把它录进去（容器版本 3）。
+	if l.recordDir != "" && s.worn != nil {
+		args = append(args, "-worn", strings.Join(wornParts(s.worn), ","))
 	}
 	if l.api != "" {
 		args = append(args, "-battle-id", s.battle, "-settle", l.api, "-service-token", l.serviceFile)

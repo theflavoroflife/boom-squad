@@ -89,6 +89,8 @@ type startRequest struct {
 	AbandonAfter string `json:"abandon_after"`
 	// Bots 是每个席位的 bot：它的票（hex）和它是不是从开局就坐着。
 	Bots []botRequest `json:"bots"`
+	// Worn 是每个席位开局那刻戴着的装饰物（一席一段、id 用 : 连；"" = 没戴）：录进录像（容器版本 3）。
+	Worn []string `json:"worn"`
 }
 
 type botRequest struct {
@@ -107,6 +109,7 @@ type roomParams struct {
 	tickets map[int]string // 席位 → bot 票：本机那条路是票文件，队列那条是 hex
 	fill    map[int]bool   // 开局就坐着的 bot 席位
 	dir     string         // 那些票文件的目录（队列那条路不用）；收场时删
+	worn    [][]string     // 每个席位开局那刻戴着的（nil = 不知道；录像里就没有那一块）
 }
 
 type server struct {
@@ -558,6 +561,11 @@ func (s *server) prepare(req startRequest) (*roomParams, error) {
 		}
 		p.fill[b.Seat] = b.Fill
 	}
+	if len(req.Worn) > req.Seats {
+		return nil, fmt.Errorf("worn lists %d seats, the room has %d", len(req.Worn), req.Seats)
+	}
+	// 写不成一块的表（席位太多、id 超限）当作没给：录像仍是版本 2。
+	p.worn = worms.WornList(req.Worn)
 	if len(p.tickets) > 0 && s.botSeat == "" && s.queue == nil {
 		_ = os.RemoveAll(p.dir)
 		return nil, errors.New("this battle has no -bot-seat and no -bot-queue, so it cannot run bots")
@@ -593,6 +601,9 @@ func (s *server) open(spec core.RoomSpec, arg any) (core.RoomLogic, core.Recorde
 	}
 	rec := worms.NewInputOnlyRecorder(in, p.rec, logf)
 	rec.SetScenario(cfg.Spec, cfg.MapSeed, cfg.Content)
+	if p.worn != nil {
+		rec.SetWorn(p.worn)
+	}
 	return logic, rec, nil
 }
 

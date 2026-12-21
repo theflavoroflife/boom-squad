@@ -1080,6 +1080,17 @@ func (cl *client) fail(format string, args ...any) {
 
 // ── `-replay`：在另一个进程里放一份录像 ────────────────────────
 
+// replayWorn 打出录像里每个席位开局那刻戴着什么（版本 3 才有；一席一行，没戴是 `-`）。
+func replayWorn(worn [][]string) {
+	for seat, ids := range worn {
+		look := "-"
+		if len(ids) > 0 {
+			look = strings.Join(ids, ",")
+		}
+		fmt.Printf("replay   seat %d wears %s\n", seat, look)
+	}
+}
+
 // playReplay 是 `replay` 那道闸的后半：服务端录的 `.wrpl` 在一个**全新
 // 的进程、全新的 wazero 实例**上放出同一个哈希。
 //
@@ -1090,32 +1101,16 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string) 
 	if err != nil {
 		die("cannot read %s: %v", path, err)
 	}
-	hdrLen := int(sizes.ReplayHeader)
-	if len(file) < hdrLen {
-		die("%s is %d bytes, the header alone is %d", path, len(file), hdrLen)
-	}
 	if uint64(len(file)) > uint64(^uint32(0)) {
 		die("%s exceeds the maximum WASM replay size", path)
 	}
-	body := file[hdrLen:]
-	var content []byte
-	if binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]) == simhost.ReplayFormatWithContent {
-		contentSize := int(sizes.Content)
-		if len(body) < contentSize {
-			die("%s is missing its %d-byte replay content block", path, contentSize)
-		}
-		body, content = body[:len(body)-contentSize], body[len(body)-contentSize:]
-	}
-	if len(body)%worms.InputFrameBytes != 0 {
-		die("%s has %d bytes after the header, not a multiple of %d",
-			path, len(body), worms.InputFrameBytes)
+	hdr, body, content, worn, err := worms.SplitReplay(in, file)
+	if err != nil {
+		die("%s: %v", path, err)
 	}
 	n := uint32(len(body) / worms.InputFrameBytes)
-	if want := uint64(in.ReplayFileSize(n)) + uint64(len(content)); uint64(len(file)) != want {
-		die("%s is %d bytes, expected %d for %d frames and content", path, len(file), want, n)
-	}
 
-	code, got, exp := in.ReplayRun(file[:hdrLen], body, content)
+	code, got, exp := in.ReplayRun(hdr, body, content)
 	if code < 0 {
 		fmt.Printf("replay   FAIL  %s  header says %#016x, sim computed %#016x\n",
 			in.ReplayErrorName(code), got, exp)
@@ -1123,6 +1118,7 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string) 
 	}
 	fmt.Printf("replay   %s  %d frames  %d ticks  hash=%#016x\n",
 		path, n, binary.LittleEndian.Uint32(file[16:]), got)
+	replayWorn(worn)
 
 	// 头部自己声明的 `expected_hash` 已经由 `sim_replay_run` 比过了
 	// （那是容器格式的自洽性）。`-expect golden` 比的是另一件事：
