@@ -2249,6 +2249,10 @@ Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）�
 登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器不留录像）就把它的话
 打出来、退 2。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
 `target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
+录像目录的留量：matchd / battled 的 `-record-keep 72h`（要和 `-record-dir` 一起给；默认 0 = 不删）：进程起来先扫一遍、
+之后每这么久一次，删掉目录顶层上修改时间比它老的 `*.wrpl`（别的不碰；正在写的不会被当成老的）；删掉了才写一行
+`record  sweep …`。别给得比对账的 `-reconcile-age` 短。测试：roomutil 的 `TestSweepReplaysDeletesOnlyOldRecordings` /
+`TestKeepReplaysSweepsUntilCanceled`，两个宿主各一条"起来扫一遍"的进程级测试；变异 `target/hv/mut-sweep.py` 八条全红。
 
 **§20.10 的配对验证**（`scripts/econ-pairs.sh`，2026-12-21；CI 的闸表作业每次都跑，本机
 `scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，

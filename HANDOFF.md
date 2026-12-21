@@ -6,9 +6,11 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**`roomcli -fetch-replay <battle>`**（`ef5b310`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像目录的留量 `-record-keep`**（`ac829dd`）：
+   matchd / battled 起来先扫一遍、之后定时删掉比它老的 `.wrpl`，默认不给 = 原样；先红后绿，变异 `target/hv/mut-sweep.py` 八条全红。
+   **`roomcli -fetch-replay <battle>`**（`ef5b310`）：
    手上取录像的命令 —— 登录、向 apid 要自己那一局的 `.wrpl`、落成文件，apid 不给就把原话说出来、退 2；同一次提交里把 battled 的
-   health 测试改成"先开一局再问收场中"（CI 第 96 次运行红在探活和进程退出赛跑，见 §3）。**录像接口 `GET /v1/replay?battle=ID`**（`1bf7c0d`）：
+   health 测试改成"先开一局再问收场中"（CI 第 96 次运行红在探活和进程退出赛跑，见 §3；第 97 次运行全绿）。**录像接口 `GET /v1/replay?battle=ID`**（`1bf7c0d`）：
    战绩的下一半 —— 带会话拿自己打过的那一局收场时录下的 `.wrpl`（字节和 matchd / battled 落盘的一样）；先问库这一局里坐了谁
    （`econ.BattlePlayers`），不是自己的局和不认识的局回同一句 404；先红后绿，变异 `target/hv/mut-replay.py` 八条全红；
    `8cc348b` 把 battled 那条链路也验了录像。
@@ -32,7 +34,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -496,6 +498,10 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`182c419`（roomcli 取录像 + battled 探活测试先开一局 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 97 次
+  运行，run id 50704377052）：闸表作业 00:59:00→01:09:49Z（10 分 49 秒）；`go test` 那一步 matchd 202.4 / battled 61.8 / botworker 23.4 /
+  taskqueue 18.3 秒；`-race` 那一步 worms 8.8 / battled 59.9 / taskqueue 19.1 / botworker 19.5 秒，没有报告；Windows 列 00:58:57→01:03:10Z、
+  Apple 93 秒、wasm 36 秒、Linux 101 秒、fmt + clippy 19 秒、矩阵 2 秒。第 96 次运行红的那条（battled 探活）这次绿。
 - **2026-12-21（UTC），`7eac825`（matchd / battled 的 `GET /v1/health`）在 GitHub Actions 上红**：闸表作业（run id 50703113036，第 96 次运行）
   00:46:59→00:51:24Z，红在 `go test` 那一步只有一处：`hosts/battled` 的 `TestHealthAnswersWithoutACredential` 0.97 秒后
   "GET /v1/health while draining: … connect: connection refused" —— 没有局的时候 drain 没有要等的，`POST /v1/shutdown` 一回来进程就退，
@@ -2024,7 +2030,8 @@ matchd / battled 写的，apid 只读。先红（编译不过：没有 `BattlePl
 不是 ErrNoSuchBattle）；端到端 `TestSettlementReachesTheDatabase` 末尾多一段（打完一局、同一个会话要录像，字节和 matchd 落盘的
 那份相同）。变异 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
 Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0；最后一条先写成编译不过的 `= 0`，改成 `0 * uint64(id)` 才算数）。
-跳过的：C# 没加取录像的调用；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）。~~roomcli 没加取录像的命令~~
+跳过的：C# 没加取录像的调用。~~录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）~~（同日稍后做了
+`-record-keep`，见下面「录像目录的留量」）。~~roomcli 没加取录像的命令~~
 （同日稍后补上，`ef5b310`：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE]` —— 不打局、不装 wasm，
 登录拿会话、`GET /v1/replay?battle=…`、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给就把它的话打出来、退 2。先红（flag 没定义，
 Usage 退 2）后绿：`TestSettlementReachesTheDatabase` 末尾多了这一段（16.9 秒；拿到的和 matchd 落盘的逐字节相同；`no-such-battle`
@@ -2033,6 +2040,20 @@ Usage 退 2）后绿：`TestSettlementReachesTheDatabase` 末尾多了这一段�
 第一次跑是红的：那条链路里的 apid 原来没带 `-record-dir`，回的是 `404 replays are not kept on this host`；带上就绿（14.7 秒）。
 顺手把"再登录一次拿新会话"抽成 `c.signIn(t)`，两条链路共用）。
 
+**录像目录的留量 `-record-keep`**（2026-12-21，`hosts/internal/roomutil/sweep.go` 的 `SweepReplays` / `KeepReplays`，
+matchd / battled 各多一个 `-record-keep`）：录像目录原来只长不短。`-record-keep 72h`（`-record-dir` 给了才生效；默认 0 =
+不留量，原样）：进程起来先扫一遍，之后每 `keep` 一次，删掉目录**顶层**上修改时间比 `keep` 老的 `*.wrpl`；别的文件
+（matchd 的 `.write-check-*`、临时文件）、子目录里的、叫 `x.wrpl` 的目录都不碰；正在写的那一份修改时间是现在，不会被
+当成老的 —— 所以 matchd 和 battled 共用一个目录、各带各的开关也不会互相删掉正在写的。删掉了才写一行
+`record  sweep <dir>: removed N recording(s) older than <keep>`。这是运维要不要留量的决定，所以默认关；apid 的对账
+（`-reconcile -record-dir`）要从一个卡住的 running 局的录像里重新结算，`keep` 要是比对账找的年龄（`-reconcile-age`，
+默认 1 小时）还短，那种局的录像就先被删了、只能标 aborted —— 留量别给得比对账周期短。
+先红（两个函数没定义；两个宿主 `flag provided but not defined`）后绿：roomutil `TestSweepReplaysDeletesOnlyOldRecordings`
+（删了谁 / 没删谁、第二遍 0、keep 0 不删、目录不在要报错）和 `TestKeepReplaysSweepsUntilCanceled`（起来先扫一遍、
+之后每 20 ms 一遍、cancel 就返回、删掉了才说）；matchd `TestMatchdSweepsOldRecordingsOnStart`（31.6 秒；不给开关的那一半
+也在里面）、battled `TestBattledSweepsOldRecordingsOnStart`（5.1 秒）。变异 `target/hv/mut-sweep.py` 八条全红。
+跳过的：多进程同时扫同一个目录没测（各删各的，`os.Remove` 失败就不计数）；`keep` 很短（秒级）的时候一局还没写完
+会不会被删没测 —— 一局最长 42 秒，`keep` 给到分钟以上就不会；默认值要不要开是用户的决定。
 **几个局同时开、同时收**（2026-12-21，`hosts/matchd/settle_test.go` 的 `TestMatchdRunsSeveralRoomsAtOnce`）：之前走完整链路的
 测试都是一局一局的，正式运行时一台 matchd 上同时开着好几局。8 个人几乎同时排队（8 个 roomcli 并发；`playAs` 是 `play` 的
 能在 goroutine 里跑的版本，不碰 `t`、不写 `c`），凑成 4 局两个人一局（排队的人到得齐，1 秒补位没轮到；补位混着的情形算不上
