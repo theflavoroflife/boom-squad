@@ -1,4 +1,5 @@
-// Package testutil 是几个宿主的测试共用的小东西（现在只有拿空端口这一样）。
+// Package testutil 是几个宿主的测试共用的小东西：拿空端口（FreePort），和读子进程听 `:0` 之后报出来的地址
+// （ReadAddrFile —— 能用后者的就用后者，前者拿到的号在子进程去听之前还可能被别人占）。
 package testutil
 
 import (

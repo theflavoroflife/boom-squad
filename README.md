@@ -1822,7 +1822,10 @@ room 4 `bind: address already in use`）。给一个非零的基数还是老办�
 `hosts/matchd/settle_test.go` 的 `TestRoomdWritesTheAddressItListensOn`（roomd 自己那一半：文件里的地址 = 日志里的
 `listen`、连得上）和 `TestMatchdRoomsListenOnKernelPorts`（matchd 那一半：几局两两不同、同一局的人拿到同一个地址、
 端口不小于 1024、两处日志一致），都先红后绿；matchd 包里的测试和闸表（27–31 条）都改走默认的 `0`。
-没做的：battled 的 game / control 端口、gated / apid / matchd 自己的 HTTP 端口还是测试先拿号再监听，同一类窗口还在。
+battled 同一天也有了 `-addr-file`：三个端口（`-listen` / `-control` / `-grpc`）都可以给 `127.0.0.1:0`，它把真正在听的地址
+写进去（每行 `game=` / `control=` / `grpc=`，没开 gRPC 就没有最后一行；日志 `listen` 那两行报的也是真地址），测试用
+`testutil.ReadAddrFile` 等（battled 包自己的、matchd 的 `startBattled`、botworker 的都改走它；`TestAddrFileNamesThePortsItListensOn`
+先红后绿）。没做的：gated / apid / matchd 自己的 HTTP 端口还是测试先拿号再监听，同一类窗口还在（窗口小：一个测试一起一个）。
 
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程

@@ -32,12 +32,6 @@ import (
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
-// freeAddr 给一个现在没人听的本机地址 —— 拿法在 `testutil.FreePort`（连续要几个也不重号）。
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	return testutil.FreePort(t)
-}
-
 func exeSuffix() string {
 	if runtime.GOOS == "windows" {
 		return ".exe"
@@ -174,12 +168,14 @@ func newQueueEnv(t *testing.T, extraBattled []string) *queueEnv {
 	if err := os.WriteFile(tokenFile, []byte(e.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	game, control := freeAddr(t), freeAddr(t)
-	e.control = control
+	// 端口让内核挑：battled 听 `:0`、把真地址写进 `-addr-file`（测试先拿号再递给它去听的话，中间那段空档里
+	// 号会被别的连接占掉，HANDOFF §6 第 34 条）。
+	addrFile := filepath.Join(e.dir, "battled.addr")
 	records := filepath.Join(e.dir, "records")
-	args := []string{"-listen", game, "-control", control, "-service-token", tokenFile, "-record-dir", records,
-		"-bot-queue", e.queueURL, "-hz", "480"}
+	args := []string{"-listen", "127.0.0.1:0", "-control", "127.0.0.1:0", "-addr-file", addrFile,
+		"-service-token", tokenFile, "-record-dir", records, "-bot-queue", e.queueURL, "-hz", "480"}
 	e.battled = start(t, build(t, e.dir, "battled"), filepath.Join(e.dir, "battled.log"), append(args, extraBattled...)...)
+	e.control = testutil.ReadAddrFile(t, addrFile, 15*time.Second, "game", "control")["control"]
 	e.workerBin = build(t, e.dir, "botworker")
 	return e
 }

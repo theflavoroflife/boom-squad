@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -85,12 +86,16 @@ type battlePorts struct{ game, control, grpc string }
 
 // startBattled 起一个 battled（HTTP 控制端口和 gRPC 端口各一个），等到控制接口应答。`extra` 是
 // 追加的参数（结算进库的那条测试要 `-record-dir`：matchd 带 `-api` 时会让它录下每一局，好让对账放）。
+// 三个端口都让内核挑（`127.0.0.1:0`），battled 把真正在听的地址写进 `-addr-file`（§6 第 34 条：测试先拿号再递给
+// 子进程去听，中间那段空档里号会被别的连接占掉）。
 func startBattled(t *testing.T, c *chain, bin map[string]string, name, key, token string, extra ...string) battlePorts {
 	t.Helper()
-	p := battlePorts{game: freePort(t), control: freePort(t), grpc: freePort(t)}
-	args := []string{"-listen", p.game, "-control", p.control, "-grpc", p.grpc,
+	file := filepath.Join(c.dir, name+".addr")
+	args := []string{"-listen", "127.0.0.1:0", "-control", "127.0.0.1:0", "-grpc", "127.0.0.1:0", "-addr-file", file,
 		"-service-token", token, "-ticket-key", key + ".pub", "-bot-seat", botSeatPath(), "-hz", "480"}
 	c.start(t, name, bin["battled"], append(args, extra...)...)
+	got := testutil.ReadAddrFile(t, file, 15*time.Second, "game", "control", "grpc")
+	p := battlePorts{game: got["game"], control: got["control"], grpc: got["grpc"]}
 	waitHTTP(t, "http://"+p.control+"/v1/rooms", http.StatusUnauthorized)
 	return p
 }

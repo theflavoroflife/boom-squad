@@ -126,6 +126,7 @@ type server struct {
 	load    *cpuLoad        // 自己进程的 CPU 忙碌程度，每秒量一次（`/v1/rooms` 报它）
 	work    string
 	game    string // 游戏端口的地址（bot 连它）
+	grpc    string // gRPC 端口真正在听的地址（没开是空）
 	// 优雅收场（shutdown）：draining 之后不再开房；drainStarted 在收场开始时关上（main 等它）；
 	// live 数着还没收场的房间；roomCtx 是房间的命 —— 宽限到了才取消。listener 等局收完才关。
 	draining     atomic.Bool
@@ -153,6 +154,8 @@ func main() {
 	control := flag.String("control", "127.0.0.1:7851", "the control port (HTTP): where matchd opens rooms")
 	grpcAddr := flag.String("grpc", "",
 		"also serve the control plane over gRPC on this address (host:port): the formal StartBattle (proto/battle/v1); empty = HTTP only")
+	addrFile := flag.String("addr-file", "",
+		"write the addresses actually listening on to this file (one key=address per line: game, control, grpc) for a parent that passed :0")
 	pubFile := flag.String("ticket-key", "", "the gate's public key file (hex, from `gated -genkey`)")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
 	recordKeep := flag.Duration("record-keep", 0,
@@ -269,8 +272,6 @@ func main() {
 			s.battle.Join(wire.NewConn(raw))
 		}
 	}()
-	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%s",
-		s.game, *control, *hz, s.pub != nil, s.record, s.botMode())
 	if *grpcAddr != "" {
 		// 占不住端口就在这里退出，不是一个不带 gRPC 的 battle 悄悄跑起来。
 		stop, err := s.listenGRPC(*grpcAddr)
@@ -291,6 +292,23 @@ func main() {
 		die("%v", err)
 	}
 	s.control = &http.Server{Handler: mux}
+	// 三个端口都是真正在听的地址（`-listen 127.0.0.1:0` 时不是递进来的那个）。
+	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%s",
+		s.game, ctl.Addr().String(), *hz, s.pub != nil, s.record, s.botMode())
+	// 端口是内核挑的（`-listen 127.0.0.1:0` 这些）时，父进程只能从这里知道地址：三个都听上了才写，而且写完才改名过来
+	// （读的一方不会读到半行；roomd 的 `-addr-file` 是同一个意思，它只有一个地址）。
+	if *addrFile != "" {
+		lines := "game=" + s.game + "\ncontrol=" + ctl.Addr().String() + "\n"
+		if s.grpc != "" {
+			lines += "grpc=" + s.grpc + "\n"
+		}
+		if err := os.WriteFile(*addrFile+".tmp", []byte(lines), 0o600); err != nil {
+			die("cannot write %s.tmp: %v", *addrFile, err)
+		}
+		if err := os.Rename(*addrFile+".tmp", *addrFile); err != nil {
+			die("cannot rename %s.tmp to %s: %v", *addrFile, *addrFile, err)
+		}
+	}
 	// 信号和 `POST /v1/shutdown` 走同一条收场。stop() 让第二个 Ctrl-C 回到默认行为：宽限里
 	// 等不及的话再按一次就直接退。
 	go func() {

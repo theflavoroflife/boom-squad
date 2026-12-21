@@ -61,10 +61,9 @@ func TestTwoMatchdProcessesShareAQueueInRedis(t *testing.T) {
 	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
-	game, control := freePort(t), freePort(t)
-	c.start(t, "battled", bin["battled"], "-listen", game, "-control", control,
-		"-service-token", token, "-ticket-key", key+".pub", "-bot-seat", botSeatPath(), "-hz", "480")
-	waitHTTP(t, "http://"+control+"/v1/rooms", http.StatusUnauthorized)
+	// 端口让内核挑（`startBattled`：battled 把真地址写进 `-addr-file`，§6 第 34 条）。
+	bp := startBattled(t, c, bin, "battled", key, token)
+	game, control := bp.game, bp.control
 
 	matches := []string{"http://" + freePort(t), "http://" + freePort(t)}
 	for i, match := range matches {

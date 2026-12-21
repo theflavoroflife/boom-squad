@@ -44,14 +44,16 @@ import (
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
-// testBattle 是一个起好的 battled：游戏端口和控制端口各一个，服务凭据在 `token`。
+// testBattle 是一个起好的 battled：游戏端口、控制端口、gRPC 端口各一个（都是内核挑的，从 `addrFile` 读来的），
+// 服务凭据在 `token`。
 type testBattle struct {
-	dir     string
-	game    string
-	control string
-	grpc    string
-	token   string
-	log     string
+	dir      string
+	addrFile string
+	game     string
+	control  string
+	grpc     string
+	token    string
+	log      string
 	// exited 在进程退出时收到它的退出状态（nil = 0）。测试结束时还没退就被 Kill。
 	exited chan error
 	cmd    *exec.Cmd // 给它发信号用（`signal`）
@@ -66,14 +68,10 @@ func (b *testBattle) signal(t *testing.T, sig syscall.Signal) {
 	}
 }
 
-// freeAddr 给一个现在没人听的本机地址 —— 拿法在 `testutil.FreePort`（连续要几个也不重号：CI 第 91 次
-// 运行里 game 和 control 拿到了同一个号，battled 起不来）。
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	return testutil.FreePort(t)
-}
-
 // newTestBattle 编 battled、起它，等到控制接口应答。`args` 接在默认参数后面。
+// 三个端口都让内核挑（`127.0.0.1:0`），battled 把真正在听的地址写进 `-addr-file`（`testutil.ReadAddrFile`）——
+// 测试先 `freeAddr` 拿号再递给它去听的话，中间那段空档里号会被别的连接当源端口占掉（CI 第 91 / 94 / 119 次运行，
+// HANDOFF §6 第 34 条）。
 func newTestBattle(t *testing.T, args ...string) *testBattle {
 	t.Helper()
 	root := simhost.RepoRoot()
@@ -92,7 +90,7 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	if _, err := rand.Read(key[:]); err != nil {
 		t.Fatal(err)
 	}
-	b := &testBattle{dir: dir, game: freeAddr(t), control: freeAddr(t), grpc: freeAddr(t),
+	b := &testBattle{dir: dir, addrFile: filepath.Join(dir, "battled.addr"),
 		token: hex.EncodeToString(key[:]), log: filepath.Join(dir, "battled.log"), exited: make(chan error, 1)}
 	tokenFile := filepath.Join(dir, "service.token")
 	if err := os.WriteFile(tokenFile, []byte(b.token+"\n"), 0o600); err != nil {
@@ -103,8 +101,8 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 		t.Fatal(err)
 	}
 	// gRPC 那一面每个测试里的 battled 都开着（-grpc）；HTTP 控制接口照样有。
-	cmd := exec.Command(bin, append([]string{"-listen", b.game, "-control", b.control, "-grpc", b.grpc,
-		"-service-token", tokenFile}, args...)...)
+	cmd := exec.Command(bin, append([]string{"-listen", "127.0.0.1:0", "-control", "127.0.0.1:0", "-grpc", "127.0.0.1:0",
+		"-addr-file", b.addrFile, "-service-token", tokenFile}, args...)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("cannot start battled: %v", err)
@@ -115,6 +113,9 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 		_ = cmd.Process.Kill()
 		_ = log.Close()
 	})
+	// 文件是一次写完的：game / control 到了，grpc 要么在要么这个 battled 没开它。
+	got := testutil.ReadAddrFile(t, b.addrFile, 15*time.Second, "game", "control")
+	b.game, b.control, b.grpc = got["game"], got["control"], got["grpc"]
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		code, _ := b.call(t, http.MethodGet, "/v1/health", "", false) // 探活不要凭据；起来之前连不上
@@ -738,5 +739,32 @@ func TestASecondSIGTERMExitsAtOnce(t *testing.T) {
 	}
 	if n := settles(); n != 0 {
 		t.Fatalf("a room cut off by the second SIGTERM was settled %d time(s):\n%s", n, b.output())
+	}
+}
+
+// `-addr-file`：端口让内核挑（`-listen 127.0.0.1:0` 这些，`newTestBattle` 现在就是这么起的）时，父进程只能从这个文件
+// 知道地址 —— 每行 `game=` / `control=` / `grpc=`，是它真正在听的（端口不小于 1024，不是 `:0`）、和日志里 `listen` 那两行
+// 一样，而且连接连得上（文件出现就说明三个都在听了）。没开 gRPC 的 battled 不写 `grpc=` 那一行。
+func TestAddrFileNamesThePortsItListensOn(t *testing.T) {
+	b := newTestBattle(t)
+	for name, addr := range map[string]string{"game": b.game, "control": b.control, "grpc": b.grpc} {
+		_, port, _ := net.SplitHostPort(addr)
+		if n, err := strconv.Atoi(port); err != nil || n < 1024 {
+			t.Fatalf("-addr-file says %s=%q, want the address it listens on\n%s", name, addr, b.output())
+		}
+		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("-addr-file says %s=%s but nothing answers there: %v\n%s", name, addr, err, b.output())
+		}
+		_ = conn.Close()
+	}
+	for _, want := range []string{"listen   " + b.game + " (game)  " + b.control + " (control)", "listen   " + b.grpc + " (grpc)"} {
+		if !strings.Contains(b.output(), want) {
+			t.Fatalf("battled's log does not say %q:\n%s", want, b.output())
+		}
+	}
+	plain := newTestBattle(t, "-grpc", "")
+	if text, err := os.ReadFile(plain.addrFile); err != nil || strings.Contains(string(text), "grpc=") {
+		t.Fatalf("with gRPC off -addr-file is %q (%v), want no grpc= line:\n%s", text, err, plain.output())
 	}
 }

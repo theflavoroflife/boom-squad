@@ -43,7 +43,8 @@ func (s *server) listenGRPC(addr string) (stop func(), err error) {
 			die("grpc: %v", err)
 		}
 	}()
-	logf("listen   %s (grpc)", addr)
+	s.grpc = ln.Addr().String() // 真正在听的（`-grpc 127.0.0.1:0` 时不是递进来的那个）
+	logf("listen   %s (grpc)", s.grpc)
 	return func() { stopGRPC(gs, tn) }, nil
 }
 
