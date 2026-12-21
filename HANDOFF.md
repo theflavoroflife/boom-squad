@@ -15,7 +15,8 @@
    从没放过一份 —— `TestCSharpClientPlaysARecordedReplay` 现在把版本 3 那份切掉末尾、头部改成 2 放一遍（`content=N`、`verified=True`、谁都不戴），
    变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`），第二批八条（热座键盘 / 替对手结束回合 / 两个人共用键盘 / 线程上想 / 个人页 / 商城两条 /
    装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5），第三批四条（HUD 数活虫 / "戴着什么"那一块 / `Seek` 两条）全红
-   （`mut-debt3.py`），第四批四条（`GateClient` 的局数列表 / 录像字节 / 真 apid 那条的录像和战绩）全红（`mut-debt4.py`，2026-12-22）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+   （`mut-debt3.py`），第四批四条（`GateClient` 的局数列表 / 录像字节 / 真 apid 那条的录像和战绩）全红（`mut-debt4.py`，2026-12-22）；"联机打着的时候不给点"
+的判断抽成 `ProfilePanel.WatchBlocked` 之后有了测试和变异（同一天稍后）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
    对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
    冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
    编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
@@ -3190,7 +3191,9 @@ HUD 数活虫（死虫也数 → `TestCSharpHudCountsTheLiving` 红在 `1=0/4` �
 `step-to`），四条全红。第四批（2026-12-22，`target/hv/mut-debt4.py`，只动 `target/`）：`GateClient` 那两条测试本身 —— 局数列表丢掉没收场的
 （→ `TestCSharpClientListsMatchesAndFetchesAReplay` 红在 `matches 2`）、拿到的录像字节丢掉（同一条，红在 `replay b-new 7 bytes`）、录像短一个字节
 （→ 真 apid 那条 `TestCSharpClientFetchesTheReplayApidHas` 红在 `1051 bytes`）、战绩的 mmr 多一位（同一条，红在"和 bot 打的一局不动等级分"），
-四条全红。还欠的："联机打着的时候不给点"没有测试（那一条判断在 `BoomSquadRunner.OnGUI` 里，冒烟不编它）。
+四条全红。"联机打着的时候不给点"原来只在 `BoomSquadRunner.DrawProfile` 里、冒烟不编它 —— 2026-12-22 把判断抽成
+`ProfilePanel.WatchBlocked(OnlineSession.Phase?)`（只有 Running 挡），冒烟 `-profile` 多一行 `client   profile-page  watch none=ok idle=ok
+running=in-a-match finished=ok failed=ok`，`TestCSharpClientPlaysARecordedReplay` 核，变异（只要开着会话就挡 → `idle=in-a-match`）红。
 
 **验证债：版本 2 的录像**（2026-12-21，`4c0a431`；`hosts/matchd/csharp_test.go` 的 `TestCSharpClientPlaysARecordedReplay`）：装饰物之前落的局是版本 2
 的 `.wrpl`（帧后有内容块、没有"戴着什么"），C# 那条分支（`Replay.Parse` 的 `format == 2`）一直有、但从没放过一份。现在测试把版本 3 那份
