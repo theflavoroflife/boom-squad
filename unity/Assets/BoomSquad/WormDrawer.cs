@@ -11,6 +11,9 @@ namespace BoomSquad
     // 挑形状和颜色（帽 = 帽檐 + 帽身两个方块、十字 = 两个细方块、皮肤 = 把球队本身调色、别的 = 一个小方块），
     // 和开发窗口 `draw.rs` 画的是同一张表、同一个答案。没拿到名册就是什么都不戴。
     //
+    // 准星线（`AimGuide`，2026-12-21 起）：轮到的那只虫子的炮口到线尾一串小方块（虚线，和开发窗口一样），力度越大越长；
+    // 不在瞄准相位整串藏起来。两端也是 sim 说的（`sim_muzzle` / `sim_dir`），壳里只负责把它们之间的点摆出来。
+    //
     // 位置全部来自 `Match.Worm(i)` / `Match.Projectile(i)`（sim 写出来的视图，不是猜的）；"每帧调一次"是
     // `BoomSquadRunner.Update` 的事。联机那一路喂的是 `session.Match`，放录像那一路（`BoomSquadRunner` 填了
     // `replayFile`）直接喂 `ReplayPlayer.Match` —— 同一个 sim 视图，画法一样。本机没装 Unity，这个文件没有在
@@ -21,7 +24,9 @@ namespace BoomSquad
         [SerializeField] float cellSize = 0.05f;
 
         // 画在地形前面一点：相机在 -z 这边看着 +z，越小越靠前。
-        const float WormZ = -0.2f, ShotZ = -0.3f;
+        const float WormZ = -0.2f, ShotZ = -0.3f, AimZ = -0.25f;
+        // 准星线上相邻两个小方块隔几格。
+        const int AimDotGap = 8;
 
         static readonly Color[] TeamColors =
         {
@@ -35,6 +40,8 @@ namespace BoomSquad
         string[][] worn;
         // hats[i]：第 i 只虫子头顶上那一排（一件一到两个方块）。表换了才重建（`SetWorn`），每帧只挪位置。
         GameObject[][] hats;
+        // 准星线的那串小方块：第一次 `Sync` 建够满力那么长（175 格 ÷ 间隔 + 1），每帧只用前面那几个。
+        GameObject[] aimDots;
         readonly List<Material> materials = new List<Material>();
 
         // 联机那一路。
@@ -83,6 +90,29 @@ namespace BoomSquad
                             row[k].transform.localPosition = worms[i].transform.localPosition +
                                 new Vector3((k - (row.Length - 1) * 0.5f) * cellSize * 0.9f, cellSize * 1.1f, 0f);
                     }
+                }
+            }
+            if (aimDots == null)
+            {
+                int most = (AimGuide.LengthOf(ushort.MaxValue) + AimDotGap - 1) / AimDotGap + 1;
+                aimDots = new GameObject[most];
+                float s = cellSize * 0.6f;
+                for (int i = 0; i < aimDots.Length; i++)
+                    aimDots[i] = SpawnBox("Aim dot " + i, new Vector3(s, s, s), Color.white);
+            }
+            // 第 k 个在第 k / n 段的末尾（n = 这条线分几段）：第 0 个在炮口、最后一个落在线尾上。
+            AimGuide guide = AimGuide.Read(match);
+            for (int i = 0; i < aimDots.Length; i++)
+                aimDots[i].SetActive(false);
+            if (guide.Visible)
+            {
+                int n = (guide.Length + AimDotGap - 1) / AimDotGap;
+                for (int k = 0; k <= n; k++)
+                {
+                    float x = guide.FromX + (guide.ToX - guide.FromX) * (float)k / n;
+                    float y = guide.FromY + (guide.ToY - guide.FromY) * (float)k / n;
+                    aimDots[k].SetActive(true);
+                    aimDots[k].transform.localPosition = Board.CellToWorld(match, x, y, cellSize) + Vector3.forward * AimZ;
                 }
             }
             for (int i = 0; i < shots.Length; i++)

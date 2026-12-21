@@ -643,6 +643,22 @@ pub unsafe extern "C" fn sim_muzzle(state: *const u8, out: *mut Vec2) -> i32 {
     OK
 }
 
+/// 瞄准角（1024 步整圈，和 `Turn.aim` / `TurnView.Aim` 同一个数）→ 单位方向（两个 `Fx`）：
+/// `trig::dir`，发射炮弹用的那一个。给壳画准星线用（`sim-dev` 的 `draw.rs` 画的就是它）——
+/// 线指哪炮弹就往哪飞，不靠壳拿浮点三角函数再算一遍。0 = 右、256 = 下、512 = 左；
+/// 负数和超过一圈的数按 `Angle::from_steps` 取模。
+///
+/// # Safety
+/// 见模块头的契约。`out` 必须指向至少 16 个可写字节（两个 `Fx`）。
+#[no_mangle]
+pub unsafe extern "C" fn sim_dir(steps: i32, out: *mut Vec2) -> i32 {
+    if out.is_null() {
+        return ERR_NULL;
+    }
+    *out = sim::trig::dir(Angle::from_steps(steps));
+    OK
+}
+
 /// 一个 `kind` 字节 → 它的名字（ASCII，不带结尾零），写进 `out`，
 /// 返回写入的字节数。非法 `kind` 或者 `cap` 装不下就返回 0 且不写。
 ///
@@ -1236,5 +1252,28 @@ pub unsafe extern "C" fn sim_bot_wants_think(bot: *const Thinker, state: *const 
 pub unsafe extern "C" fn sim_bot_free(bot: *mut Thinker) {
     if !bot.is_null() {
         drop(Box::from_raw(bot));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `sim_dir`：瞄准角（1024 步整圈，和 `Turn.aim` 同一个数）→ 发射方向，Q16.16。0 = 右、256 = 下（sim 的 y 朝下）、
+    // 512 = 左；一整圈绕回 0；空指针是 `ERR_NULL`。
+    #[test]
+    fn sim_dir_is_the_launch_direction() {
+        unsafe {
+            let mut d = Vec2::ZERO;
+            assert_eq!(sim_dir(0, &mut d), OK);
+            assert_eq!((d.x.to_bits(), d.y.to_bits()), (65_536, 0));
+            assert_eq!(sim_dir(256, &mut d), OK);
+            assert_eq!((d.x.to_bits(), d.y.to_bits()), (0, 65_536));
+            assert_eq!(sim_dir(512, &mut d), OK);
+            assert_eq!((d.x.to_bits(), d.y.to_bits()), (-65_536, 0));
+            assert_eq!(sim_dir(1024, &mut d), OK);
+            assert_eq!(d.x.to_bits(), 65_536);
+            assert_eq!(sim_dir(0, std::ptr::null_mut()), ERR_NULL);
+        }
     }
 }

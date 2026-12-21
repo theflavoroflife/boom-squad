@@ -104,6 +104,22 @@ namespace BoomSquad
         public bool IsOver => SimNative.sim_game_over(state) != 0;
         public bool AcceptsInput(byte slot) => SimNative.sim_accepts_input(state, slot) != 0;
         public ulong StateHash() => SimNative.sim_hash(state);
+
+        // 炮口：轮到的那只虫子身体中心沿瞄准方向 10 格（sim 格子，Q16.16）。准星线从这儿起（`AimGuide`）。`sim_muzzle`。
+        public Vec2Fx Muzzle()
+        {
+            Vec2Fx muzzle;
+            Check("sim_muzzle", SimNative.sim_muzzle(StateBuffer, out muzzle));
+            return muzzle;
+        }
+
+        // 瞄准角（1024 步整圈，`Turn.Aim` 那一个）→ 发射方向（Q16.16 的单位向量；炮弹初速度用的就是它）。`sim_dir`。
+        public static Vec2Fx LaunchDirection(int steps)
+        {
+            Vec2Fx dir;
+            Check("sim_dir", SimNative.sim_dir(steps, out dir));
+            return dir;
+        }
         // 这一份 State 的原生缓冲，只给同样走 `sim_ffi` 的调用用（`BotSeat`：它拷一份去推演，不改这份）。
         internal SimBuffer StateBuffer
         {

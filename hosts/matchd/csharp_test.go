@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -488,6 +489,67 @@ func TestCSharpHudNamesTheWinner(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "client   hudlines  game over   team "+done[1]+" wins") {
 		t.Fatalf("the C# smoke did not print the game-over line for team %s:\n%s", done[1], out)
+	}
+}
+
+// 准星线（`AimGuide.Read`）：从炮口出发（炮口 = 身体中心沿瞄准方向 10 格，身体中心在脚底上方 4 格 —— sim 的 `Worm::muzzle`、
+// `WORM_H` / 2）、沿发射方向（`sim_dir`，炮弹初速度用的就是它）、长 `48 + power >> 9` 格（和开发窗口 `draw.rs` 同一个式子）。
+// 方向由 Go 这边拿 aim 角用浮点三角函数另算一遍，两端点的差要在 ±2 格以内；收场之后不画（`hidden`）。
+// 开头另有四段定死的（`AimGuide.Extend`，从原点出发）：0 / 45 / 90 / 180 度和力度那一项（0 → 48 格、满力 → 175 格）。
+func TestCSharpAimGuidePointsWhereTheShotGoes(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"client   aimline  steps=0 power=0  len 48  to 48,0",
+		"client   aimline  steps=128 power=65535  len 175  to 123,123",
+		"client   aimline  steps=256 power=0  len 48  to 0,48",
+		"client   aimline  steps=512 power=8192  len 64  to -64,0",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# smoke did not print %q:\n%s", want, out)
+		}
+	}
+	aim := regexp.MustCompile(`client\s+aim\s+tick (\d+)\s+from (-?\d+),(-?\d+)\s+to (-?\d+),(-?\d+)\s+len (\d+)\s+aim=(\d+)\s+power=(\d+)\s+body (-?\d+),(-?\d+)`).
+		FindAllStringSubmatch(string(out), -1)
+	if len(aim) < 2 {
+		t.Fatalf("the C# bot-seat smoke printed %d aim lines, want at least 2:\n%s", len(aim), out)
+	}
+	for _, m := range aim {
+		n := make([]int, len(m)-1)
+		for i := range n {
+			n[i], _ = strconv.Atoi(m[i+1])
+		}
+		tick, fx, fy, tx, ty, length, steps, power, bx, by := n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]
+		if length != 48+(power>>9) {
+			t.Fatalf("tick %d: the aim line is %d cells long at power %d, want %d", tick, length, power, 48+(power>>9))
+		}
+		theta := 2 * math.Pi * float64(steps) / 1024
+		cos, sin := math.Cos(theta), math.Sin(theta)
+		near := func(got, want float64) bool { return math.Abs(got-want) <= 2 }
+		// 线尾 = 炮口 + 长 × 方向（sim 的 y 朝下，90 度是 +y，和 sin 同号）。
+		if !near(float64(tx-fx), float64(length)*cos) || !near(float64(ty-fy), float64(length)*sin) {
+			t.Fatalf("tick %d: aim=%d goes (%d,%d) → (%d,%d), want about (%.1f,%.1f) from the muzzle:\n%s",
+				tick, steps, fx, fy, tx, ty, float64(length)*cos, float64(length)*sin, m[0])
+		}
+		// 炮口 = 身体中心（脚底上方 4 格）沿瞄准方向 10 格。
+		if !near(float64(fx-bx), 10*cos) || !near(float64(fy-(by-4)), 10*sin) {
+			t.Fatalf("tick %d: aim=%d muzzle (%d,%d) is not 10 cells from the body centre (%d,%d) in that direction:\n%s",
+				tick, steps, fx, fy, bx, by-4, m[0])
+		}
+	}
+	done := regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=(\d+)`).FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# bot-seat smoke did not finish:\n%s", out)
+	}
+	hidden := regexp.MustCompile(`client\s+aim\s+tick (\d+)\s+hidden`).FindAllStringSubmatch(string(out), -1)
+	if len(hidden) != 1 || hidden[0][1] != done[1] {
+		t.Fatalf("the aim guide after the game: %v, want exactly one line at tick %s saying hidden:\n%s", hidden, done[1], out)
 	}
 }
 
@@ -1238,6 +1300,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Assets/BoomSquad/GatePanel.cs",
 	"unity/Assets/BoomSquad/Hud.cs",
+	"unity/Assets/BoomSquad/AimGuide.cs",
 	"unity/Assets/BoomSquad/ProfilePanel.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }

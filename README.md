@@ -604,6 +604,16 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 冒烟收场之后把 `Lines()` 逐行打成 `client   hudlines  …`；`TestCSharpHudNamesTheWinner` 核开局 `over=-`、收场那行的 `over=` 等于冒烟
 `winner=` 的那个数、`game over` 那一行。
 
+**准星线**（2026-12-21 起）：`AimGuide.Read(SimMatch)` —— 轮到的那只虫子的炮口到线尾那一段（整格）：`From` 是炮口（`SimMatch.Muzzle()` =
+`sim_muzzle`：身体中心沿瞄准方向 10 格）、`To` = 炮口 + 方向 × 长（方向 `SimMatch.LaunchDirection(Turn.Aim)` = 新的 FFI 导出 `sim_dir`，
+就是炮弹初速度用的 `trig::dir`；长 `48 + power >> 9` 格，0 力 48、满力 175，和开发窗口 `draw.rs` 同一个式子），壳里不算三角函数 ——
+线指哪炮弹就往哪飞。只在瞄准相位 `Visible`（炮弹在飞的时候画一条准星线，看起来像"还能再打一发"）。冒烟 `-hotseat-bot 7` 开头四段
+定死的 `client   aimline  steps=128 power=65535  len 175  to 123,123`（0 / 45 / 90 / 180 度各一段），和 hud 同一扇门各一行
+`client   aim  tick 1  from 120,305  to 199,225  len 112  aim=896 power=32768  body 113,317`，收场之后一行 `client   aim  tick 1181  hidden`；
+`TestCSharpAimGuidePointsWhereTheShotGoes` 拿 `aim` 用浮点三角函数另算一遍方向核 `To`（±2 格）、核炮口离身体中心（脚底上方 4 格）
+正好 10 格、核长度那一项和收场后的 `hidden`（三处变异各红一次：力度那一项算密一倍、方向偏 11 度、收场后还画）。
+Rust 那边 `sim_dir` 有一条单元测试（`sim-ffi` 的 `tests::sim_dir_is_the_launch_direction`：0 / 256 / 512 / 1024 步各是哪个方向、空指针 `ERR_NULL`）。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -646,6 +656,9 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
   什么都不做）给每只虫子头顶上一排小方块：`hat_*` 帽檐 + 帽身、`grave_*` 两个细方块成十字、`skin_*` 把球调成队色和
   装饰物色的一半一半（重建时先调回队色）、别的前缀一个小方块；形状和颜色由 `Hats.Of` 定（`Hats.cs`，不碰 UnityEngine，
   和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据：形状看前缀、颜色看字节和，四个颜色）；没拿到名册就什么都不戴。
+  **准星线**（上面「准星线」）：`AimGuide.Read(match)` 的炮口到线尾一串白色小方块（每 8 格一个、虚线，和开发窗口一样；
+  第一次 `Sync` 建够满力那么长 —— 23 个，每帧只用前面那几个），力度越大越长，不在瞄准相位整串藏起来。联机那一路对手瞄准时也画
+  （看得到他瞄哪；开发窗口只画自己那一席的 —— 这里先不分会席）。
 
 接法：空物体挂 `TerrainPainter` + `WormDrawer`（`cellSize` 两边要一样），另一个空物体挂 `BoomSquadRunner`
 把那两个拖进去；相机在 `-z` 这边看着原点（默认相机就行）；先 `scripts/dev-match.sh` 起好服务端，再按
@@ -714,7 +727,8 @@ Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawe
 只是少一块）；四条拒收只验了退出码和那一句话（每条一种坏法，没有穷举）。场景里
 "看录像"的入口（`replayFile`，2026-12-21）只编过：按真实时间攒 tick 那几行（480 Hz 下一帧 8 步、卡过之后不追）
 没跑过，放出来的画面没看过。场景里的装饰物（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的
-颜色好不好看，都没看过。
+颜色好不好看，都没看过。场景里的准星线（`WormDrawer` 那串小方块，2026-12-21）只编过：两端是对的（冒烟核过），小方块的疏密、
+大小、盖在地形上好不好看，都没看过。
 
 ## 投机与回滚
 

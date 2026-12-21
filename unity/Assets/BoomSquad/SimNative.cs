@@ -68,6 +68,13 @@ namespace BoomSquad
         public int Height => Math.Max(0, Y1 - Y0);
     }
 
+    // `sim_muzzle` / `sim_dir` 交回来的一对定点数（Q16.16：小数点在第 16 位上，`X >> 16` 是整格）。
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Vec2Fx
+    {
+        public int X, Y;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct RenderHeader
     {
@@ -141,6 +148,9 @@ namespace BoomSquad
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_carved_rect(IntPtr ev, out TerrainRect rect);
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_blit(
             SimBuffer state, uint x0, uint y0, uint x1, uint y1, [Out] byte[] bytes, uint length);
+        // 炮口和发射方向（`AimGuide` 画准星线用）：交回来的都是 Q16.16 的定点数对（`Vec2Fx`）。
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_muzzle(SimBuffer state, out Vec2Fx muzzle);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_dir(int steps, out Vec2Fx dir);
         // 对手（bot）：原生库才有这一段（wasm 那一列不编它）。
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr sim_bot_new(byte slot);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_bot_think(

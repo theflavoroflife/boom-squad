@@ -733,6 +733,14 @@ internal static class NetBridgeSmoke
 // `threaded`：想的那几步不在这里的线程上等，交给线程池（`BotSeat.BeginThink` / `Poll`）：交出去之后 sim 不走（停着的这一局就是它
     // 看到的局面），`Poll` 到帧回来才喂、才走下一步；不想的 tick 照旧 `Think`。收场一行多一段 ` on-thread=N`（交给线程几次）；
     // ticks / frames / hash / turns / winner / decisions 要和同步那一遍一样 —— hosts/matchd 的 `TestCSharpThreadedBotSeatPlaysTheSameGame`
+    // 一段定死的准星线：从原点沿 `steps` 方向走 `AimGuide.LengthOf(power)` 格，`client   aimline  steps=S power=P  len L  to x,y`。
+    static void PrintAimLine(int steps, int power)
+    {
+        int len = AimGuide.LengthOf((ushort)power), tx, ty;
+        AimGuide.Extend(0, 0, SimMatch.LaunchDirection(steps), len, out tx, out ty);
+        Console.WriteLine("client   aimline  steps={0} power={1}  len {2}  to {3},{4}", steps, power, len, tx, ty);
+    }
+
     // 跑两遍比。Unity 热座里对手就是这条路（`BoomSquadRunner.Update`）。
     static int BotSeatRun(ulong seed, bool threaded)
     {
@@ -750,6 +758,11 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   hudclock  ticks=1799 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 1799 }, 1800)));
         Console.WriteLine("client   hudclock  unlimited {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 999999 }, 0)));
         Console.WriteLine("client   hudclock  settling {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 3, PhaseTicks = 5 }, 1800)));
+        // 准星线的几段定死的（`AimGuide.Extend`，从原点出发）：方向表和力度那一项。
+        PrintAimLine(0, 0);
+        PrintAimLine(128, 65535);
+        PrintAimLine(256, 0);
+        PrintAimLine(512, 8192);
 
         int frames = 0, decisions = 0, onThread = 0;
         bool sawTeam1 = false;
@@ -762,6 +775,13 @@ internal static class NetBridgeSmoke
                 sawTeam1 |= match.AcceptsInput(1);
                 Console.WriteLine("client   botseat  tick {0}  hud {1}", tick, Hud.Read(match).Describe());
                 Console.WriteLine("client   botseat  tick {0}  turn {1}", tick, Hud.Read(match).DescribeTurn());
+                // 准星线（`AimGuide.Read`）：同一扇门各一行 `client   aim  tick T  from x,y  to x,y  len L  aim=A power=P  body x,y`
+                // （body 是轮到的那只虫子的脚底，sim 格子），收场之后一行 `client   aim  tick T  hidden`；hosts/matchd 的
+                // `TestCSharpAimGuidePointsWhereTheShotGoes` 拿 aim 角用浮点三角函数另算一遍方向，核这两端。
+                AimGuide guide = AimGuide.Read(match);
+                WormView body = match.Worm(match.Turn.Worm);
+                Console.WriteLine("client   aim  tick {0}  from {1},{2}  to {3},{4}  len {5}  aim={6} power={7}  body {8},{9}",
+                    tick, guide.FromX, guide.FromY, guide.ToX, guide.ToY, guide.Length, match.Turn.Aim, match.Turn.Power, body.X, body.Y);
             }
             int n = 0;
             for (int b = 0; b < 2; b++)
@@ -817,6 +837,7 @@ internal static class NetBridgeSmoke
         // 收场之后 OnGUI 会画的几行（`Hud.Lines()`，一队一行 + 回合那一行 + 收场那一行）。
         foreach (string line in Hud.Read(match).Lines())
             Console.WriteLine("client   hudlines  {0}", line);
+        Console.WriteLine("client   aim  tick {0}  {1}", match.Tick, AimGuide.Read(match).Visible ? "visible" : "hidden");
 
         // 放一遍：新的 SimMatch，从 tick 0 起每 tick 只喂日志里属于这个 tick 的帧。
         var again = new SimMatch(spec, seed);
