@@ -6,7 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像里带上每个席位开局戴的（容器版本 3）**（`4a7fbb1`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**开发窗口里把每队开局戴着的画在虫子头上**（`f9ee4bb`）：
+   `sim-dev --match` 拿到的名册（`shop::worn_table`，下标 = 席位 = 队）和版本 3 录像里那一块都递给 `draw_frame`（新参数
+   `draw::Worn`）：那一队每只活着的虫子头顶上方（血条、回合标记之上）一排 5×5 的形状，`hat_*` 帽檐 + 帽身、`grave_*` 十字、
+   `skin_*` 环、别的前缀一个点，颜色看 id 的字节和；热座 / `--connect` / 老录像是空表。先红后绿两条（`draw.rs`、`shop.rs`）；
+   窗口要人开着看，没手工跑。顺手 `cargo fmt --all`：上一刀三个文件没过 rustfmt，CI 第 115 次（`56ea810`）因此红在 lint 作业
+   （其余作业绿、矩阵跳过，§3），这一刀之后 `cargo fmt --all --check` 本机干净 —— **以后提交前跑它，clippy 不查格式**。
+   Unity 场景里画在对手身上还没做（§8）。再前面是 **录像里带上每个席位开局戴的（容器版本 3）**（`4a7fbb1`）：
    `.wrpl` 的 `format_ver = 3` —— 内容块之后再附一块"每个席位开局戴的装饰物"（`u8 席位数 | 每席 u8 件数 |
    每件 u8 长度 + ASCII id`，自描述、不超过 8 席 × 8 件、id `^[A-Za-z0-9_-]{1,32}$`），长度在头部第 96 字节的 u16
    （`_reserved[0..2]`）。matchd `record()` 问 apid 来的 `seating.worn` 递给 roomd（`-worn "hat_party:grave_cross,"`，
@@ -109,7 +115,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"、第 115 次红在 `cargo fmt --all --check`（上一刀三个文件没过 rustfmt，`f9ee4bb` 补上）（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -573,6 +579,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`56ea810`（交接：录像里带上每个席位开局戴的，和 `4a7fbb1` 同一次推送）在 GitHub Actions 上红在 lint 作业**
+  （第 115 次运行，run id 50759778255）：`fmt + clippy + append-only content` 08:24:59→08:25:13Z 红在 `Run cargo fmt --all --check`
+  —— `4a7fbb1` 的 `crates/sim/src/replay.rs`、`crates/sim/tests/replay.rs`、`crates/sim-dev/src/replay_view.rs` 本机只跑了 clippy、
+  没跑 `fmt --check`（`f9ee4bb` 补上；以后提交前先跑 `cargo fmt --all --check`）。其余：闸表作业 08:24:58→08:38:06Z（13 分 8 秒）绿；
+  `go test` 那一步到 08:31:21，matchd 328.6 / battled 65.0 / botworker 18.1 / taskqueue 18.0 秒；`-race` 那一步到 08:32:57，
+  worms 9.5 / battled 64.1 / taskqueue 19.4 / botworker 18.3 秒，没有报告；闸表 45 条 08:33:11→08:38:03Z（4 分 52 秒），第 45 条
+  `bot-noise`：8,057 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0x5dc52e37cf1acf3a` ≠ 稳态 `0x05833999d01435b2`；
+  Windows 列 08:24:56→08:29:31Z（4 分 35 秒）、Apple 110 秒、Linux 74 秒、wasm 41 秒、矩阵作业跳过。没有重跑：修法在下一刀里，
+  下一刀的那次运行才是绿的。
 - **2026-12-21（UTC），`30de1d8`（交接：戴着的装饰物带进房间，和 `48e2302` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 114 次运行，run id 50750055377）：闸表作业 07:18:27→07:32:17Z（13 分 50 秒）；`go test` 那一步到 07:25:07，matchd 342.9 /
   battled 75.1 / botworker 24.9 / taskqueue 18.9 秒；`-race` 那一步到 07:27:01，worms 9.2 / battled 70.2 / taskqueue 19.5 /
@@ -2281,6 +2296,22 @@ battled HTTP、battled gRPC：替身 apid 说他戴着 `hat_party` / `grave_cros
 （窗口要人关）；Unity 场景里还没按 `Replay.Worn` 画帽子（§8）；变异脚本没写（三条新测试红的原因各不相同：`undefined: WornList`、
 录像是版本 1、C# 放不了版本 3）。
 
+**开发窗口里把每队开局戴着的画在虫子头上**（2026-12-21，`f9ee4bb`，`crates/sim-dev/src/draw.rs`（`Worn<'a>` / `Glyph` / `GlyphKind` /
+`worn_glyph` / `glyph` / `worn_hats`，`draw_frame` 多一个参数）、`crates/sim-dev/src/shop.rs`（`worn_table`）、`crates/sim-dev/src/main.rs`
+（`--match` 的名册 → 表；`--connect` / 热座传空表）、`crates/sim-dev/src/online.rs`（`run` / `play` 多收一张表）、
+`crates/sim-dev/src/replay_view.rs`（`Worn(&recording.worn)`）、`README.md`「窗口里看账号」「装饰物」和 C# 放录像那几段）：
+席位 = 队（`Turn::accepts_from(slot)` 就是 `slot == team_of(worm)`），名册一席一段正好按队取（`Worn::of_team`，表比队数短
+就是空）。画法：那一队每只活着的虫子头顶上方 `y0 - 15` 起一排 5×5，一件一个、件间 1 像素、整排以身体中线居中（最多 8 件
+47 像素）；形状看 id 第一个 `_` 之前的前缀（`hat` 帽檐 + 帽身、`grave` 十字、`skin` 环、别的一个点），颜色看字节和取四个之一
+（`hat_party` 和 `grave_cross` 不同色）—— 窗口里没有商品目录，不认识的 id 也画得出来。只用 `rect`（自己裁边），虫子贴着画面
+上沿时探出去的部分不画。先红后绿：`draw.rs` `what_a_seat_wore_is_drawn_above_its_worms`（两只虫子分属两队、只有席 1 戴
+`hat_party` / `grave_cross`：帽檐 (197, 282)、帽身 (196, 279)、十字的两臂、角上是天、两件之间 (200, 280) 是天；席 0 那一块和
+`Worn::default()` 时都是天；先红：骨架不画、占位的 `worn_glyph` 给所有 id 同一个颜色 —— "两件不同的装饰物画成了同一个颜色"）、
+`shop.rs` `worn_table_is_indexed_by_seat`（乱序、席位 9 丢掉、空名册；先红：空表）。clippy 本机对 sim-dev 也跑（CI 的 lint 不跑
+它）、`cargo fmt --all --check` 干净、`cargo test -p sim -p sim-dev -p loc` 全绿。跳过的：窗口要人开着看，`--match` 真排到一局
+看见对手头上的形状没手工跑（名册 → 表 → 像素每一段各有测试，但没有一条从真 apid 的名册画到窗口）；`--replay` 放版本 3 录像时
+画出来没手工跑；Unity 场景里还没画（§8）；变异脚本没写（两条新测试各看过一次红）。
+
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
 `hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
@@ -3212,8 +3243,8 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
 - ~~**把戴着的装饰物带进房间**~~ ✅（2026-12-21，`48e2302`：拉的模式，`GET /v1/battle/roster`，三个客户端都能拿到名册，见 §5）。
   (a) ~~**录像里带上每个席位开局戴的**~~ ✅（2026-12-21，`4a7fbb1`：容器版本 3，三家读者都认，见 §5）。接着的一刀：
   (b) **Unity 场景里按 `RosterSeat.Worn` / `Replay.Worn` 给对手的虫子挑帽子的贴图**（M6 的 UI；`OnlineSession.Battle` 已有，`Roster`
-  在握手之前问得到，放录像时 `ReplayPlayer.Replay.Worn` 也有）。开发窗口（minifb）里把对手戴的画出来可以顺手做（形状就行，
-  不用字体）
+  在握手之前问得到，放录像时 `ReplayPlayer.Replay.Worn` 也有）。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
+  `f9ee4bb`：形状，`draw::Worn`，见 §5）。
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
 - **欠下的验证**：见 §5
