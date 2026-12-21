@@ -257,19 +257,48 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 		"client   bought grave_cross coins=140 gems=20",
 		"client   worn 1 hat_party", "client   wearing hat_party grave_cross",
 		"client   roster 2 seats", "client   roster   seat 0 player " + player + " wears hat_party,grave_cross",
-		"client   roster   seat 1 player 0 wears -"} {
+		"client   roster   seat 1 player 0 wears -",
+		// 会话在排到之后、握手之前自己问了一次名册（`OnlineSession.Begin`），表按席位排好
+		"client   session worn 0=hat_party,grave_cross 1=-"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s", want, out)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 9 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
-		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" ||
-		asked[4] != "/v1/catalog?" || asked[5] != "POST /v1/cosmetic/buy?id=grave_cross" ||
-		asked[6] != "/v1/cosmetic/worn?" || asked[7] != "POST /v1/cosmetic/wear?id=grave_cross" ||
-		!strings.HasPrefix(asked[8], "/v1/battle/roster?battle=b") {
-		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross, worn, wear grave_cross, roster", asked)
+	// 第 1 次是会话自己问的名册（排到之后、握手之前），然后才是冒烟打完之后的那一串。
+	if len(asked) != 10 || !strings.HasPrefix(asked[0], "/v1/battle/roster?battle=b") ||
+		asked[1] != "/v1/matches?limit=5" || asked[2] != "/v1/profile?" ||
+		asked[3] != "/v1/replay?battle=b-new" || asked[4] != "/v1/replay?battle=b-old" ||
+		asked[5] != "/v1/catalog?" || asked[6] != "POST /v1/cosmetic/buy?id=grave_cross" ||
+		asked[7] != "/v1/cosmetic/worn?" || asked[8] != "POST /v1/cosmetic/wear?id=grave_cross" ||
+		!strings.HasPrefix(asked[9], "/v1/battle/roster?battle=b") {
+		t.Fatalf("the C# client asked apid for %v, want roster (the session's own), matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross, worn, wear grave_cross, roster", asked)
+	}
+}
+
+// 装饰物 id → 场景里画成什么（`Hats.Of`）：形状看前缀、颜色看字节和，和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据；
+// 名册 → 一席一段的表（`Hats.Table`）按席位号放（一队一格，四队就是四格）、席位号超出队数的丢掉、没出现的席位是空的。冒烟 `-hats` 不联机，只算这几行
+// （Unity 那半 —— `WormDrawer` 按这张表给每队的球加几何体 —— 只有 `TestUnityShellCompiles` 编一遍）。
+func TestCSharpSmokeNamesTheHats(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hats", "hat_party,grave_cross,skin_gold,crown").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hats: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"client   hats   hat_party hat 0",
+		"client   hats   grave_cross cross 2",
+		"client   hats   skin_gold ring 2",
+		"client   hats   crown dot 1",
+		"client   hats   table 4 seats: 0=hat_party,grave_cross 1=- 2=skin_gold 3=-",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# client did not print %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -544,6 +573,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/RoomClient.cs",
 	"unity/Assets/BoomSquad/ReplayPlayer.cs",
 	"unity/Assets/BoomSquad/OnlineSession.cs",
+	"unity/Assets/BoomSquad/Hats.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
 

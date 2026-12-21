@@ -38,6 +38,15 @@ namespace BoomSquad
         public byte Seat { get; private set; }
         // 这一局的对局号：拿它向 apid 换名册（`GateClient.Roster`）—— 对手是谁、戴着什么。
         public string Battle { get; private set; }
+        // 排到之后、握手之前问到的名册（`Begin`；没给 apid 的地址、老的撮合器不给对局号、或者 apid 没答应时是 null ——
+        // 名册拿不到不挡打局）。
+        public RosterSeat[] Roster { get; private set; }
+        // 名册排成的"一席一段"（`Hats.Table`，下标 = 席位 = 队伍）：场景按它给每队的虫子挑帽子。没拿到名册、或者还没开局
+        // （`Match` 是 null）时是 null。
+        public string[][] Worn
+        {
+            get { return Match == null ? null : Hats.Table(Roster, Match.TeamCapacity); }
+        }
         // Failed 的原因；Running / Finished 时是 null。
         public Exception Error { get; private set; }
         // 这一局打完了，而且这个客户端自己的每条断言都成立（服务端的 TurnHash 全比过、剧本全发出、没被拒）。
@@ -64,7 +73,7 @@ namespace BoomSquad
         // 不是 null 的时候，本地 tick 走到这个数的那一帧掐掉连接、带着 have_tick 重新握手（`RoomClient.Reconnect`）。
         public uint? RejoinAt { get; set; }
 
-        readonly string gate, match, name;
+        readonly string gate, match, api, name;
         readonly Action<string> log;
         readonly TimeSpan watchdog;
         List<SimInput> script;
@@ -75,9 +84,17 @@ namespace BoomSquad
             : this(gate, match, name, log, TimeSpan.FromSeconds(10)) { }
 
         public OnlineSession(string gate, string match, string name, Action<string> log, TimeSpan watchdog)
+            : this(gate, match, null, name, log, watchdog) { }
+
+        // 多给 apid 的地址：排到之后拿对局号换名册（`Roster` / `Worn`），场景按它给对手挑帽子。不给就是不问。
+        public OnlineSession(string gate, string match, string api, string name, Action<string> log)
+            : this(gate, match, api, name, log, TimeSpan.FromSeconds(10)) { }
+
+        public OnlineSession(string gate, string match, string api, string name, Action<string> log, TimeSpan watchdog)
         {
             this.gate = gate;
             this.match = match;
+            this.api = api;
             this.name = name;
             this.log = log;
             this.watchdog = watchdog;
@@ -98,6 +115,24 @@ namespace BoomSquad
                     (seat.Battle == null ? "" : " battle " + seat.Battle));
             Seat = seat.Seat;
             Battle = seat.Battle;
+
+            // 名册：对手是谁、开局那刻戴着什么。拿不到不挡打局（和 roomcli / sim-dev 一样）—— 场景里那一队就什么都不戴。
+            if (api != null && seat.Battle != null)
+            {
+                var asker = GateClient.ForApi(api);
+                try
+                {
+                    Roster = asker.Roster(who.Session, seat.Battle);
+                    if (log != null)
+                        foreach (RosterSeat s in Roster)
+                            log("roster   seat " + s.Seat + " player " + s.Player + " wears " + Hats.Describe(s.Worn));
+                }
+                catch (Exception e)
+                {
+                    if (log != null)
+                        log("roster   " + seat.Battle + " unavailable: " + e.Message);
+                }
+            }
 
             Room = new RoomClient(seat.Room, seat.Seat, seat.Ticket, log);
             Room.Connect(seat.Addr);

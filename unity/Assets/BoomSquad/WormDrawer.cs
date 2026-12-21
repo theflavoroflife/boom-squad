@@ -6,6 +6,10 @@ namespace BoomSquad
     // 把 `SimMatch` 里的虫子和炮弹画出来：每个槽位一个 Unity 自带的几何体，每帧按 sim 里的位置挪一下，
     // 死掉的虫子 / 没在飞的炮弹藏起来。没有动画、没有贴图 —— 先能看见谁在哪、炮弹往哪飞。
     //
+    // 装饰物（`SetWorn`，一席一段、下标 = 队伍，来自 `OnlineSession.Worn`）：每只虫子头顶上一排小几何体，`Hats.Of`
+    // 挑形状和颜色（帽 = 帽檐 + 帽身两个方块、十字 = 两个细方块、皮肤 = 把球队本身调色、别的 = 一个小方块），
+    // 和开发窗口 `draw.rs` 画的是同一张表、同一个答案。没拿到名册就是什么都不戴。
+    //
     // 位置全部来自 `Match.Worm(i)` / `Match.Projectile(i)`（sim 写出来的视图，不是猜的）；"每帧调一次"是
     // `BoomSquadRunner.Update` 的事。本机没装 Unity，这个文件没有在编辑器里编过、跑过（README「没验的」）。
     public sealed class WormDrawer : MonoBehaviour
@@ -24,6 +28,10 @@ namespace BoomSquad
 
         GameObject[] worms;
         GameObject[] shots;
+        // 每队开局戴着的（下标 = 队伍）；null = 没拿到名册。
+        string[][] worn;
+        // hats[i]：第 i 只虫子头顶上那一排（一件一到两个方块）。表换了才重建（`SetWorn`），每帧只挪位置。
+        GameObject[][] hats;
         readonly List<Material> materials = new List<Material>();
 
         public void Sync(OnlineSession session)
@@ -33,8 +41,12 @@ namespace BoomSquad
             {
                 worms = new GameObject[match.WormCapacity];
                 shots = new GameObject[match.ProjectileCapacity];
+                teamOf = new int[worms.Length];
                 for (int i = 0; i < worms.Length; i++)
-                    worms[i] = Spawn(PrimitiveType.Sphere, "Worm " + i, cellSize * 1.5f, TeamColors[match.Worm(i).Team % TeamColors.Length], WormZ);
+                {
+                    teamOf[i] = match.Worm(i).Team;
+                    worms[i] = Spawn(PrimitiveType.Sphere, "Worm " + i, cellSize * 1.5f, TeamColors[teamOf[i] % TeamColors.Length], WormZ);
+                }
                 for (int i = 0; i < shots.Length; i++)
                     shots[i] = Spawn(PrimitiveType.Cube, "Shot " + i, cellSize * 0.6f, Color.white, ShotZ);
             }
@@ -45,6 +57,25 @@ namespace BoomSquad
                 if (w.Alive != 0)
                     worms[i].transform.localPosition = Board.CellToWorld(match, w.X + 0.5f, w.Y + 0.5f, cellSize) + Vector3.forward * WormZ;
             }
+            if (hats == null && worn != null)
+                BuildHats();
+            // 装饰物跟着虫子走：一排以身体中线居中，件与件之间隔开一点。死掉的虫子那一排一起藏起来。
+            if (hats != null)
+            {
+                for (int i = 0; i < hats.Length; i++)
+                {
+                    GameObject[] row = hats[i];
+                    if (row == null)
+                        continue;
+                    for (int k = 0; k < row.Length; k++)
+                    {
+                        row[k].SetActive(worms[i].activeSelf);
+                        if (worms[i].activeSelf)
+                            row[k].transform.localPosition = worms[i].transform.localPosition +
+                                new Vector3((k - (row.Length - 1) * 0.5f) * cellSize * 0.9f, cellSize * 1.1f, 0f);
+                    }
+                }
+            }
             for (int i = 0; i < shots.Length; i++)
             {
                 // 炮弹的位置是 Q16.16 定点数：小数点在第 16 位上。
@@ -53,6 +84,124 @@ namespace BoomSquad
                 if (p.Alive != 0)
                     shots[i].transform.localPosition = Board.CellToWorld(match, p.X / 65536f, p.Y / 65536f, cellSize) + Vector3.forward * ShotZ;
             }
+        }
+
+        // 告诉画画的每一队开局戴着什么（`OnlineSession.Worn`）。表和上一张一样就什么都不做 —— 每帧都可以调。
+        // 传 null 是"不戴了"。
+        public void SetWorn(string[][] table)
+        {
+            if (SameWorn(worn, table))
+                return;
+            worn = table;
+            hats = null;
+            // 虫子还没建（`Sync` 没跑过）的话，`Sync` 建完虫子会自己建那一排。
+            if (worms != null)
+                BuildHats();
+        }
+
+        static bool SameWorn(string[][] a, string[][] b)
+        {
+            if (a == null || b == null)
+                return a == b;
+            if (a.Length != b.Length)
+                return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] == null || b[i] == null)
+                {
+                    if (a[i] != b[i])
+                        return false;
+                    continue;
+                }
+                if (a[i].Length != b[i].Length)
+                    return false;
+                for (int k = 0; k < a[i].Length; k++)
+                    if (a[i][k] != b[i][k])
+                        return false;
+            }
+            return true;
+        }
+
+        // 按表重建每一排。队伍按槽位记在 `teamOf` 里（`Sync` 建虫子时填）。皮肤类的装饰物没有几何体：把那只虫子的球
+        // 调成队色和装饰物颜色的一半一半；重建时先都调回队色，不戴了就恢复原样。
+        void BuildHats()
+        {
+            if (hats != null)
+            {
+                foreach (GameObject[] row in hats)
+                    if (row != null)
+                        foreach (GameObject g in row)
+                            Destroy(g);
+            }
+            hats = new GameObject[worms.Length][];
+            for (int i = 0; i < worms.Length; i++)
+            {
+                int team = teamOf[i];
+                Renderer ball = worms[i].GetComponent<Renderer>();
+                if (ball != null && ball.material != null)
+                    ball.material.color = TeamColors[team % TeamColors.Length];
+                string[] ids = Hats.OfTeam(worn, team);
+                var row = new List<GameObject>();
+                foreach (string id in ids)
+                {
+                    Hat h = Hats.Of(id);
+                    Color c = PaletteColor(h.Colour);
+                    float s = cellSize * 0.5f;
+                    switch (h.Kind)
+                    {
+                        case HatKind.Hat:
+                            row.Add(SpawnBox("Hat brim " + i, new Vector3(2.2f * s, 0.3f * s, 2.2f * s), c));
+                            row.Add(SpawnBox("Hat crown " + i, new Vector3(1.2f * s, 1.0f * s, 1.2f * s), c));
+                            break;
+                        case HatKind.Cross:
+                            row.Add(SpawnBox("Cross up " + i, new Vector3(0.3f * s, 2.0f * s, 0.3f * s), c));
+                            row.Add(SpawnBox("Cross arm " + i, new Vector3(1.6f * s, 0.3f * s, 0.3f * s), c));
+                            break;
+                        case HatKind.Ring:
+                            Renderer r = worms[i].GetComponent<Renderer>();
+                            if (r != null && r.material != null)
+                                r.material.color = new Color(
+                                    (TeamColors[team % TeamColors.Length].r + c.r) * 0.5f,
+                                    (TeamColors[team % TeamColors.Length].g + c.g) * 0.5f,
+                                    (TeamColors[team % TeamColors.Length].b + c.b) * 0.5f);
+                            break;
+                        default:
+                            row.Add(SpawnBox("Trinket " + i, new Vector3(0.6f * s, 0.6f * s, 0.6f * s), c));
+                            break;
+                    }
+                }
+                hats[i] = row.ToArray();
+            }
+        }
+
+        // 虫子的队伍按槽位记一份（`Sync` 第一次建虫子时填）：`BuildHats` 从 `SetWorn` 进来时手里没有 `Match`。
+        int[] teamOf;
+
+        static Color PaletteColor(int index)
+        {
+            int c = Hats.Palette[index % Hats.Palette.Length];
+            return new Color(((c >> 16) & 255) / 255f, ((c >> 8) & 255) / 255f, (c & 255) / 255f);
+        }
+
+        // 一个任意尺寸的方块（装饰物用），和球一样挂在画画的这个物件下、藏起来等 `Sync` 挪位置。
+        GameObject SpawnBox(string name, Vector3 scale, Color color)
+        {
+            var g = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            g.name = name;
+            g.transform.SetParent(transform, false);
+            g.transform.localScale = scale;
+            g.transform.localPosition = Vector3.forward * WormZ;
+            Collider collider = g.GetComponent<Collider>();
+            if (collider != null)
+                Destroy(collider);
+            Material mat = ColorMaterial(color);
+            if (mat != null)
+            {
+                materials.Add(mat);
+                g.GetComponent<Renderer>().material = mat;
+            }
+            g.SetActive(false);
+            return g;
         }
 
         // Unity 自带的几何体带着一个碰撞体，画图用不上，摘掉。

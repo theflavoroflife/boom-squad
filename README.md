@@ -482,7 +482,10 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 没买成也没有已有的就打 `client   wearing nothing: nothing is owned`）。名册的那条同日有了
 （`Roster(session, battle)`：`GET /v1/battle/roster?battle=…`，一席一行 `<席位> <账号> <id,id… | ->` 解析成
 `RosterSeat[]`；对局号在排队的回答里，`QueuedSeat.Battle` / `OnlineSession.Battle` 存着；不是自己的局 404 是
-`GateRefusedException`。冒烟在握手之前打 `client   roster N seats`、一席一行 `client   roster   seat 0 player 5 wears hat_party,grave_cross`）。
+`GateRefusedException`。`OnlineSession` 自己在排到之后、握手之前问它一次（构造时给了 apid 的地址才问；
+拿不到不挡打局，`Roster` 就是 null）：`Roster` 是名册，`Worn` 是排好的表（`Hats.Table`：下标 = 席位 = 队伍，没出现的
+席位是空的，席位号超出队数的丢掉）。冒烟打完一局打 `client   session worn 0=hat_party,grave_cross 1=-`，`-api` 的最后
+再自己问一遍：`client   roster N seats`、一席一行 `client   roster   seat 0 player 5 wears hat_party,grave_cross`）。
 
 放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
 终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把帧后那块自定义内容切出来，= 3 的版本再把内容之后那块
@@ -499,14 +502,17 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 
 - `BoomSquadRunner`：`Start` → `BeginAsync()`（登录和排队两次 HTTP 在后台线程上，不挡开始那一帧；
   `State` 还是 Idle 的时候 `Update` 什么都不画），`Update` → `Frame()`，然后让画画的同步一下，
-  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / playerName
-  （默认 `127.0.0.1:7900` / `:7950`，就是 `scripts/dev-match.sh` 起的那两个口），两个画画的组件可以不挂。
+  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / api / playerName
+  （默认 `127.0.0.1:7900` / `:7950` / `:7960`，就是 `scripts/dev-match.sh` 起的那两个口加 apid；`api` 留空就不问名册），两个画画的组件可以不挂。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
   `Board.CellToWorld` 统一翻一次。
 - `WormDrawer`：每个虫子槽位一个球（按队伍上色）、每个炮弹槽位一个小方块，每帧按 `Match.Worm(i)` /
-  `Match.Projectile(i)`（位置是 Q16.16）挪，死掉的 / 没在飞的藏起来。
+  `Match.Projectile(i)`（位置是 Q16.16）挪，死掉的 / 没在飞的藏起来。`SetWorn(Session.Worn)`（每帧调，表不变就
+  什么都不做）给每只虫子头顶上一排小方块：`hat_*` 帽檐 + 帽身、`grave_*` 两个细方块成十字、`skin_*` 把球调成队色和
+  装饰物色的一半一半（重建时先调回队色）、别的前缀一个小方块；形状和颜色由 `Hats.Of` 定（`Hats.cs`，不碰 UnityEngine，
+  和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据：形状看前缀、颜色看字节和，四个颜色）；没拿到名册就什么都不戴。
 
 接法：空物体挂 `TerrainPainter` + `WormDrawer`（`cellSize` 两边要一样），另一个空物体挂 `BoomSquadRunner`
 把那两个拖进去；相机在 `-z` 这边看着原点（默认相机就行）；先 `scripts/dev-match.sh` 起好服务端，再按
@@ -515,7 +521,7 @@ Play。一个人排队的话 10 秒后对面坐进来一个 bot，打到分出�
 
 这三个文件本机编不了（没装 Unity），`hosts/matchd` 的 `TestUnityShellCompiles` 至少把它们**编一遍**：
 先把手写的最小 UnityEngine 替身（`unity/Tests/UnityEngineStub.cs`，在 `Assets/` 外面，Unity 自己不编它）
-编成 dll，再拿它当引用把联机那一族和这三个文件一起用 csc `/warnaserror+` 编一次（`[SerializeField]`
+编成 dll，再拿它当引用把联机那一族（含 `Hats.cs`）和这三个文件一起用 csc `/warnaserror+` 编一次（`[SerializeField]`
 字段的 CS0649 除外 —— Unity 自己编的时候也不报那条）。
 
 验了的：抽 `OnlineSession` 之后三条联机的测试全绿，搬过去的变异（不起收帧线程 → 10 秒看门狗、winner
@@ -527,14 +533,18 @@ CS1061、把 `WormView` 当坐标传 → CS1503，四条红。不挡主线程的
 `TestCSharpAsyncBeginFailureIsReported` 对着一个没人听的 gate 要求几秒内以退出码 2 结束（不是等到 60 秒的
 Idle 兜底）；不起那条线程、吞掉后台线程上的异常两条变异红（`target/hv/mut-csharp.py`）—— 都是 State 停在
 Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpClientListsMatchesAndFetchesAReplay`（apid 的替身，
-只认带会话的 GET，核对打出来的每一行和九条路径的顺序；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
+只认带会话的 GET，核对打出来的每一行和十条路径的顺序 —— 第 1 条是会话自己问的名册；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
 （真 apid + PG + 录像目录，录像的字节数和 battled 落盘的一样；CI 跑不到 —— Windows 列没有库、闸表作业没有 csc ——
 只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。放录像的一条：
 `TestCSharpClientPlaysARecordedReplay` —— C# 客户端在 battled 里打一局（替身 apid 给 battle id，battled 把
 `<battle>.wrpl` 录下来；替身 apid 说他戴着 `hat_party` / `grave_cross`，录下来的就是容器版本 3），同一个冒烟再把它
 放到尾：终局哈希和头部记的一样、verified=True，放之前打出 `client   replay   seat 0 wears hat_party,grave_cross` / `seat 1 wears -`；
 把头部的期望哈希翻一位再放，退出 1、`verified=False`（CI 的 Windows 列跑得到，不用 PG）；变异
-`target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。
+`target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。装饰物的一条：
+`TestCSharpSmokeNamesTheHats` —— `NetBridgeSmoke -hats hat_party,grave_cross,skin_gold,crown` 不联机，打
+`client   hats   hat_party hat 0` / `grave_cross cross 2` / `skin_gold ring 2` / `crown dot 1`，再把一张乱序的名册
+（席位 2 / 0 / 9）排成 `client   hats   table 4 seats: 0=hat_party,grave_cross 1=- 2=skin_gold 3=-`（先红：骨架把每个 id
+都答成 `dot 0`；`Table` 一开始写错了期望 —— 四队就是四格，不是只留出现过的席位）。
 
 没验的：**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
 照手册手写的，我要是把 Unity 的签名也记错了，替身和代码会一起错、检查照样绿；画面（地形上下翻得对不对、
@@ -546,7 +556,8 @@ Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawe
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
 放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放（版本 3 的那份带的是默认内容），`Replay.Parse` 的几条拒绝
 （截了尾、帧数不符、tick 乱序、"戴着什么"的块坏了）没有逐条测（块的判据在 Go / Rust 那边逐条测过），场景里还没有
-"看录像"的入口（只有冒烟）。
+"看录像"的入口（只有冒烟 —— 所以 `Replay.Worn` 在场景里还没有人用，`WormDrawer` 现在只吃名册）。场景里的装饰物
+（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的颜色好不好看，都没看过。
 
 ## 投机与回滚
 
@@ -2488,7 +2499,8 @@ curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?batt
   `battle <id>`，客户端拿它换名册：roomcli 打 `client   roster battle …: 0=5:hat_party,grave_cross 1=0:-`，
   `sim-dev --match` 打 `-- seat 0: player 5 wears hat_party, grave_cross`，C# 是 `GateClient.Roster`。bot 的席位
   账号是 0、戴着 `-`。开发窗口里 `sim-dev --match` 把每队戴着的画成形状戴在那队虫子头上（见下面
-  「窗口里看账号」）；Unity 场景里画在对手身上是 M6 的 UI，还没做
+  「窗口里看账号」）；Unity 场景里 `WormDrawer.SetWorn` 按同一张表给每队的球加几何体（2026-12-21，只编过、没在编辑器里
+  跑过，见下面「Unity 场景里的壳」）；换成贴图、商店界面是 M6 的 UI，还没做
 - **带进录像**（2026-12-21，容器版本 3，格式见下面「换内容：`roomd -rules`」那一段）：matchd 把 `record()` 问来的
   每个席位戴的递给 roomd（`-worn "hat_party:grave_cross,"`）或写进开局契约（`worn`，battled 录），录像末尾多一块
   "戴着什么"；`roomcli -replay` 一席一行 `replay   seat 0 wears hat_party,grave_cross`、`sim-dev --replay` 打

@@ -21,6 +21,8 @@ namespace BoomSquad
         [Header("服务端")]
         [SerializeField] string gate = "http://127.0.0.1:7900";
         [SerializeField] string match = "http://127.0.0.1:7950";
+        [Tooltip("apid 的地址：排到之后拿它换名册（对手是谁、戴着什么）。留空就是不问，场景里谁都不戴装饰物。")]
+        [SerializeField] string api = "http://127.0.0.1:7960";
         [SerializeField] string playerName = "unity";
 
         [Header("画画的（可以不挂）")]
@@ -50,7 +52,7 @@ namespace BoomSquad
 
         void Start()
         {
-            Session = new OnlineSession(gate, match, playerName, Debug.Log);
+            Session = new OnlineSession(gate, match, api == "" ? null : api, playerName, Debug.Log);
             // 不挡主线程：登录 + 排队在后台线程上（`BeginAsync`），`State` 走到 Running 之前 `Update` 什么都不画。
             // 它只在"已经 Begin 过"时抛，这里是一次性的，所以不用接。
             Session.BeginAsync();
@@ -67,7 +69,11 @@ namespace BoomSquad
             if (terrain != null)
                 terrain.Sync(Session);
             if (worms != null)
+            {
                 worms.Sync(Session);
+                // 每队开局戴着的（名册拿不到就是 null）：画画的自己记着，表不变就什么都不做。
+                worms.SetWorn(Session.Worn);
+            }
             if (Session.State == OnlineSession.Phase.Failed && Session.Error != null && !errorLogged)
             {
                 // 每帧都会看到 Failed，只记一次（`Frame` 失败之后什么都不做了，状态停在那）。

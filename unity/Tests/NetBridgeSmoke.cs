@@ -33,7 +33,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -46,6 +46,7 @@ internal static class NetBridgeSmoke
                 case "-name": name = args[i + 1]; break;
                 case "-api": api = args[i + 1]; break;
                 case "-play-replay": playReplay = args[i + 1]; break;
+                case "-hats": hats = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -73,15 +74,17 @@ internal static class NetBridgeSmoke
                     return 2;
             }
         }
+        if (hats != null)
+            return NameHats(hats);
         if (playReplay != null)
             return PlayReplay(playReplay);
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...]");
             return 2;
         }
 
-        var session = new OnlineSession(gate, match, name, Console.Error.WriteLine, TimeSpan.FromSeconds(10));
+        var session = new OnlineSession(gate, match, api, name, Console.Error.WriteLine, TimeSpan.FromSeconds(10));
         session.RejoinAt = rejoinAt > 0 ? rejoinAt : (uint?)null;
         try
         {
@@ -142,6 +145,14 @@ internal static class NetBridgeSmoke
             }
             Console.WriteLine("client   seat {0}  {1} turns  OK  ({2:F1}s)", session.Seat, session.Room.ComparedTurns,
                 session.Elapsed.TotalSeconds);
+            // 会话自己拿到的名册（`Begin` 排到之后、握手之前问的，有 `-api` 才问）→ 一席一段：场景按它给每队的球加帽子。
+            if (session.Worn != null)
+            {
+                string[] parts = new string[session.Worn.Length];
+                for (int seat = 0; seat < session.Worn.Length; seat++)
+                    parts[seat] = seat + "=" + Hats.Describe(session.Worn[seat]);
+                Console.WriteLine("client   session worn {0}", string.Join(" ", parts));
+            }
             if (api != null)
                 return AskApid(api, session);
             return 0;
@@ -294,6 +305,31 @@ internal static class NetBridgeSmoke
 
     // `-play-replay <file.wrpl>`：把一份录像放到尾，不登录、不排队（只要 wasm）。退出码：0 放出来和头部记的
     // 终局哈希一样；1 录像坏了（解析不了）或者放出来对不上；2 文件读不到。
+    // `-hats a,b`：每个 id 画成什么（`Hats.Of`：形状 + 颜色），再把一张乱序的名册排成表（`Hats.Table`）。不联机。
+    // Unity 那半（`WormDrawer` 按表给每队的球加几何体）没有 Unity 编不了，这里只验 id → 形状 / 颜色、名册 → 表。
+    static int NameHats(string ids)
+    {
+        foreach (string id in ids.Split(','))
+        {
+            if (id.Length == 0)
+                continue;
+            Hat h = Hats.Of(id);
+            Console.WriteLine("client   hats   {0} {1} {2}", id, h.Kind.ToString().ToLowerInvariant(), h.Colour);
+        }
+        RosterSeat[] roster =
+        {
+            new RosterSeat { Seat = 2, Player = 7, Worn = new[] { "skin_gold" } },
+            new RosterSeat { Seat = 0, Player = 5, Worn = new[] { "hat_party", "grave_cross" } },
+            new RosterSeat { Seat = 9, Player = 1, Worn = new[] { "hat_party" } },
+        };
+        string[][] table = Hats.Table(roster, 4);
+        string[] parts = new string[table.Length];
+        for (int seat = 0; seat < table.Length; seat++)
+            parts[seat] = seat + "=" + Hats.Describe(table[seat]);
+        Console.WriteLine("client   hats   table {0} seats: {1}", table.Length, string.Join(" ", parts));
+        return 0;
+    }
+
     static int PlayReplay(string path)
     {
         byte[] file;
