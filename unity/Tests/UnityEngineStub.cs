@@ -110,6 +110,20 @@ namespace UnityEngine
         public static float deltaTime { get { return 0f; } }
     }
 
+    // 热座读键盘用到的键（`BoomSquadRunner.ReadKeys`）。真实的 KeyCode 有几百个，这里只列用到的。
+    public enum KeyCode
+    {
+        LeftArrow, RightArrow, UpArrow, DownArrow, LeftShift, RightShift,
+        X, Z, J, B, Space, Return,
+        Alpha1, Alpha2, Alpha3, Alpha4, Alpha5, Alpha6, Alpha7, Alpha8, Alpha9,
+    }
+
+    public static class Input
+    {
+        public static bool GetKey(KeyCode key) { return false; }
+        public static bool GetKeyDown(KeyCode key) { return false; }
+    }
+
     public struct Rect
     {
         public Rect(float left, float top, float width, float height) { }

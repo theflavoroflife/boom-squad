@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace BoomSquad
@@ -15,6 +16,9 @@ namespace BoomSquad
     // 填了 `replayFile` 就不联机，只放那一份录像（`ReplayPlayer`，不要服务端、不要 wasm 之外的东西）：每帧按真实
     // 时间喂几个 tick（`replayTicksPerSecond`），地形、虫子、装饰物走和联机时同一个两个画画的组件 —— 联机那一路
     // 喂的是 `session.Match` + `RoomClient.CarvedThisFrame`，这一路喂的是 `player.Match` + `ReplayPlayer.CarvedThisFrame`。
+    //
+    // 勾了 `hotSeat`（没填录像）也不联机：本地开一局（`SimMatch.LocalSpec`），键盘照 sim-dev 的映射变成帧（`HotSeat`），
+    // 每个 tick 读一次、step 一次，不要服务端。画画的两个组件喂的是这一局的 `Match` + 这一步里挖出来的矩形。
     //
     // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试只拿一个 UnityEngine 替身
     // 把它编一遍（`TestUnityShellCompiles`）；它能编的依据是用的都是十年没变过的 API（CreatePrimitive /
@@ -35,6 +39,13 @@ namespace BoomSquad
         [Tooltip("录像所在的房间每秒走多少 tick（roomd 默认 480）。录像里不记这个数，120 Hz 的局改成 120。")]
         [SerializeField] float replayTicksPerSecond = 480f;
 
+        [Header("热座（勾了就不联机）")]
+        [Tooltip("本地开一局用键盘打（不要服务端）。填了上面的录像就先放录像。")]
+        [SerializeField] bool hotSeat = false;
+        [SerializeField] ulong hotSeatSeed = 7;
+        [Tooltip("每秒走多少 tick（sim-dev 是 60：一个回合 1800 tick = 30 秒）。")]
+        [SerializeField] float hotSeatTicksPerSecond = 60f;
+
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
         [SerializeField] WormDrawer worms;
@@ -42,6 +53,11 @@ namespace BoomSquad
         public OnlineSession Session { get; private set; }
         // 放录像那一路（`replayFile` 填了才有）；联机那一路它是 null。
         public ReplayPlayer Player { get; private set; }
+        // 热座那一路（`hotSeat` 勾了才有）：这一局和读键盘的；另外两路它们是 null。
+        public SimMatch Local { get; private set; }
+        public HotSeat Seat { get; private set; }
+        // 这一步里挖出来的地形（每帧清一次，交给 `TerrainPainter`）。
+        readonly List<TerrainRect> carvedThisFrame = new List<TerrainRect>();
         // 没凑够一个 tick 的零头（按真实时间攒）。
         float carry;
         string replayError;
@@ -60,6 +76,13 @@ namespace BoomSquad
                         return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks;
                     return "Replay  tick " + Player.Replay.Ticks + "  winner " + Player.Winner +
                         (Player.Verified ? "  OK" : "  FAIL (end hash differs from the header)");
+                }
+                if (Local != null)
+                {
+                    TurnView t = Local.Turn;
+                    return "Hot-seat  tick " + Local.Tick + "  turn " + t.Index + "  worm " + t.Worm + "  aim " + t.Aim +
+                        "  power " + t.Power + "  weapon " + t.Weapon + (Local.IsOver ? "  over" : Local.AcceptsInput(0) ? "" : "  (waiting)") +
+                        "\n←→ walk   ↑↓ aim (Shift ×8)   X/Z power   1–9 weapon   J jump   B backflip   Space fire   Enter end turn";
                 }
                 if (Session == null)
                     return "no session";
@@ -94,6 +117,13 @@ namespace BoomSquad
                     replayError = e.Message;
                     Debug.LogException(e);
                 }
+                return;
+            }
+            if (hotSeat)
+            {
+                Local = new SimMatch(SimMatch.LocalSpec(hotSeatSeed), hotSeatSeed);
+                Seat = new HotSeat();
+                Debug.Log("hotseat   seed " + hotSeatSeed + " map " + Local.MapBounds.X1 + "x" + Local.MapBounds.Y1);
                 return;
             }
             Session = new OnlineSession(gate, match, api == "" ? null : api, playerName, Debug.Log);
@@ -132,6 +162,36 @@ namespace BoomSquad
                 }
                 return;
             }
+            if (Local != null)
+            {
+                // 按真实时间攒 tick（60 Hz、60 FPS 是一步 1 个 tick），零头留到下一帧；卡过一帧之后不追（同放录像）。
+                carry += hotSeatTicksPerSecond * Time.deltaTime;
+                int steps = (int)carry;
+                int cap = Math.Max(1, (int)(hotSeatTicksPerSecond * 2f));
+                if (steps > cap)
+                {
+                    steps = cap;
+                    carry = 0f;
+                }
+                else
+                    carry -= steps;
+                // 按住的每个 tick 都算；"刚按下"只算这一帧的第一个 tick —— 一次性动作（跳、开火、结束回合）一次按键只发一次。
+                HotKey held = ReadKeys(Input.GetKey), pressed = ReadKeys(Input.GetKeyDown);
+                carvedThisFrame.Clear();
+                for (int i = 0; i < steps && !Local.IsOver; i++)
+                {
+                    int n = Seat.Poll(Local, 0, new Keys(held, i == 0 ? pressed : HotKey.None));
+                    Local.Step(Seat.Frames, n);
+                    for (int e = 0; e < Local.EventCount; e++)
+                        if (Local.EventKind(e) == Wire.EvTerrainCarved)
+                            carvedThisFrame.Add(Local.CarvedRect(e));
+                }
+                if (terrain != null)
+                    terrain.Sync(Local, carvedThisFrame, false);
+                if (worms != null)
+                    worms.Sync(Local);
+                return;
+            }
             if (Session == null)
                 return;
             Session.Frame();
@@ -154,10 +214,39 @@ namespace BoomSquad
             }
         }
 
+        // Unity 的按键 → 热座的那几位（映射本身在 `HotSeat`，这里是键名）。
+        static HotKey ReadKeys(Func<KeyCode, bool> down)
+        {
+            HotKey k = HotKey.None;
+            if (down(KeyCode.LeftArrow)) k |= HotKey.Left;
+            if (down(KeyCode.RightArrow)) k |= HotKey.Right;
+            if (down(KeyCode.UpArrow)) k |= HotKey.Up;
+            if (down(KeyCode.DownArrow)) k |= HotKey.Down;
+            if (down(KeyCode.LeftShift) || down(KeyCode.RightShift)) k |= HotKey.Shift;
+            if (down(KeyCode.X)) k |= HotKey.X;
+            if (down(KeyCode.Z)) k |= HotKey.Z;
+            if (down(KeyCode.J)) k |= HotKey.J;
+            if (down(KeyCode.B)) k |= HotKey.B;
+            if (down(KeyCode.Space)) k |= HotKey.Space;
+            if (down(KeyCode.Return)) k |= HotKey.Enter;
+            if (down(KeyCode.Alpha1)) k |= HotKey.Key1;
+            if (down(KeyCode.Alpha2)) k |= HotKey.Key2;
+            if (down(KeyCode.Alpha3)) k |= HotKey.Key3;
+            if (down(KeyCode.Alpha4)) k |= HotKey.Key4;
+            if (down(KeyCode.Alpha5)) k |= HotKey.Key5;
+            if (down(KeyCode.Alpha6)) k |= HotKey.Key6;
+            if (down(KeyCode.Alpha7)) k |= HotKey.Key7;
+            if (down(KeyCode.Alpha8)) k |= HotKey.Key8;
+            if (down(KeyCode.Alpha9)) k |= HotKey.Key9;
+            return k;
+        }
+
         void OnDestroy()
         {
             if (Session != null)
                 Session.Dispose();
+            if (Local != null)
+                Local.Dispose();
             if (Player != null)
                 Player.Dispose();
         }
@@ -165,7 +254,7 @@ namespace BoomSquad
         // 左上角一个框：Idle / Running / Finished / Failed，tick，收场那一行（哈希、赢家、几个回合、几条被拒）。
         void OnGUI()
         {
-            GUI.Box(new Rect(10, 10, 1100, 70), Status);
+            GUI.Box(new Rect(10, 10, 1100, 90), Status);
         }
     }
 }

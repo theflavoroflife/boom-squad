@@ -500,6 +500,21 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 录像才有、默认内容是 0；版本 3 的录像在放之前先一席一行
 `client   replay   seat 0 wears hat_party,grave_cross`，没戴 `-`），退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
 
+热座（2026-12-21 起，`HotSeat.cs`，纯 C#）：不联机、不要服务端，`new SimMatch(SimMatch.LocalSpec(seed), seed)` 本地开一局
+（2 队 × 4 虫、一回合 1800 tick），键盘照开发窗口 `crates/sim-dev/src/controls.rs` 的那一份映射变成帧：`HotSeat.Poll(match, slot, keys)`
+每个 tick 读一次、返回几帧（在 `Seat.Frames`，原样交给 `Match.Step`），**没有任何自己的状态** —— 基准全取自此刻的 `Turn`：
+← → 走路是持续状态（按住发一帧 `Move x=±1`、松开发一帧 0，和 `Turn.Walk` 不同才发）；↑ ↓ 瞄准发的是**绝对值**，↑ 永远是抬高炮口，
+所以跟着虫子的朝向翻（角度 0=右、256=下、512=左、768=上，整圈 1024 步；朝右减、朝左加），Shift 一步 8（否则 1）；X / Z 力度
+加 / 减，Shift 一步 2000（否则 400），钳在 0..65535，角度和力度没变就不发；数字键选武器（1–4 对槽 0–3，槽 4 是集束炸弹的子弹选不了，
+5–9 对槽 5–9）；J 跳、B 后空翻、空格开火、回车结束回合 —— 这四个看"刚按下"（`Keys.Pressed`），不看"按着"；轮不到本地席位
+（开火后的 Resolving / Settling、对手的回合）一帧也不发（问 sim：`Match.AcceptsInput(slot)`）。帧的 `Tick` 是此刻的 tick
+（马上要 step 的那一个，和录像里帧的 tick 同一个含义；sim 自己不看这个数，是给录像 / 服务端排序用的）。注意 sim 的开局状态
+**刻意**是 Settling（`state.rs`：开局和换手走同一条路），所以第 0 tick 轮不到任何人，空走一步之后第 1 tick 起才是第一个 Aiming
+回合（`Turn.Index` = 1）。冒烟 `NetBridgeSmoke -hotseat 7` 按一份写死的按键表打：每帧一行 `client   hotseat  tick T  Move x=1` /
+`Aim angle=… power=…` / `UseItem weapon=…` / `Jump x=…` / `Fire` / `EndTurn`，几个检查点一行 `state turn= worm= facing= aim= power=
+weapon= walk= phase=`，收场一行 `client   hotseat  done seed=7 ticks=2207 frames=19 hash=0x… turns=4`；自己的断言不成立就
+`client   FAIL` 退出 1。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -512,6 +527,11 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
   （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧
   `terrain.Sync(player.Match, player.CarvedThisFrame, false)`、`worms.Sync(player.Match)` + `SetWorn(player.Replay.Worn)`
   （版本 3 才有，老录像谁都不戴）；读不到 / 解析不了记一次异常、状态框里留着那一行，不去联机。
+  **热座的入口**（2026-12-21）：勾了 `hotSeat`（没填录像）也不联机 —— `Start` 本地开一局（`hotSeatSeed`，默认 7），`Update` 按
+  真实时间攒 tick（`hotSeatTicksPerSecond`，默认 60 = 开发窗口的节奏），每个 tick `ReadKeys(Input.GetKey / GetKeyDown)` →
+  `Seat.Poll(Local, 0, …)` → `Local.Step`，"刚按下"只算这一帧的第一个 tick（一次性动作一次按键只发一次）；每帧
+  `terrain.Sync(Local, 这一步里挖出来的矩形, false)`、`worms.Sync(Local)`（谁都不戴装饰物）；左上角那一行是
+  `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加一行键位。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
@@ -529,6 +549,8 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 Play。一个人排队的话 10 秒后对面坐进来一个 bot，打到分出胜负（冒烟那一局 1688 tick）左上角那一行是
 `Finished … OK`。只看录像的话不起服务端：把一份 `.wrpl` 填进 `replayFile` 再按 Play，左上角是
 `Replay  tick N / T`，放完是 `Replay  tick T  winner W  OK`（`FAIL` = 终局哈希和头部记的对不上）。
+想自己打一局的话也不起服务端：勾上 `hotSeat` 再按 Play，← → 走、↑ ↓ 瞄准（Shift 快）、X / Z 力度、1–9 选武器、
+J / B 跳、空格开火、回车结束回合；对手那一队没有人打，等它 1800 tick（30 秒）超时才轮回来。
 
 这三个文件本机编不了（没装 Unity），`hosts/matchd` 的 `TestUnityShellCompiles` 至少把它们**编一遍**：
 先把手写的最小 UnityEngine 替身（`unity/Tests/UnityEngineStub.cs`，在 `Assets/` 外面，Unity 自己不编它）
@@ -561,9 +583,19 @@ C# 把内容块从"戴着什么"前面切出来、用同一份内容开局，放
 `TestCSharpSmokeNamesTheHats` —— `NetBridgeSmoke -hats hat_party,grave_cross,skin_gold,crown` 不联机，打
 `client   hats   hat_party hat 0` / `grave_cross cross 2` / `skin_gold ring 2` / `crown dot 1`，再把一张乱序的名册
 （席位 2 / 0 / 9）排成 `client   hats   table 4 seats: 0=hat_party,grave_cross 1=- 2=skin_gold 3=-`（先红：骨架把每个 id
-都答成 `dot 0`；`Table` 一开始写错了期望 —— 四队就是四格，不是只留出现过的席位）。
+都答成 `dot 0`；`Table` 一开始写错了期望 —— 四队就是四格，不是只留出现过的席位）。热座的一条：`TestCSharpHotSeatMapsKeys`
+—— `NetBridgeSmoke -hotseat 7` 不联机，Go 这边逐行核对 19 帧（期望值按 `controls.rs` 手算：开局瞄准 896、朝左 640、力度 32768
+来自 `turn.rs`；↑ 两下 896→895→894、Shift+↓ 两下 → 902→910、X 两下 33168→33568、Shift+Z 两下 → 31568→29568、`UseItem weapon=2 / 5 / 0`、
+`Jump x=0 / x=1`、`Fire`）和几行状态（`walk=1` / `0`、`weapon=2 / 5 / 0`、`power=29568`：帧真的进了 sim），开火后第 121 tick
+`phase=2`（不再轮到本地），之后一直按着 → 并在 130 tick 敲空格 / 回车 / J，**一帧都不发**（帧数 19 对得上就是证明），轮回本地
+（第 2087 tick）先 `Move x=1`、下一 tick `Move x=0`、再两 tick `EndTurn`，收场 `turns=4`（1 本地开火 → 2 对手超时 → 3 本地结束回合 →
+4 对手）（先红：`-hotseat` 是未知参数）。收场的哈希 `0xd7decdd381a6d138` 是第一次跑出来的数，没有第二份实现可以对（Go 这边
+没有"喂帧给 wasm"的入口），它钉住的是"同样的按键 → 同样的局"。`TestUnityShellCompiles` 先红（替身没有 `Input` / `KeyCode`），
+替身补上这两个之后绿。
 
-没验的：**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
+没验的：热座在编辑器里**没按过一个键**（没装 Unity）—— 键名（`KeyCode.LeftArrow` / `Alpha1` / `Return` …）、`Input.GetKey` /
+`GetKeyDown` 的签名是照手册写的替身，60 Hz 的手感、按住 ↑ 转多快、一次性动作会不会重复发，都没试过；`HotSeat` 的那条测试
+只跑了 seed 7 的一张图；它的变异脚本没写。**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
 照手册手写的，我要是把 Unity 的签名也记错了，替身和代码会一起错、检查照样绿；画面（地形上下翻得对不对、
 虫子在哪、相机看到什么）一概没看过。`BeginAsync` 里 `Dispose` 恰好撞上 `Begin` 还在跑的那条路没处理
 （对象销毁时后台线程还在排队，它会继续把房间连上，到进程退出为止）；`State` 上的 `volatile` 去掉测不出

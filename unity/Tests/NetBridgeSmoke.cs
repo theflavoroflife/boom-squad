@@ -13,6 +13,7 @@ using BoomSquad;
 //
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
 //      NetBridgeSmoke -play-replay recording.wrpl
+//      NetBridgeSmoke -hotseat 7
 //
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
@@ -33,7 +34,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -47,6 +48,7 @@ internal static class NetBridgeSmoke
                 case "-api": api = args[i + 1]; break;
                 case "-play-replay": playReplay = args[i + 1]; break;
                 case "-hats": hats = args[i + 1]; break;
+                case "-hotseat": hotSeat = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -78,9 +80,19 @@ internal static class NetBridgeSmoke
             return NameHats(hats);
         if (playReplay != null)
             return PlayReplay(playReplay);
+        if (hotSeat != null)
+        {
+            ulong seed;
+            if (!ulong.TryParse(hotSeat, out seed))
+            {
+                Console.Error.WriteLine("netsmoke: -hotseat wants a seed, got \"" + hotSeat + "\"");
+                return 2;
+            }
+            return HotSeatRun(seed);
+        }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED]");
             return 2;
         }
 
@@ -301,6 +313,108 @@ internal static class NetBridgeSmoke
                     throw;
             }
         }
+    }
+
+    // `-hotseat <seed>`：不联机，本地开一局（`SimMatch.LocalSpec`），`HotSeat.Poll` 按下面这份写死的按键表把键盘变成帧，
+    // 每个 tick 读一次、step 一次（sim-dev 的节奏）。每个帧一行 `client   hotseat  tick T  <意图> …`、几个检查点一行状态
+    // （证明帧真的进了 sim），收场一行（这一局的 tick 数、帧数、State 哈希、回合数）。自己的断言不成立就 `client   FAIL`
+    // 退出 1；hosts/matchd 的 `TestCSharpHotSeatMapsKeys` 逐行核对。
+    //
+    //   按键表：1–3 按着 →（走）；6–7 按着 ↑；9–10 按着 Shift+↓；12–13 按着 X；15–16 按着 Shift+Z；18 敲 3；19 敲 5；20 敲 1；
+    //           22 敲 J；40 敲 B；120 敲空格；之后一直按着 →、130 再敲空格 / 回车 / J（开火后的 Resolving / Settling 和对手的
+    //           回合里这些都不该变成帧）；轮回本地席位（对手 1800 tick 超时）时先发一帧 Move x=1，下一 tick 松开一帧 0，
+    //           再过两 tick 敲回车结束回合，然后停。
+    static int HotSeatRun(ulong seed)
+    {
+        var match = new SimMatch(SimMatch.LocalSpec(seed), seed);
+        var seat = new HotSeat();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // 开局状态刻意是 Settling（state.rs：于是"开局"和"换手"走同一条路）：先空走一步，第 1 tick 起才是第一个 Aiming 回合。
+        match.Step(seat.Frames, 0);
+        TurnView turn = match.Turn;
+        WormView worm = match.Worm(turn.Worm);
+        Console.WriteLine("client   hotseat  start seed={0} tick={1} turn={2} worm={3} facing={4} aim={5} power={6}",
+            seed, match.Tick, turn.Index, turn.Worm, worm.Facing, turn.Aim, turn.Power);
+        // 第一个回合按 turn.rs：瞄准 896（朝左的虫子 640）、力度 32768，轮到席位 0。
+        if (turn.Index != 1 || turn.Aim != (worm.Facing < 0 ? 640 : 896) || turn.Power != 32768 || !match.AcceptsInput(0))
+            return Fail("the first turn does not look the way turn.rs says (turn " + turn.Index + " aim " + turn.Aim + " power " + turn.Power + ")");
+        int frames = 0, resume = -1;
+        uint tick;
+        for (tick = match.Tick; tick < 6000; tick++)
+        {
+            if (match.IsOver)
+                break;
+            // 开火之后第一次又轮到席位 0：记下来，这一 tick 还按着 →。
+            if (tick > 120 && resume < 0 && match.AcceptsInput(0))
+                resume = (int)tick;
+            HotKey held = 0, pressed = 0;
+            if (tick >= 1 && tick <= 3)
+                held |= HotKey.Right;
+            if (tick == 6 || tick == 7)
+                held |= HotKey.Up;
+            if (tick == 9 || tick == 10)
+                held |= HotKey.Shift | HotKey.Down;
+            if (tick == 12 || tick == 13)
+                held |= HotKey.X;
+            if (tick == 15 || tick == 16)
+                held |= HotKey.Shift | HotKey.Z;
+            if (tick == 18)
+                pressed |= HotKey.Key3;
+            if (tick == 19)
+                pressed |= HotKey.Key5;
+            if (tick == 20)
+                pressed |= HotKey.Key1;
+            if (tick == 22)
+                pressed |= HotKey.J;
+            if (tick == 40)
+                pressed |= HotKey.B;
+            if (tick == 120)
+                pressed |= HotKey.Space;
+            if (tick > 120 && (resume < 0 || tick <= resume))
+                held |= HotKey.Right;
+            if (tick == 130)
+                pressed |= HotKey.Space | HotKey.Enter | HotKey.J;
+            if (resume >= 0 && tick == (uint)(resume + 3))
+                pressed |= HotKey.Enter;
+            if (tick == 3 || tick == 5 || (tick >= 11 && tick <= 13) || (tick >= 17 && tick <= 21) || tick == 121)
+            {
+                turn = match.Turn;
+                Console.WriteLine("client   hotseat  tick {0}  state turn={1} worm={2} facing={3} aim={4} power={5} weapon={6} walk={7} phase={8}",
+                    tick, turn.Index, turn.Worm, match.Worm(turn.Worm).Facing, turn.Aim, turn.Power, turn.Weapon, turn.Walk, turn.Phase);
+            }
+            if (tick == 121 && match.AcceptsInput(0))
+                return Fail("the Fire at tick 120 did not leave Aiming (seat 0 still accepts input at tick 121)");
+            // 回车之后先 Settling（至少 60 tick，等尘埃落定）才换手：多走一截再看回合数（对手的回合有 1800 tick，走不出去）。
+            if (resume >= 0 && tick == (uint)(resume + 120))
+                break;
+            int n = seat.Poll(match, 0, new Keys(held, pressed));
+            for (int i = 0; i < n; i++)
+            {
+                SimInput f = seat.Frames[i];
+                if (f.Tick != tick)
+                    return Fail("a frame for tick " + f.Tick + " came out at tick " + tick);
+                string args = f.Kind == Intent.Move || f.Kind == Intent.Jump ? " x=" + f.X
+                    : f.Kind == Intent.Aim ? " angle=" + f.Angle + " power=" + f.Power
+                    : f.Kind == Intent.UseItem ? " weapon=" + f.Weapon : "";
+                Console.WriteLine("client   hotseat  tick {0}  {1}{2}", f.Tick, f.Kind, args);
+                frames++;
+            }
+            match.Step(seat.Frames, n);
+        }
+        if (resume < 0)
+            return Fail("seat 0 never got the turn back within " + tick + " ticks");
+        // 回车结束了本地的回合：现在轮到对手（回合 1 本地开火 → 2 对手超时 → 3 本地结束回合 → 4 对手），本地席位一帧也不该发。
+        if (match.Turn.Index != 4 || match.AcceptsInput(0))
+            return Fail("after EndTurn the turn is " + match.Turn.Index + " and seat 0 accepts input: " + match.AcceptsInput(0) + ", want turn 4 and no");
+        Console.WriteLine("client   hotseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} ({5:F1}s)",
+            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, clock.Elapsed.TotalSeconds);
+        return 0;
+    }
+
+    static int Fail(string what)
+    {
+        Console.WriteLine("client   FAIL  " + what);
+        return 1;
     }
 
     // `-play-replay <file.wrpl>`：把一份录像放到尾，不登录、不排队（只要 wasm）。退出码：0 放出来和头部记的

@@ -302,6 +302,99 @@ func TestCSharpSmokeNamesTheHats(t *testing.T) {
 	}
 }
 
+// 热座（不联机、不起服务端，只要 wasm）：`HotSeat.Poll` 照 sim-dev `controls.rs` 的映射把按键变成帧 —— 走路按住发 ±1、
+// 松开发 0；↑↓ 瞄准发的是绝对值、跟着虫子的朝向翻（Shift 一步 8，否则 1）；X / Z 调力度（Shift 一步 2000，否则 400）；
+// 数字键选武器（1–4 对槽 0–3，5–9 对槽 5–9）；J 跳、B 后空翻、空格开火、回车结束回合；轮不到本地席位（开火后的
+// Resolving / Settling、对手的回合）一帧也不发。冒烟 `-hotseat` 按一份写死的按键表打一局，每个帧一行、几个检查点一行状态：
+// 这里逐行核对（期望值按 controls.rs 手算；开局瞄准按 turn.rs 是 896、朝左 640，力度 32768），状态行证明帧真的进了 sim
+// （walk / weapon / power 变了），收场那一行钉住整局（哈希是第一次跑出来的数，没有第二份实现可以对）。
+func TestCSharpHotSeatMapsKeys(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat: %v\n%s", err, out)
+	}
+	start := regexp.MustCompile(`client\s+hotseat\s+start seed=7 tick=1 turn=1 worm=(\d+) facing=(-?\d+) aim=(\d+) power=(\d+)`).
+		FindStringSubmatch(string(out))
+	if start == nil {
+		t.Fatalf("the C# hot-seat smoke did not print its start line:\n%s", out)
+	}
+	facing, _ := strconv.Atoi(start[2])
+	aim, _ := strconv.Atoi(start[3])
+	want := 896
+	if facing < 0 {
+		want = 640
+	}
+	if aim != want || start[4] != "32768" {
+		t.Fatalf("the local match starts at aim=%d power=%s (facing %d), want aim=%d power=32768:\n%s", aim, start[4], facing, want, out)
+	}
+	// ↑ 永远是抬高炮口：朝右减、朝左加，整圈 1024 步绕回来。
+	steps := func(n int) int { return ((aim+n*facing)%1024 + 1024) % 1024 }
+	worm := start[1]
+	state := func(tick, aimSteps, power, weapon, walk int) string {
+		return fmt.Sprintf("client   hotseat  tick %d  state turn=1 worm=%s facing=%d aim=%d power=%d weapon=%d walk=%d phase=1",
+			tick, worm, facing, steps(aimSteps), power, weapon, walk)
+	}
+	for _, want := range []string{
+		"client   hotseat  tick 1  Move x=1",
+		state(3, 0, 32768, 0, 1),
+		"client   hotseat  tick 4  Move x=0",
+		state(5, 0, 32768, 0, 0),
+		fmt.Sprintf("client   hotseat  tick 6  Aim angle=%d power=32768", steps(-1)),
+		fmt.Sprintf("client   hotseat  tick 7  Aim angle=%d power=32768", steps(-2)),
+		fmt.Sprintf("client   hotseat  tick 9  Aim angle=%d power=32768", steps(6)),
+		fmt.Sprintf("client   hotseat  tick 10  Aim angle=%d power=32768", steps(14)),
+		state(11, 14, 32768, 0, 0),
+		fmt.Sprintf("client   hotseat  tick 12  Aim angle=%d power=33168", steps(14)),
+		fmt.Sprintf("client   hotseat  tick 13  Aim angle=%d power=33568", steps(14)),
+		fmt.Sprintf("client   hotseat  tick 15  Aim angle=%d power=31568", steps(14)),
+		fmt.Sprintf("client   hotseat  tick 16  Aim angle=%d power=29568", steps(14)),
+		state(17, 14, 29568, 0, 0),
+		"client   hotseat  tick 18  UseItem weapon=2",
+		state(19, 14, 29568, 2, 0),
+		"client   hotseat  tick 19  UseItem weapon=5",
+		state(20, 14, 29568, 5, 0),
+		"client   hotseat  tick 20  UseItem weapon=0",
+		state(21, 14, 29568, 0, 0),
+		"client   hotseat  tick 22  Jump x=0",
+		"client   hotseat  tick 40  Jump x=1",
+		"client   hotseat  tick 120  Fire",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# hot-seat smoke did not print %q:\n%s", want, out)
+		}
+	}
+	// 开火之后（Resolving / Settling、然后是对手的回合）冒烟一直按着 →、还在第 130 tick 敲了空格 / 回车 / J：这些一帧都不该发。
+	// 轮回本地席位那一下（对手 1800 tick 超时）→ 还按着，所以先一帧 Move x=1，下一 tick 松开一帧 0，再过两 tick 回车 EndTurn。
+	post := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+Move x=1\s+client\s+hotseat\s+tick (\d+)\s+Move x=0\s+client\s+hotseat\s+tick (\d+)\s+EndTurn`).
+		FindStringSubmatch(string(out))
+	if post == nil {
+		t.Fatalf("the C# hot-seat smoke did not resume the local seat after the shot:\n%s", out)
+	}
+	resume, _ := strconv.Atoi(post[1])
+	if resume <= 120 || post[2] != strconv.Itoa(resume+1) || post[3] != strconv.Itoa(resume+3) {
+		t.Fatalf("after the shot the frames came at ticks %s / %s / %s, want R / R+1 / R+3:\n%s", post[1], post[2], post[3], out)
+	}
+	// 一共 19 帧：前面 16 帧 + 回来之后的 3 帧；多一帧就说明不该发的时候发了。
+	if n := len(regexp.MustCompile(`client\s+hotseat\s+tick \d+\s+(Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllString(string(out), -1)); n != 19 {
+		t.Fatalf("the C# hot-seat smoke sent %d frames, want 19:\n%s", n, out)
+	}
+	done := regexp.MustCompile(`client\s+hotseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+)`).FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# hot-seat smoke did not finish:\n%s", out)
+	}
+	if done[2] != "19" || done[4] != "4" {
+		t.Fatalf("the hot-seat run ended at frames=%s turns=%s, want 19 / 4 (turn 1 local fires → 2 opponent times out → 3 local ends the turn → 4 opponent):\n%s", done[2], done[4], out)
+	}
+	// 这个哈希没有第二份实现可以对（Go 这边没有"喂帧给 wasm"的入口）：它钉住的是"同样的按键 → 同样的局"。
+	if want := "client   hotseat  done seed=7 ticks=2207 frames=19 hash=0xd7decdd381a6d138 turns=4"; !strings.Contains(string(out), want) {
+		t.Fatalf("the hot-seat run changed; want %q:\n%s", want, out)
+	}
+}
+
 // 同一件事对着真的 apid + PostgreSQL（只在本机跑，CI 的 Windows 列没有库）：`GET /v1/matches` 的第一行是刚打完的
 // 这一局、状态 settled；`GET /v1/profile` 的局数是 1（和 bot 打的一局不动等级分）；`GET /v1/replay` 拿到的录像和
 // battled 落盘的那份一样长。结算和落盘在收场之后一会儿才到，客户端要等一等再问 —— 先等到 settled 再读战绩，
@@ -636,7 +729,7 @@ func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
 }
 
 // csharpSources 是编进冒烟程序的全部文件：Unity 那边的桥（SimNative / SimMatch）、联机那一族
-// （Wire / GateClient / RoomClient / OnlineSession）、放录像的（ReplayPlayer）和冒烟程序本身。
+// （Wire / GateClient / RoomClient / OnlineSession）、放录像的（ReplayPlayer）、热座读键盘的（HotSeat）和冒烟程序本身。
 var csharpSources = []string{
 	"unity/Assets/BoomSquad/SimNative.cs",
 	"unity/Assets/BoomSquad/SimMatch.cs",
@@ -646,6 +739,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/ReplayPlayer.cs",
 	"unity/Assets/BoomSquad/OnlineSession.cs",
 	"unity/Assets/BoomSquad/Hats.cs",
+	"unity/Assets/BoomSquad/HotSeat.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
 
