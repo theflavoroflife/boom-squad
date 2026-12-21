@@ -461,7 +461,8 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 		t.Log(line)
 	}
 	for _, want := range []string{fmt.Sprintf("client   replay %s ticks=%d ", filepath.Base(recording), ticks),
-		"carved=" + carved[1] + " ", fmt.Sprintf("hash=0x%x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
+		// C# 那边是 `{5:x16}`（补零到 16 位）：这里也要补零，不然终局哈希最高一位是 0 的局就对不上（CI 第 119 次）。
+		"carved=" + carved[1] + " ", fmt.Sprintf("hash=0x%016x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
 		}
