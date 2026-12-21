@@ -6,7 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**回合计时**（`3a360d6`）：HUD 多一行 —— 第几回合、武器槽、瞄准相位还剩几秒（本地 1,800 tick 一回合、
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
+   `Lines()` 多一行 `game over   team 0 wins`；`TestCSharpHudNamesTheWinner` 先红后绿（第一版 `Winner` 忘了初始化成 `Nobody`，开局那行成了
+   `over=0`，测试抓到）。编辑器里没看过（本机没 Unity）。再前面是 **回合计时**（`3a360d6`）：HUD 多一行 —— 第几回合、武器槽、瞄准相位还剩几秒（本地 1,800 tick 一回合、
    60 tick 一秒、向上取整）、瞄准角、力度；冒烟 `-hotseat-bot 7` 多三行 `turn` + 六行定死的 `hudclock`，`TestCSharpHudCountsDownTheTurn`
    先红后绿、两处变异各红一次。编辑器里没看过（本机没 Unity）。再前面是 **HUD**（`b745e10`）：`Hud.Read(SimMatch)` 每队活着的虫子几只、血加起来多少、轮到哪一队；Unity 壳里画在状态框
    右边、放录像 / 热座 / 联机三路都画；冒烟 `-hotseat-bot 7` 第 1 tick / 队 1 的回合 / 收场各一行 `hud`（seed 7：`0=400/4 1=400/4 … on=0` →
@@ -67,7 +69,8 @@
    矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
    macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）；和 §6 第 24 条同一种（runner 紧张、排队到点
    被取消）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的 macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）
-   排到了、绿了，矩阵也绿了。第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队（§3）。
+   排到了、绿了，矩阵也绿了。CI 第 130 次（`fa61c33`，个人页那刀的交接）/ 第 131 次（`3ad91db`，HUD 那刀的交接）**全绿**
+   （macOS 那一格分别排了 10 分钟 / 5 分钟才排到；131 的闸表 14 分 12 秒、45 条，bot-noise 8,429 tick；Windows 列 3 分 56 秒；§3）。
    CI 第 127 次（`ba0b4b0`，线程上想那刀的交接）**全绿**（闸表 14 分 07 秒、45 条，bot-noise 8,441 tick；Windows 列 4 分 48 秒，
    线程上想的那条 C# 测试过了；§3）。CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
    C# 桥那一步过了；§3）。CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
@@ -230,7 +233,8 @@
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
 和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
 （CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿、第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）红在 macOS 那一格
-（排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）（见 §3）。2026-12-21，见 §5）。
+（排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）、第 130 次（`fa61c33`）/ 第 131 次（`3ad91db`）全绿
+（macOS 那一格排了 10 / 5 分钟才排到）（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -694,6 +698,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`fa61c33`（交接：个人页）/ `3ad91db`（交接：HUD）在 GitHub Actions 上全绿**（第 130 / 131 次运行，run id
+  50838988438 / 50841049412）：两次的 macOS 作业都排了一阵才排到 runner（130：15:52:08 排队 → 16:02:13 开跑，10 分钟；131：16:02:39 →
+  16:07:38Z，5 分钟），排到之后各 2 分 11 秒 / 2 分 32 秒绿，12 格矩阵跟着绿（16:04:30→16:04:32Z / 16:10:17→16:10:21Z）。130 的闸表作业
+  15:52:15→16:06:14Z（13 分 59 秒），第 45 条 `bot-noise`：8,417 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0xad47104aa6693e2b` ≠ 稳态 `0x6e476dc7e16e0150`、重放 OK；Windows 4 分 46 秒，Linux 1 分 51 秒，wasm 41 秒。131 的闸表作业
+  16:02:40→16:16:5xZ（约 14 分 12 秒），`bot-noise`：8,429 tick、席位 1 赢、`0x8ecb0521f69fd067` ≠ 稳态 `0x6e476dc7e16e0150`；Windows
+  3 分 56 秒（HUD 那条 C# 测试 `TestCSharpHudCountsTheLiving` 在里面），Linux 2 分 10 秒，wasm 33 秒，lint 18 秒。
 - **2026-12-21（UTC），`ec0efab` / `c0529ea`（交接：商城面板那刀的两个交接，只改 HANDOFF.md）在 GitHub Actions 上红**（第 128 / 129 次
   运行，run id 50836996880 / 50837135896）：红的只有 macOS 那一格 —— `native aarch64-apple-darwin`（`macos-latest`）排队 15 分钟没排到
   runner，被平台取消（作业记录里 `runner_name` 空、`steps` 空、日志 BlobNotFound；128 是 15:42:14→15:57:16Z，129 是 15:42:56→15:57:58Z，
@@ -3125,7 +3136,18 @@ left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的�
 `ticks=1` 是 29 秒；不看相位 → `settling` 是 30 秒）。验了的：`TestCSharpHudCountsDownTheTurn` 先红在 0 行 turn，绿时核六行定死的
 和三行实况（第 1 tick 第 1 回合 / 相位 1 / 30 秒；队 1 的回合相位 1 / 30 秒；收场相位 4 / `left=-`）；`TestCSharpHudCountsTheLiving` /
 `TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟多九行）和 `TestUnityShellCompiles` 绿。
-跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局）；回合计时只是文字，没有画成条。
+跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局 —— 而布局一变 `SIM_VERSION` 就要
+跟着变，它是协议的一部分，所以单独一刀）；回合计时只是文字，没有画成条。
+
+**收场**（2026-12-21，`ce28d30`；`unity/Assets/BoomSquad/Hud.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：
+HUD 的第三块。`Hud.Over` = `IsOver`，`Hud.Winner` = 收场之后还有虫子活着的那一队（收场之后至多一队，从低号找；和 sim
+`advance_turn` 的 `alive_teams` 同一条判据），同归于尽和没收场都是 `Nobody`；`Describe()` 行末多 `over=队号` / `over=-`，`Lines()`
+收场之后多一行 `game over   team 0 wins`（平局 `game over   draw`），Unity 壳的 OnGUI 跟着画（只编过）。冒烟收场之后把 `Lines()`
+逐行打成 `client   hudlines  …`（六行：四队 + 回合 + 收场）。写的时候踩的一脚：`Winner` 是 byte，默认 0 —— 第一版没把它初始化成
+`Nobody`，开局那行成了 `over=0`，测试抓到（"the game is still on"）。验了的：`TestCSharpHudNamesTheWinner` 先红在 0 行带 `over=`
+的 hud，绿时核开局 `over=-`、收场那行的 `over=` 等于冒烟 `winner=` 的那个数、`game over   team N wins` 那一行；三条 HUD 测试 +
+`TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟再多六行）+ `TestUnityShellCompiles` 绿。
+跳过的：没在编辑器里看过（本机没 Unity）；平局那条（`game over   draw`）没有冒烟走到过；变异脚本没写。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
