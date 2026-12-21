@@ -10,7 +10,7 @@
    这个 matchd 开着的局、等撮合结果的人数、是不是在收场、说的协议版本、起了多久；凭据和 `/v1/shutdown` 同一条（没带 401）。
    `TestMatchdStatusTellsWhatItIsDoing` 先红（404）后绿（本机 11.0 秒；第一次绿在正文、红在清理 —— 只有 bot 的那局要跑满 20,000 tick，
    roomd.exe 还在跑 TempDir 删不掉，改成 `-shutdown-grace 2s` 并等 matchd 退出），变异 `target/hv/mut-status.py` 四条全红。CI 第 91 次
-   运行排队中，结果在下一次交接里）、**gRPC 的 `ListRooms` 带 `load`**（`75b34ea`）：按负载挑的最后一块 —— `ListRoomsResponse` 多一个
+   运行红在 battled 一条测试拿到重复的端口（和这一刀无关，见 §3；拿法已改，见 §5「测试拿空端口的拿法」））、**gRPC 的 `ListRooms` 带 `load`**（`75b34ea`）：按负载挑的最后一块 —— `ListRoomsResponse` 多一个
    `optional int32 load`，protoc 重新生成，matchd 的 gRPC 那条路不再被当成"没报"；battled / matchd 各先红后绿，变异
    `target/hv/mut-grpc-load.py` 两条全红。CI 第 90 次运行全绿）、`41aba3b`（**几个局同时开在一个 battled 上**的端到端测试：gated +
    替身 apid + 真 battled + `matchd -battle`，8 个人凑成 4 局各自结算、收完 `/v1/rooms` 空了；变异三条全红；CI 第 89 次运行全绿）、
@@ -486,6 +486,11 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`b5ceb2b`（matchd 的 `GET /v1/status`）在 GitHub Actions 上红**：闸表作业（run id 50697559574，
+  第 91 次运行）23:56:17→00:00:39Z，红在 `go test` 那一步 —— battled 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC` 16.7 秒后
+  "battled's control port never answered"，它的日志 `listen 127.0.0.1:45177 (game) 127.0.0.1:45177 (control)` +
+  `bind: address already in use`：game 和 control 拿到了同一个端口。和这一刀的改动无关（它只碰 matchd），是测试拿空端口的拿法
+  在 Linux 上连着两次拿到了同一个号（§6 第 34 条；修法见 §5「测试拿空端口的拿法」）；其余 6 个作业全绿。
 - **2026-12-20（UTC；本机已是 12-21），`75b34ea`（gRPC 的 `ListRooms` 带 `load`）在 GitHub Actions 上全绿**
   （7 个作业，第 90 次运行，run id 50696818775）：闸表作业 23:48:36→23:59:22Z（10 分 46 秒）；`go test` 那一步 matchd 194.0（多了两条假的
   gRPC 服务端的测试，本机不到 1 秒；CI 上的数还是在 182–194 之间浮动）/ battled 62.6 / botworker 24.4 / taskqueue 18.5 秒；`-race` 那一步
@@ -2026,6 +2031,16 @@ gated `TestHealthSaysWhetherTheStoreAnswers`（`stores(t)` 的每一份 —— �
 battled 的 `/v1/rooms` 也要凭据）；真的把库停掉再看 503 只有假的（PG 停了再起要几秒，CI 里也不方便）；
 `svc/econ/*.go` 是 CRLF，gofmt 一直报它们，这一刀没动（不想弄出整文件的 diff）。
 
+**测试拿空端口的拿法**（2026-12-21，`hosts/internal/testutil/freeport.go`）：CI 第 91 次运行红在 battled 的 game 和 control
+拿到同一个号（45177）。原来三份一样的 `freePort` / `freeAddr`（matchd、battled、botworker）都是"听一下 :0、关掉、还回去"，
+连着要两个的时候 Linux 内核会把刚关掉的那个号再发一次。现在三份都只调 `testutil.FreePort`：一次先绑好一批（8 个）都开着、
+给出去一个才关一个，一批只剩一个的时候留着它再绑下一批（新的一批是趁它还开着的时候绑的，撞不上）。
+`TestFreePortHandsOutDistinctPorts`（连要 200 个不重号，0.6 秒）绿；变异 `target/hv/mut-freeport.py`（换回原来的拿法）在本机
+Windows 上是绿的 —— 这里的内核不连着发同一个号，红只在 CI 那一次见过，所以这条测试是"CI 上见过红、本机没复现"的状态
+（§6 第 34 条）。`go vet` 四个包 0，battled 那条在 CI 里红的测试和 `TestTheControlPlaneSpeaksGRPC` 本机绿（2.1 + 2.0 秒）。
+给出去之后到进程真的去听之前还有一段空档，别的进程理论上能抢 —— 这一点谁都挡不住，只管住我们自己不和自己撞。
+跳过的：WSL 里没有 Go，没法在 Linux 内核上本机复现；第 92 次运行（`611e26f`，改之前）要是再红在同一个地方就是这个毛病。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
@@ -2485,10 +2500,13 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     值就是不动 —— 第一版 `cpuLoad` 的"真烧满每个核"测试读到 0‰ 才发现。进程的 CPU 时间要问操作系统：Unix 用
     `syscall.Getrusage(RUSAGE_SELF)`，Windows 用 `golang.org/x/sys/windows.GetProcessTimes`（`Filetime` 的字段叫
     `LowDateTime` / `HighDateTime`，100 纳秒单位）。`go mod tidy` 会把 x/sys 从 `// indirect` 变成直接依赖。
-    `LowDateTime` / `HighDateTime`，100 纳秒单位）。`go mod tidy` 会把 x/sys 从 `// indirect` 变成直接依赖。
     同一天还白跑了一轮补丁：替换串里的"就是这样用的"被我写成"就是这样使用的"，断言不过、提示又是 GBK 控制台上的乱码，
     看起来像编码问题 —— 其实不是（Python 的源码按 UTF-8 解码，heredoc 里的中文字面量没问题），是抄错了一个词。
     下次先用 Read 原样复制。
+34. **测试里"拿一个空端口"不要一个一个"听一下 :0、关掉、还回去"。** 连着要两个的时候 Linux 内核会把刚关掉的那个号
+    再发一次 —— CI 第 91 次运行里 battled 的 game 和 control 都是 45177（`bind: address already in use`），红的是
+    "battled's control port never answered"，看起来像被测的东西坏了，其实和那一刀的改动无关。用 `testutil.FreePort`
+    （一批一起绑着、给一个关一个）。Windows 上复现不出来（换回老拿法的变异 200 次不重号），所以别拿本机绿当证据。
 
 ## 7. 和用户合作的方式
 

@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,17 +28,14 @@ import (
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
+// freeAddr 给一个现在没人听的本机地址 —— 拿法在 `testutil.FreePort`（连续要几个也不重号）。
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
+	return testutil.FreePort(t)
 }
 
 func exeSuffix() string {

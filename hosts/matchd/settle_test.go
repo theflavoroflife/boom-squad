@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testutil"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
@@ -1092,15 +1093,10 @@ func atoi(t *testing.T, s string) int {
 	return n
 }
 
+// freePort 给一个现在没人听的本机地址（`127.0.0.1:N`）—— 拿法在 `testutil.FreePort`（连续要几个也不重号）。
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	return testutil.FreePort(t)
 }
 
 func host(addr string) string { return strings.TrimPrefix(addr, "http://") }

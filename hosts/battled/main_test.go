@@ -39,6 +39,7 @@ import (
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testredis"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/testutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -65,14 +66,11 @@ func (b *testBattle) signal(t *testing.T, sig syscall.Signal) {
 	}
 }
 
+// freeAddr 给一个现在没人听的本机地址 —— 拿法在 `testutil.FreePort`（连续要几个也不重号：CI 第 91 次
+// 运行里 game 和 control 拿到了同一个号，battled 起不来）。
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
+	return testutil.FreePort(t)
 }
 
 // newTestBattle 编 battled、起它，等到控制接口应答。`args` 接在默认参数后面。
