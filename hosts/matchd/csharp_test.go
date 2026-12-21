@@ -415,9 +415,15 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 		}
 		return string(out)
 	}
-	// 先打一局，让 battled 把它录下来。
-	if out := play(); !strings.Contains(out, "turns  OK") {
-		t.Fatalf("the C# client did not finish the match it was recorded for:\n%s", out)
+	// 先打一局，让 battled 把它录下来。联机那一路数到的 TerrainCarved（`RoomClient.CarvedTotal`）是下面放录像
+	// 时要比的数：同一局、同一个模拟器，放出来的那一块一块要一样多（渲染层靠它知道重画哪一块）。
+	first := play()
+	if !strings.Contains(first, "turns  OK") {
+		t.Fatalf("the C# client did not finish the match it was recorded for:\n%s", first)
+	}
+	carved := regexp.MustCompile(`client\s+carved (\d+) dirty=`).FindStringSubmatch(first)
+	if carved == nil || carved[1] == "0" {
+		t.Fatalf("the C# client saw no TerrainCarved event in the recorded match:\n%s", first)
 	}
 	ended := regexp.MustCompile(`room 1 ended, winner=(-?\d+) hash=(0x[0-9a-f]+)`).
 		FindStringSubmatch(c.awaitLog(t, "battled", `room 1 ended, winner=(-?\d+) hash=(0x[0-9a-f]+)`))
@@ -452,7 +458,7 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 		t.Log(line)
 	}
 	for _, want := range []string{fmt.Sprintf("client   replay %s ticks=%d ", filepath.Base(recording), ticks),
-		fmt.Sprintf("hash=0x%x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
+		"carved=" + carved[1] + " ", fmt.Sprintf("hash=0x%x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
 		}

@@ -105,6 +105,11 @@ namespace UnityEngine
         public static void LogException(Exception exception) { }
     }
 
+    public static class Time
+    {
+        public static float deltaTime { get { return 0f; } }
+    }
+
     public struct Rect
     {
         public Rect(float left, float top, float width, float height) { }

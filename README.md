@@ -492,9 +492,11 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 "戴着什么"切出来 —— `Replay.Worn`，一席一个 `string[]`，长度在头部第 96 字节的 u16 里，块必须刚好解得开），
 长度 / 帧数 / 总长 / 帧的 tick 非降序都核对，不对就 `WireException`；`new ReplayPlayer(file)` 用和联机时一样的 `SimMatch(spec, mapSeed, content)` 开局，
 `Step()` 推一个 tick（喂的是盖着这个 tick 的那一段帧，同 `worms.ReplayOutcome`），渲染层在两步之间读 `Match`；
-`Winner` 是 `GameOver` 事件带的队伍（没走到就是 -1），放完（`Done`）之后 `Verified` 说终局哈希等不等于头部记的 ——
-对不上的录像不能当证据看。冒烟 `NetBridgeSmoke -play-replay recording.wrpl` 不登录、不排队，放到尾打一行
-`client   replay … ticks= frames= hash= winner= verified=`（版本 3 的录像在放之前先一席一行
+挖过的地形块记在 `CarvedThisFrame`（`Step` 只往里加，调的人在每帧喂 tick 之前清空 —— 和 `RoomClient.CarvedThisFrame`
+同一个形状，`TerrainPainter` 两条路都能喂）、`CarvedTotal` 是一共几块；`Winner` 是 `GameOver` 事件带的队伍（没走到就是 -1），
+放完（`Done`）之后 `Verified` 说终局哈希等不等于头部记的 —— 对不上的录像不能当证据看。冒烟
+`NetBridgeSmoke -play-replay recording.wrpl` 不登录、不排队，放到尾打一行
+`client   replay … ticks= frames= carved= hash= winner= verified=`（版本 3 的录像在放之前先一席一行
 `client   replay   seat 0 wears hat_party,grave_cross`，没戴 `-`），退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
 
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
@@ -504,12 +506,19 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
   `State` 还是 Idle 的时候 `Update` 什么都不画），`Update` → `Frame()`，然后让画画的同步一下，
   `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / api / playerName
   （默认 `127.0.0.1:7900` / `:7950` / `:7960`，就是 `scripts/dev-match.sh` 起的那两个口加 apid；`api` 留空就不问名册），两个画画的组件可以不挂。
+  **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
+  控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick
+  （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧
+  `terrain.Sync(player.Match, player.CarvedThisFrame, false)`、`worms.Sync(player.Match)` + `SetWorn(player.Replay.Worn)`
+  （版本 3 才有，老录像谁都不戴）；读不到 / 解析不了记一次异常、状态框里留着那一行，不去联机。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
-  `Board.CellToWorld` 统一翻一次。
+  `Board.CellToWorld` 统一翻一次。`Sync(session)` 只是 `Sync(session.Match, Room.CarvedThisFrame, Room.TerrainDirty)` 的
+  壳 —— 放录像那一路直接调后面这个。
 - `WormDrawer`：每个虫子槽位一个球（按队伍上色）、每个炮弹槽位一个小方块，每帧按 `Match.Worm(i)` /
-  `Match.Projectile(i)`（位置是 Q16.16）挪，死掉的 / 没在飞的藏起来。`SetWorn(Session.Worn)`（每帧调，表不变就
+  `Match.Projectile(i)`（位置是 Q16.16）挪，死掉的 / 没在飞的藏起来（`Sync(session)` 和 `Sync(SimMatch)` 一样，
+  放录像那一路给 `player.Match`）。`SetWorn(Session.Worn)` / `SetWorn(Replay.Worn)`（每帧调，表不变就
   什么都不做）给每只虫子头顶上一排小方块：`hat_*` 帽檐 + 帽身、`grave_*` 两个细方块成十字、`skin_*` 把球调成队色和
   装饰物色的一半一半（重建时先调回队色）、别的前缀一个小方块；形状和颜色由 `Hats.Of` 定（`Hats.cs`，不碰 UnityEngine，
   和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据：形状看前缀、颜色看字节和，四个颜色）；没拿到名册就什么都不戴。
@@ -517,7 +526,8 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 接法：空物体挂 `TerrainPainter` + `WormDrawer`（`cellSize` 两边要一样），另一个空物体挂 `BoomSquadRunner`
 把那两个拖进去；相机在 `-z` 这边看着原点（默认相机就行）；先 `scripts/dev-match.sh` 起好服务端，再按
 Play。一个人排队的话 10 秒后对面坐进来一个 bot，打到分出胜负（冒烟那一局 1688 tick）左上角那一行是
-`Finished … OK`。
+`Finished … OK`。只看录像的话不起服务端：把一份 `.wrpl` 填进 `replayFile` 再按 Play，左上角是
+`Replay  tick N / T`，放完是 `Replay  tick T  winner W  OK`（`FAIL` = 终局哈希和头部记的对不上）。
 
 这三个文件本机编不了（没装 Unity），`hosts/matchd` 的 `TestUnityShellCompiles` 至少把它们**编一遍**：
 先把手写的最小 UnityEngine 替身（`unity/Tests/UnityEngineStub.cs`，在 `Assets/` 外面，Unity 自己不编它）
@@ -538,7 +548,8 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。放录像的一条：
 `TestCSharpClientPlaysARecordedReplay` —— C# 客户端在 battled 里打一局（替身 apid 给 battle id，battled 把
 `<battle>.wrpl` 录下来；替身 apid 说他戴着 `hat_party` / `grave_cross`，录下来的就是容器版本 3），同一个冒烟再把它
-放到尾：终局哈希和头部记的一样、verified=True，放之前打出 `client   replay   seat 0 wears hat_party,grave_cross` / `seat 1 wears -`；
+放到尾：终局哈希和头部记的一样、verified=True，放之前打出 `client   replay   seat 0 wears hat_party,grave_cross` / `seat 1 wears -`，
+放出来数到的 `TerrainCarved`（摘要那一行多一个 `carved=`）和联机打同一局时数到的一样多（先红：那一行原来没有这个数）；
 把头部的期望哈希翻一位再放，退出 1、`verified=False`（CI 的 Windows 列跑得到，不用 PG）；变异
 `target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。装饰物的一条：
 `TestCSharpSmokeNamesTheHats` —— `NetBridgeSmoke -hats hat_party,grave_cross,skin_gold,crown` 不联机，打
@@ -555,9 +566,10 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
 放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放（版本 3 的那份带的是默认内容），`Replay.Parse` 的几条拒绝
-（截了尾、帧数不符、tick 乱序、"戴着什么"的块坏了）没有逐条测（块的判据在 Go / Rust 那边逐条测过），场景里还没有
-"看录像"的入口（只有冒烟 —— 所以 `Replay.Worn` 在场景里还没有人用，`WormDrawer` 现在只吃名册）。场景里的装饰物
-（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的颜色好不好看，都没看过。
+（截了尾、帧数不符、tick 乱序、"戴着什么"的块坏了）没有逐条测（块的判据在 Go / Rust 那边逐条测过）。场景里
+"看录像"的入口（`replayFile`，2026-12-21）只编过：按真实时间攒 tick 那几行（480 Hz 下一帧 8 步、卡过之后不追）
+没跑过，放出来的画面没看过。场景里的装饰物（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的
+颜色好不好看，都没看过。
 
 ## 投机与回滚
 

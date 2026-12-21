@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace BoomSquad
@@ -17,7 +18,8 @@ namespace BoomSquad
     //
     //   第一帧        整张画（`ReadTerrain(MapBounds)`）
     //   装过快照      整张重画（`RoomClient.TerrainDirty`，画完清掉）
-    //   每一帧        只重画这一帧挖掉的那几块（`RoomClient.CarvedThisFrame`，矩形是 sim 自己报的）
+    //   每一帧        只重画这一帧挖掉的那几块（`RoomClient.CarvedThisFrame`，矩形是 sim 自己报的；
+    //                 放录像那一路是 `ReplayPlayer.CarvedThisFrame`，没有快照所以不会整体脏）
     //
     // "哪几块该重画"是 `RoomClient` 的事，那边有 Go 测试对着真跑的一局验；这里只有 Unity 的那几行：
     // 一张 `Texture2D` 铺在一个 Quad 上，用的 API（CreatePrimitive / SetPixels32 / Shader.Find）十年没变过。
@@ -51,9 +53,16 @@ namespace BoomSquad
             return new Material(shader);
         }
 
+        // 联机那一路：挖过的块和"整体脏了"都在 `RoomClient` 上；画完把脏标记清掉（块是 `RoomClient.Pump` 开头清的）。
         public void Sync(OnlineSession session)
         {
-            SimMatch match = session.Match;
+            Sync(session.Match, session.Room.CarvedThisFrame, session.Room.TerrainDirty);
+            session.Room.TerrainDirty = false;
+        }
+
+        // 放录像那一路（`BoomSquadRunner` 填了 `replayFile`）：`ReplayPlayer.CarvedThisFrame`，`dirty` 传 false。
+        public void Sync(SimMatch match, List<TerrainRect> carved, bool dirty)
+        {
             TerrainRect b = match.MapBounds;
             if (texture == null)
             {
@@ -78,21 +87,19 @@ namespace BoomSquad
                     Debug.LogWarning("TerrainPainter: no Unlit shader found — the terrain quad will be pink");
                 }
                 Paint(match, b);
-                session.Room.TerrainDirty = false;
                 texture.Apply(false, false);
                 return;
             }
             bool changed = false;
-            if (session.Room.TerrainDirty)
+            if (dirty)
             {
                 Paint(match, b);
-                session.Room.TerrainDirty = false;
                 changed = true;
             }
             // 挖掉的矩形会在下一帧的 CarvedThisFrame 里消失，所以这一帧就得画。
-            for (int i = 0; i < session.Room.CarvedThisFrame.Count; i++)
+            for (int i = 0; i < carved.Count; i++)
             {
-                Paint(match, session.Room.CarvedThisFrame[i]);
+                Paint(match, carved[i]);
                 changed = true;
             }
             if (changed)

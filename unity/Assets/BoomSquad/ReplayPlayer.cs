@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace BoomSquad
 {
@@ -127,7 +128,8 @@ namespace BoomSquad
 
     // 放录像：一个 tick 一个 tick 地喂给 sim，和 `worms.ReplayOutcome` 同一条路（每一 tick 喂的是盖着这个 tick 的
     // 那一段）。`Step()` 推进一个 tick，渲染层在两步之间读 `Match`（和联机时读 `Room.Match` 一样：地形、虫子、
-    // 炮弹、`CarvedRect`）。放完 `Verified` 说终局哈希等不等于头部记的那个 —— 对不上的录像不能当证据看。
+    // 炮弹）；挖过的那几块地形记在 `CarvedThisFrame`（和 `RoomClient` 同一份形状，画画的那个组件两条路都能喂）。
+    // 放完 `Verified` 说终局哈希等不等于头部记的那个 —— 对不上的录像不能当证据看。
     public sealed class ReplayPlayer : IDisposable
     {
         const byte EvGameOver = 9;
@@ -141,6 +143,11 @@ namespace BoomSquad
         public int Winner { get; private set; }
         // 放完之后才有意义：终局哈希等于头部记的那个。
         public bool Verified { get; private set; }
+        // 这几步喂进去的 tick 上挖过的每一块地形（`TerrainCarved` 事件，矩形是问 sim 要的 —— `SimMatch.CarvedRect`），
+        // 和 `RoomClient.CarvedThisFrame` 同一样东西：`Step` 只往里加、不清，调的人在每帧喂 tick 之前清空
+        // （场景里一帧喂好几步，画画的要看到这一帧里的每一块）。`CarvedTotal` 是放到现在一共几块。
+        public readonly List<TerrainRect> CarvedThisFrame = new List<TerrainRect>();
+        public int CarvedTotal { get; private set; }
 
         uint tick;
         int next;
@@ -174,8 +181,14 @@ namespace BoomSquad
                 Match.Step(batch, 0);
             for (int i = 0; i < Match.EventCount; i++)
             {
-                if (Match.EventKind(i) == EvGameOver)
+                byte kind = Match.EventKind(i);
+                if (kind == EvGameOver)
                     Winner = Match.EventParam(i);
+                else if (kind == Wire.EvTerrainCarved)
+                {
+                    CarvedThisFrame.Add(Match.CarvedRect(i));
+                    CarvedTotal++;
+                }
             }
             tick++;
             if (tick < Replay.Ticks)

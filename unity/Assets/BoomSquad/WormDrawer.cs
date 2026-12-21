@@ -6,12 +6,15 @@ namespace BoomSquad
     // 把 `SimMatch` 里的虫子和炮弹画出来：每个槽位一个 Unity 自带的几何体，每帧按 sim 里的位置挪一下，
     // 死掉的虫子 / 没在飞的炮弹藏起来。没有动画、没有贴图 —— 先能看见谁在哪、炮弹往哪飞。
     //
-    // 装饰物（`SetWorn`，一席一段、下标 = 队伍，来自 `OnlineSession.Worn`）：每只虫子头顶上一排小几何体，`Hats.Of`
+    // 装饰物（`SetWorn`，一席一段、下标 = 队伍，联机那一路来自 `OnlineSession.Worn`、放录像那一路来自 `Replay.Worn`）：
+    // 每只虫子头顶上一排小几何体，`Hats.Of`
     // 挑形状和颜色（帽 = 帽檐 + 帽身两个方块、十字 = 两个细方块、皮肤 = 把球队本身调色、别的 = 一个小方块），
     // 和开发窗口 `draw.rs` 画的是同一张表、同一个答案。没拿到名册就是什么都不戴。
     //
     // 位置全部来自 `Match.Worm(i)` / `Match.Projectile(i)`（sim 写出来的视图，不是猜的）；"每帧调一次"是
-    // `BoomSquadRunner.Update` 的事。本机没装 Unity，这个文件没有在编辑器里编过、跑过（README「没验的」）。
+    // `BoomSquadRunner.Update` 的事。联机那一路喂的是 `session.Match`，放录像那一路（`BoomSquadRunner` 填了
+    // `replayFile`）直接喂 `ReplayPlayer.Match` —— 同一个 sim 视图，画法一样。本机没装 Unity，这个文件没有在
+    // 编辑器里编过、跑过（README「没验的」）。
     public sealed class WormDrawer : MonoBehaviour
     {
         [Tooltip("一个 sim 格子在世界里多大（要和 TerrainPainter 的一样）")]
@@ -34,9 +37,15 @@ namespace BoomSquad
         GameObject[][] hats;
         readonly List<Material> materials = new List<Material>();
 
+        // 联机那一路。
         public void Sync(OnlineSession session)
         {
-            SimMatch match = session.Match;
+            Sync(session.Match);
+        }
+
+        // 放录像那一路（也可以给任何拿着 `SimMatch` 的调用方）。
+        public void Sync(SimMatch match)
+        {
             if (worms == null)
             {
                 worms = new GameObject[match.WormCapacity];

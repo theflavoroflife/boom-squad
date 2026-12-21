@@ -12,6 +12,10 @@ namespace BoomSquad
     //                State 还是 Idle（Begin 没跑完）或 Room 还没准备好时什么都不画。
     //   OnDestroy   → session.Dispose()：掐掉连接、停收帧线程。
     //
+    // 填了 `replayFile` 就不联机，只放那一份录像（`ReplayPlayer`，不要服务端、不要 wasm 之外的东西）：每帧按真实
+    // 时间喂几个 tick（`replayTicksPerSecond`），地形、虫子、装饰物走和联机时同一个两个画画的组件 —— 联机那一路
+    // 喂的是 `session.Match` + `RoomClient.CarvedThisFrame`，这一路喂的是 `player.Match` + `ReplayPlayer.CarvedThisFrame`。
+    //
     // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试只拿一个 UnityEngine 替身
     // 把它编一遍（`TestUnityShellCompiles`）；它能编的依据是用的都是十年没变过的 API（CreatePrimitive /
     // Texture2D.SetPixels32 / OnGUI）。逻辑一行都不在这里 —— 全在 `OnlineSession` 里，那边有三条 Go 测试
@@ -25,11 +29,22 @@ namespace BoomSquad
         [SerializeField] string api = "http://127.0.0.1:7960";
         [SerializeField] string playerName = "unity";
 
+        [Header("看录像（填了就不联机）")]
+        [Tooltip("一份 .wrpl 录像（服务端 -record-dir 归的、或 GET /v1/replay 拿的）。填了就不登录、不排队，只放它。")]
+        [SerializeField] string replayFile = "";
+        [Tooltip("录像所在的房间每秒走多少 tick（roomd 默认 480）。录像里不记这个数，120 Hz 的局改成 120。")]
+        [SerializeField] float replayTicksPerSecond = 480f;
+
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
         [SerializeField] WormDrawer worms;
 
         public OnlineSession Session { get; private set; }
+        // 放录像那一路（`replayFile` 填了才有）；联机那一路它是 null。
+        public ReplayPlayer Player { get; private set; }
+        // 没凑够一个 tick 的零头（按真实时间攒）。
+        float carry;
+        string replayError;
         bool errorLogged;
 
         // 编辑器里看一眼用的：Phase / tick / 席位 / 收场那一行。
@@ -37,6 +52,15 @@ namespace BoomSquad
         {
             get
             {
+                if (replayError != null)
+                    return "Replay  could not open " + replayFile + ": " + replayError;
+                if (Player != null)
+                {
+                    if (!Player.Done)
+                        return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks;
+                    return "Replay  tick " + Player.Replay.Ticks + "  winner " + Player.Winner +
+                        (Player.Verified ? "  OK" : "  FAIL (end hash differs from the header)");
+                }
                 if (Session == null)
                     return "no session";
                 if (Session.State == OnlineSession.Phase.Idle)
@@ -52,6 +76,26 @@ namespace BoomSquad
 
         void Start()
         {
+            if (replayFile != "")
+            {
+                // 读不到 / 解析不了：记一次、状态框里留着那一行，场景里什么都不画（不是静默地联机去）。
+                try
+                {
+                    Player = new ReplayPlayer(System.IO.File.ReadAllBytes(replayFile));
+                    string worn = "";
+                    if (Player.Replay.Worn != null)
+                        for (int seat = 0; seat < Player.Replay.Worn.Length; seat++)
+                            worn += " " + seat + "=" + Hats.Describe(Player.Replay.Worn[seat]);
+                    Debug.Log("replay   " + replayFile + " ticks " + Player.Replay.Ticks + " frames " + Player.Replay.Frames +
+                        (worn == "" ? "" : "  worn" + worn));
+                }
+                catch (Exception e)
+                {
+                    replayError = e.Message;
+                    Debug.LogException(e);
+                }
+                return;
+            }
             Session = new OnlineSession(gate, match, api == "" ? null : api, playerName, Debug.Log);
             // 不挡主线程：登录 + 排队在后台线程上（`BeginAsync`），`State` 走到 Running 之前 `Update` 什么都不画。
             // 它只在"已经 Begin 过"时抛，这里是一次性的，所以不用接。
@@ -60,6 +104,34 @@ namespace BoomSquad
 
         void Update()
         {
+            if (Player != null)
+            {
+                // 一帧喂几步按真实时间攒（480 Hz、60 FPS 是一步 8 个 tick），帧长了零头留到下一帧；放完了就不再动。
+                carry += replayTicksPerSecond * Time.deltaTime;
+                int steps = (int)carry;
+                // 卡过一帧之后不追：一帧最多放两秒的 tick，多出来的零头丢掉（不然下一帧更长、越追越卡）。
+                int cap = Math.Max(1, (int)(replayTicksPerSecond * 2f));
+                if (steps > cap)
+                {
+                    steps = cap;
+                    carry = 0f;
+                }
+                else
+                    carry -= steps;
+                Player.CarvedThisFrame.Clear();
+                bool more = true;
+                for (int i = 0; i < steps && more; i++)
+                    more = Player.Step();
+                if (terrain != null)
+                    terrain.Sync(Player.Match, Player.CarvedThisFrame, false);
+                if (worms != null)
+                {
+                    worms.Sync(Player.Match);
+                    // 版本 3 的录像带着每个席位开局戴的（下标 = 席位 = 队伍）；老录像这里是 null，谁都不戴。
+                    worms.SetWorn(Player.Replay.Worn);
+                }
+                return;
+            }
             if (Session == null)
                 return;
             Session.Frame();
@@ -86,6 +158,8 @@ namespace BoomSquad
         {
             if (Session != null)
                 Session.Dispose();
+            if (Player != null)
+                Player.Dispose();
         }
 
         // 左上角一个框：Idle / Running / Finished / Failed，tick，收场那一行（哈希、赢家、几个回合、几条被拒）。

@@ -361,9 +361,10 @@ internal static class NetBridgeSmoke
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (player.Step()) { }
-            Console.WriteLine("client   replay {0} ticks={1} frames={2} hash=0x{3:x16} winner={4} verified={5} ({6:F1}s)",
-                System.IO.Path.GetFileName(path), player.Replay.Ticks, player.Replay.Frames, player.Match.StateHash(),
-                player.Winner, player.Verified, clock.Elapsed.TotalSeconds);
+            // carved = 放的这一路数到的 TerrainCarved：要和联机打同一局时数到的一样多（Go 测试比）。
+            Console.WriteLine("client   replay {0} ticks={1} frames={2} carved={3} hash=0x{4:x16} winner={5} verified={6} ({7:F1}s)",
+                System.IO.Path.GetFileName(path), player.Replay.Ticks, player.Replay.Frames, player.CarvedTotal,
+                player.Match.StateHash(), player.Winner, player.Verified, clock.Elapsed.TotalSeconds);
             return player.Verified ? 0 : 1;
         }
     }
