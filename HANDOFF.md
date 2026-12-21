@@ -8,7 +8,8 @@
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**验证债：版本 2 的录像**（`4c0a431`）：装饰物之前落的局是版本 2 的 `.wrpl`，C# 那条分支
    从没放过一份 —— `TestCSharpClientPlaysARecordedReplay` 现在把版本 3 那份切掉末尾、头部改成 2 放一遍（`content=N`、`verified=True`、谁都不戴），
-   变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+   变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`），第二批八条（热座键盘 / 替对手结束回合 / 两个人共用键盘 / 线程上想 / 个人页 / 商城两条 /
+   装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
    对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
    冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
    编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
@@ -2615,7 +2616,7 @@ battled 带 `-rules content/rules-example.txt` 打出来的那局录成版本 3 
 第 0 tick 轮不到任何人、`Turn` 是占位（worm 15、aim 0），空走一步之后第 1 tick 才是第一个 Aiming 回合（`Turn.Index` = 1）——
 冒烟第一版在第 0 tick 断言开局就红在这里；EndTurn 先进 Settling（至少 60 tick）才换手，所以回车之后要多走一截才看得到回合数变了。
 `TestCSharp*` 十条 116.7 秒全绿，gofmt / `go vet` 干净。跳过的：哈希没有第二份实现可以对（Go 没有"喂帧给 wasm"的入口），钉的是
-"同样的按键 → 同样的局"；只跑了 seed 7；变异脚本没写；**编辑器里没按过一个键**（`Input.GetKey` / `KeyCode` 的签名是照手册写的替身）。
+"同样的按键 → 同样的局"；只跑了 seed 7；变异脚本 2026-12-21 补上（`target/hv/mut-debt2.py`，两条各红一次）；**编辑器里没按过一个键**（`Input.GetKey` / `KeyCode` 的签名是照手册写的替身）。
 
 **热座：对手的回合自动结束**（2026-12-21，`df94e98`，`unity/Assets/BoomSquad/HotSeat.cs`（`AutoPass`、`AutoPassAfter`）、
 `unity/Tests/NetBridgeSmoke.cs`（`-autopass N`）、`hosts/matchd/csharp_test.go`（`TestCSharpHotSeatPassesTheOpponentsTurn`）、
@@ -3064,7 +3065,7 @@ csc，`sim_bot_think` 签名里的 `BotDecision` 在 BotSeat.cs 里（CS0246）�
 hash=0x88dcf6b939e1ec11 turns=7 winner=0 decisions=8` 一模一样、`on-thread=38`（8 次决策 + 30 次想了但虫子还在前奏里、这次没决策的 tick）；
 `TestCSharp*` 四条 + `TestUnityShellCompiles` 绿（42.3 秒）；CI 那三个文件的桥冒烟编过、跑过（`0xfafc2545691994d2`）；clippy、fmt、gofmt
 干净。写测试时踩的一脚：`on-thread` 和决策数先按字符串比（`"38" < "8"`），测试红在自己的比较上 —— 比数先 `Atoi`。跳过的：Runner 这条路
-只编过、没在编辑器里跑过（本机没 Unity）；变异脚本没写（新测试一条）；线程上想的异常只走 `GetResult` 抛到主线程这一条路，没造出来过；
+只编过、没在编辑器里跑过（本机没 Unity）；变异脚本 2026-12-21 补上（`target/hv/mut-debt2.py`：永不交给线程 → 红在"交给线程 0 次"）；线程上想的异常只走 `GetResult` 抛到主线程这一条路，没造出来过；
 Linux / wasm 列等 CI 第 127 次。
 
 **放录像能拖进度条**（2026-12-21，`3a91b78`；`unity/Assets/BoomSquad/ReplayPlayer.cs` / `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs` /
@@ -3110,7 +3111,8 @@ Worn / Wear`，冒烟打完之后问一遍），场景里没有入口。`ShopPan
 -allow-dev-signin`，只要它一个，不起 matchd）+ 替身 apid，核七行输出、替身记下的顺序（钱包、目录、戴着的一览、买 crown、买 grave_cross、
 目录、戴）和 apid 不在家（`http://127.0.0.1:1`）那一遍的 `client   shop  failed …` + 退出 2；`TestUnityShellCompiles` 绿（替身加
 `KeyCode.Tab`）；真 apid 的 `/v1/wallet` 只核了对格式（`hosts/apid/main.go` 的 `wallet`：`coins %d\ngems %d`），冒烟没对真 apid 跑过。
-跳过的：面板没在编辑器里点过（本机没 Unity）；`Worn` 没和 `Buy` 之后的目录对账（买了一件不会自动戴上，和 apid 一样）；变异脚本没写。
+跳过的：面板没在编辑器里点过（本机没 Unity）；`Worn` 没和 `Buy` 之后的目录对账（买了一件不会自动戴上，和 apid 一样）。变异脚本 2026-12-21 补上
+（`target/hv/mut-debt2.py`：戴上之后 `Worn` 不更新 → 红在 `worn=hat_party grave_cross`；买完不重拿目录 → 红在 `owned=True`）。
 
 **Unity 壳里的个人页**（2026-12-21，`8e2012b`；`unity/Assets/BoomSquad/GatePanel.cs`（新，从 `ShopPanel` 抽出来的那一半：登录、
 线程上的请求、`Busy` / `State` / `Error` / `Revision`、`Dispose` 等在飞的落地）/ `ProfilePanel.cs`（新）/ `ShopPanel.cs` / `BoomSquadRunner.cs`、
@@ -3126,7 +3128,8 @@ Worn / Wear`，冒烟打完之后问一遍），场景里没有入口。`ShopPan
 （录像就是落盘的那份）、别的转给替身；局数那一行的"玩家"一栏是**账号**不是名字（`GateClient.Matches` 拆成 `ulong`，写 `csharp,0` 是
 FormatException），要在 Go 里先登录一次拿到账号。验了的：`TestCSharpClientPlaysARecordedReplay` 多比四行（先红在 `unknown flag
 -profile`，退出码 2；绿 18 秒）；`TestCSharpShopPanelOpensBuysAndWears`（抽基类之后）和 `TestUnityShellCompiles`（替身加 `KeyCode.P`）绿。
-跳过的：没在编辑器里点过（本机没 Unity）；"联机打着的时候不给点"只在代码里，没有测试；变异脚本没写。
+跳过的：没在编辑器里点过（本机没 Unity）；"联机打着的时候不给点"只在代码里，没有测试。变异脚本 2026-12-21 补上（`target/hv/mut-debt2.py`：
+局数列表丢掉 → 冒烟 `profile-page` 自己红在"lists no match"）。
 
 **HUD**（2026-12-21，`b745e10`；`unity/Assets/BoomSquad/Hud.cs`（新）/ `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs`、
 `hosts/matchd/csharp_test.go`）：路线图 M6（UI）的第一块。`Hud.Read(match)` 读 `Worm(slot)`（`Alive != 0` 的按 `Team` 累加 `Hp`、数
@@ -3156,6 +3159,17 @@ left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的�
 `TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟多九行）和 `TestUnityShellCompiles` 绿。
 跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局 —— 而布局一变 `SIM_VERSION` 就要
 跟着变，它是协议的一部分，所以单独一刀）；回合计时只是文字，没有画成条。
+
+**验证债：变异脚本第二批**（2026-12-21；`target/hv/mut-debt2.py`，只动 `target/`，没有代码提交）：热座键盘（↑ 朝反方向转 →
+`TestCSharpHotSeatMapsKeys` 红在 `angle=895` 那一帧）、替对手结束回合（数到一半就发 EndTurn → `TestCSharpHotSeatPassesTheOpponentsTurn` 红在
+"第二次相隔 89 tick 想要 119"；把默认的 60 改成 30 那条第一次跑是绿的 —— 冒烟显式传 `-autopass 60`，默认值在冒烟里用不上，不算漏洞）、
+两个人共用键盘（席位 1 永远拿不到键 → `TestCSharpHotSeatTwoHumansShareTheKeyboard` 红在"第二个人一帧都没发"）、线程上想
+（`BeginThink` 永远回 false → `TestCSharpThreadedBotSeatPlaysTheSameGame` 红在"交给线程 0 次"）、个人页（局数列表丢掉 →
+`TestCSharpClientPlaysARecordedReplay` 红在冒烟自己的 `lists no match`；第一次我指错了测试 —— `TestCSharpClientListsMatchesAndFetchesAReplay`
+走的是不带面板的那条路，所以绿）、商城（戴上之后 `Worn` 不更新 → 红在 `worn=hat_party grave_cross`；买完不重拿目录 → 红在 `owned=True`）、
+装饰物（`grave_*` 画成小方块 → `TestCSharpSmokeNamesTheHats` 红在 `grave_cross cross 2`）。八条全红。还欠的变异：放录像的 `Seek`、
+版本 3 "戴着什么"那一块的解析、HUD 数活虫那条、`TestCSharpClientListsMatchesAndFetchesAReplay` / `FetchesTheReplayApidHas` 本身；
+"联机打着的时候不给点"没有测试。
 
 **验证债：版本 2 的录像**（2026-12-21，`4c0a431`；`hosts/matchd/csharp_test.go` 的 `TestCSharpClientPlaysARecordedReplay`）：装饰物之前落的局是版本 2
 的 `.wrpl`（帧后有内容块、没有"戴着什么"），C# 那条分支（`Replay.Parse` 的 `format == 2`）一直有、但从没放过一份。现在测试把版本 3 那份
