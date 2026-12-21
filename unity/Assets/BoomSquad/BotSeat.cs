@@ -1,16 +1,7 @@
 using System;
-using System.Runtime.InteropServices;
 
 namespace BoomSquad
 {
-    // `sim_bot_think` 交回来的几个数（原生那边的 `BotDecision`；`Decided` 为 0 时只有 `Frames` / `Decisions` 有意义）。
-    [StructLayout(LayoutKind.Sequential)]
-    public struct BotDecision
-    {
-        public uint Frames, Decisions, Nodes, Millis;
-        public byte Decided, Prelude, Passed, BudgetExhausted;
-    }
-
     // 本地一局里由 Rust 的 bot 打的席位（`sim_bot_*`：原生库 `sim_ffi` 里的 `bot::seat::Thinker`，和 `bot-match` 同一个 bot，
     // 不是第二份实现）。热座里它替对手那一队：轮到它就想一步 —— 把这一局的 State 拷一份去推演，这一局本身一个字节不动。
     //

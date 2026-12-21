@@ -147,4 +147,14 @@ namespace BoomSquad
             IntPtr brain, SimBuffer state, [Out] SimInput[] frames, uint cap, out BotDecision decision);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void sim_bot_free(IntPtr brain);
     }
+
+    // `sim_bot_think` 交回来的几个数（原生那边的 `BotDecision`；`Decided` 为 0 时只有 `Frames` / `Decisions` 有意义）。
+    // 放在这个文件里：CI 的 `scripts/unity-bridge-smoke.ps1` 只编 SimNative.cs / SimMatch.cs / SimBridgeSmoke.cs 三个，
+    // 这里引用的类型都得在这三个里（第 125 次运行红在 CS0246：它原来在 BotSeat.cs 里）。
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BotDecision
+    {
+        public uint Frames, Decisions, Nodes, Millis;
+        public byte Decided, Prelude, Passed, BudgetExhausted;
+    }
 }
