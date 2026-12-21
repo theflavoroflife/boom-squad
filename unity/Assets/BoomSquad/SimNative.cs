@@ -145,6 +145,8 @@ namespace BoomSquad
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr sim_bot_new(byte slot);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_bot_think(
             IntPtr brain, SimBuffer state, [Out] SimInput[] frames, uint cap, out BotDecision decision);
+        // 这一步要不要想（轮到它、这个回合的最后一步还没发出去）：1 / 0。宿主据此把想的那几步交给线程（`BotSeat.BeginThink`）。
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_bot_wants_think(IntPtr brain, SimBuffer state);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void sim_bot_free(IntPtr brain);
     }
 

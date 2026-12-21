@@ -1212,6 +1212,21 @@ pub unsafe extern "C" fn sim_bot_think(
     OK
 }
 
+/// 下一次 [`sim_bot_think`] 会不会去想（轮到它、这个回合的最后一步还没发出去）：1 或 0。
+/// 宿主据此把想的那几步交给工作线程（[`sim_bot_think`] 零点几秒，期间宿主不能动 `state`、也不能再调
+/// 这个 bot），其余的 tick 在主线程调它只拿到期的帧（几微秒）。
+///
+/// # Safety
+/// `bot` 必须是 [`sim_bot_new`] 给的、还没 [`sim_bot_free`] 过的，而且此刻没有别的线程在用它；`state` 见模块头的契约。
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn sim_bot_wants_think(bot: *const Thinker, state: *const u8) -> i32 {
+    if bot.is_null() || state.is_null() {
+        return ERR_NULL;
+    }
+    i32::from((*bot).wants_think(&*(state as *const State)))
+}
+
 /// 放掉 [`sim_bot_new`] 给的 bot。null 不做事。
 ///
 /// # Safety

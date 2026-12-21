@@ -70,6 +70,13 @@ impl Thinker {
         self.decisions
     }
 
+    /// 下一次 [`think`](Self::think) 会不会去想：轮到它、而且这个回合的最后一步还没发出去。
+    /// 宿主用它把想的那几步交给工作线程（零点几秒），其余的 tick 在主线程调 `think` 只拿
+    /// 到期的帧（几微秒）。`think` 自己也问这一句。
+    pub fn wants_think(&self, state: &State) -> bool {
+        self.final_sent != Some(state.turn.index) && state.turn.accepts_from(self.seat)
+    }
+
     /// 想一步。返回这一步的 `Report`；`None` = 这一 tick 没想（轮不到它、这个回合的最后一步
     /// 已经发过了、或者它还在前奏里 —— `decide` 自己认得最后那种）。**无论想没想**，到期的
     /// 挂起帧都会追加进 `due`（走路那一步的"松开"），所以宿主每个 tick 都要调它、把 `due` 喂给 sim。
@@ -80,7 +87,7 @@ impl Thinker {
         self.frames.clear();
         let turn = state.turn.index;
         let mut rep = None;
-        if self.final_sent != Some(turn) && state.turn.accepts_from(self.seat) {
+        if self.wants_think(state) {
             *self.state = *state;
             let mut arena = Arena::new(
                 &mut self.state,
@@ -229,5 +236,46 @@ mod tests {
             "seat 1 is not on turn and thought anyway"
         );
         assert_eq!(t.decisions(), 0);
+    }
+
+    /// `wants_think` 说的是"下一次 `think` 会不会去想"：轮到它、而且这个回合的最后一步还没发出去才是 true。
+    /// 宿主据此把想的那几步交给工作线程（零点几秒），其余的 tick 在主线程调 `think` 拿到期的帧（几微秒）。
+    #[test]
+    fn wants_think_only_before_the_final_step_of_its_turn() {
+        let sp = spec();
+        let mut state = zeroed_box::<State>();
+        replay::open(&mut state, &sp, MAP);
+        let mut scratch = zeroed_box::<Scratch>();
+        let mut events = zeroed_box::<EventSink>();
+        let mut t = Thinker::new(0, cfg());
+        let mut due = Vec::new();
+        // 开局 Settling：谁都不接受输入。第 1 tick 起是席位 0 的回合。
+        assert!(!t.wants_think(&state), "Settling accepts no one's input");
+        sim_step(&mut state, &mut scratch, &[], &mut events);
+        assert!(
+            t.wants_think(&state),
+            "seat 0 has the first turn and does not want to think"
+        );
+        // 想、喂、走一步，直到最后一步（开火 / 结束回合，不是前奏）发出去：那之后这个回合里不要再想。
+        let mut saw_final = false;
+        for _ in 0..64 {
+            assert!(
+                t.wants_think(&state),
+                "gave up wanting before its final step"
+            );
+            due.clear();
+            if let Some(r) = t.think(&state, &mut due) {
+                saw_final |= !r.prelude;
+            }
+            sim_step(&mut state, &mut scratch, &due, &mut events);
+            if !t.wants_think(&state) {
+                break;
+            }
+        }
+        assert!(saw_final, "the turn ended without a final step");
+        assert!(
+            !t.wants_think(&state),
+            "still wants to think after its final step in the same turn"
+        );
     }
 }

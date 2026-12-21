@@ -526,17 +526,31 @@ weapon= walk= phase=`，收场一行 `client   hotseat  done seed=7 ticks=2207 f
 托管 bot 同一个 `bot::decide`，不是第二份实现。Rust 那边是 `bot::seat::Thinker`（`crates/bot/src/seat.rs`）：替一个席位想，
 带记忆、带场地；宿主**每个 tick** 调一次 `think(&State, &mut Vec<InputFrame>)`，拿回这一 tick 该喂给 sim 的帧（tick 都是此刻的，
 走路那一步的"松开"帧它记着、到期才交）；轮不到它、或者这个回合的最后一步（开火、结束回合）已经发过了，就交回 0 帧；它在一份
-`State` 的拷贝上推演，宿主那份一个字节不动。`sim-ffi` 把它导成三个函数（原生库才有，wasm 那一列不编 bot：它用了
-`Instant::now()`）：`sim_bot_new(seat)` / `sim_bot_think(bot, state, out, cap, &decision)` / `sim_bot_free(bot)`；C# 这边是
-`BotSeat`（`unity/Assets/BoomSquad/BotSeat.cs`：`Think(match)` 返回几帧、帧在 `Frames` 里，`Last` 是这一次的几个数，
-`ThinkMillis` 是累计想了几毫秒）。Thinker 打出来的局和 `driver::play` 逐字节相同（`seat::tests::two_thinkers_play_the_drivers_game`：
+`State` 的拷贝上推演，宿主那份一个字节不动。`sim-ffi` 把它导成四个函数（原生库才有，wasm 那一列不编 bot：它用了
+`Instant::now()`）：`sim_bot_new(seat)` / `sim_bot_think(bot, state, out, cap, &decision)` / `sim_bot_wants_think(bot, state)`
+（这一 tick 会不会去想：1 / 0）/ `sim_bot_free(bot)`；C# 这边是 `BotSeat`（`unity/Assets/BoomSquad/BotSeat.cs`：`Think(match)`
+返回几帧、帧在 `Frames` 里，`Last` 是这一次的几个数，`ThinkMillis` 是累计想了几毫秒；`BeginThink(match)` / `Thinking` / `Poll()`
+是把想的那一步交给线程的那三个，见下）。Thinker 打出来的局和 `driver::play` 逐字节相同（`seat::tests::two_thinkers_play_the_drivers_game`：
 两个 Thinker 对打 = 两个 driver 席位，哈希、tick 数、帧日志都一样），所以 Unity 里的对手就是闸表里那个 bot。冒烟两段：
 `NetBridgeSmoke -hotseat-bot 7` 两个席位都由它打、打到 GameOver（每次决策一行 `client   botseat  think turn= tick= seat= nodes=
 ms= prelude|pass|fire`；喂过的帧再用一份新的 `SimMatch` 原样放一遍、终局哈希一样：`client   botseat  replay hash=0x… ok`；
 seed 7：1181 tick、7 个回合、8 次决策、一共想了 999 ms）；`-hotseat 7 -opponent bot` 是场景里那条路的形状（键盘只管席位 0，
 轮不到它先问 `BotSeat(1)`，它也没帧才轮到 `AutoPass`）：对手的帧一行 `client   hotseat  tick 227  bot seat 1 Jump x=0`，
-收场多一段 `opponent=bot decisions=4`，不再有 `auto-pass` 那一行。想一步是**同步**的：默认配置下一次 0.2–0.3 秒
-（上面那局 42–247 ms），期间主循环停着 —— 对手"在想"；放到线程上要给它一份快照而不是活的 `State`，是下一刀。
+收场多一段 `opponent=bot decisions=4`，不再有 `auto-pass` 那一行。
+
+**想的那一步在线程上**（2026-12-21 起）：想一步默认配置下要 0.2–0.3 秒（上面那局 42–247 ms），同步的 `Think` 期间调用方
+的线程停着 —— Unity 里就是主循环卡住。`Thinker::wants_think(&State)` 说的是"这一 tick 调 `think` 会不会去想"（轮到它、而且
+这个回合的最后一步还没发出去；其余的 tick —— 轮不到它、最后一步发过了、只是到了"松开"帧的 tick —— `think` 只要几微秒）。
+C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` 交给线程池（`Task.Run`）立刻回来，`Thinking` 变成 true；
+不要，回 false，调用方照旧在主线程 `Think` 拿帧。**想的时候 sim 不走**（`Thinking` 为 true 的每个 tick 都别 step、别 `Think`、
+别再 `BeginThink`）：停着的这一局就是线程看到的局面，想出来的帧 tick 就是停着的那个 tick，喂进去和同步想的逐字节一样 ——
+所以不用拷快照（原生那边 `think` 开头本来就把 `State` 拷进自己的场地，而调用方此刻不写它）。之后每帧 `Poll()`：还没好回 -1
+（这一帧只刷画面），好了把帧拷进 `Frames`、回帧数。`BoomSquadRunner.Update` 就是这条路：轮不到本地席位先 `Opponent.BeginThink(Local)`，
+回了 true 这一帧的循环就此打住（地形、虫子照常同步），下一帧起先 `Opponent.Poll()`，帧回来了才喂、才接着走；状态框里
+`(opponent's turn, the bot plays it)` 在想着的时候多一个 `(thinking)`。冒烟 `-hotseat-bot 7 -threaded 1` 让两个 bot 都走这条路
+（收场多一段 `on-thread=N`：交给线程了几次 —— seed 7 是 38 次，其中 8 次是决策，其余是想了但虫子还在前奏里、这次没决策的 tick），
+`TestCSharpThreadedBotSeatPlaysTheSameGame` 拿它和同步的 `-hotseat-bot 7` 比 ticks / frames / hash / turns / winner / decisions，
+要求一模一样（`ticks=1181 frames=23 hash=0x88dcf6b939e1ec11 turns=7 winner=0 decisions=8`），同步那一遍不许有 `on-thread`。
 
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
@@ -554,10 +568,12 @@ seed 7：1181 tick、7 个回合、8 次决策、一共想了 999 ms）；`-hots
   真实时间攒 tick（`hotSeatTicksPerSecond`，默认 60 = 开发窗口的节奏），每个 tick `ReadKeys(Input.GetKey / GetKeyDown)` →
   `Seat.Poll(Local, 0, …)` → `Local.Step`，"刚按下"只算这一帧的第一个 tick（一次性动作一次按键只发一次）；每帧
   `terrain.Sync(Local, 这一步里挖出来的矩形, false)`、`worms.Sync(Local)`（谁都不戴装饰物）；轮到对手时（`hotSeatOpponentBot`，
-  默认勾）先问 `Opponent.Think(Local)`（`BotSeat(1)`，上面「对手是 bot」），把它交回的帧喂进去；它这一 tick 没有帧才
-  `Seat.AutoPass(Local, 0, 这局有几方)` 过了 `hotSeatAutoPassTicks`（默认 60；0 = 不替）个 tick 替它结束回合；左上角那一行是
-  `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加 `(settling)` / `(opponent's turn, the bot plays it)` /
-  `(opponent's turn, passed automatically)` 加一行键位。
+  默认勾）先问 `Opponent.BeginThink(Local)`（`BotSeat(1)`，上面「想的那一步在线程上」）：要想的那一步交给线程、这一帧 sim 就
+  停在这个 tick（地形、虫子照常刷），之后每帧先 `Opponent.Poll()`，帧回来了才喂、才接着走；不想的 tick 它回 false，照旧
+  `Opponent.Think(Local)` 立刻拿帧；它这一 tick 没有帧才 `Seat.AutoPass(Local, 0, 这局有几方)` 过了 `hotSeatAutoPassTicks`
+  （默认 60；0 = 不替）个 tick 替它结束回合；左上角那一行是 `Hot-seat  tick N  turn T  worm W  aim A  power P  weapon K` 加
+  `(settling)` / `(opponent's turn, the bot plays it)`（想着的时候多一个 `(thinking)`）/ `(opponent's turn, passed automatically)`
+  加一行键位。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，

@@ -19,7 +19,8 @@ namespace BoomSquad
     //
     // 勾了 `hotSeat`（没填录像）也不联机：本地开一局（`SimMatch.LocalSpec`），键盘照 sim-dev 的映射变成帧（`HotSeat`），
     // 每个 tick 读一次、step 一次，不要服务端。对手那一队默认由原生库里的 bot 打（`BotSeat`，`hotSeatOpponentBot`：和
-    // bot-match 同一个 bot，轮到它就想一步、把它要的帧喂进去；想的那 0.2–0.3 秒主循环停着）。不勾它就没有人按键：
+    // bot-match 同一个 bot，轮到它就想一步、把它要的帧喂进去；想的那一步交给线程池 —— `BotSeat.BeginThink` / `Poll`，
+// 想的时候 sim 不走、画面照刷，收场一行见 `BotSeat`）。不勾它就没有人按键：
     // `HotSeat.AutoPass` 过了 `hotSeatAutoPassTicks` 个 tick 替它结束回合。画画的两个组件喂的是这一局的 `Match` + 这一步里挖出来的矩形。
     //
     // 这个文件只有 Unity 编辑器编得了（要 UnityEngine），`hosts/matchd` 的 Go 测试只拿一个 UnityEngine 替身
@@ -49,7 +50,7 @@ namespace BoomSquad
         [SerializeField] float hotSeatTicksPerSecond = 60f;
         [Tooltip("轮到对手时过多少 tick 替它结束回合（对手没有人按键）。0 = 不替，等它 30 秒超时。")]
         [SerializeField] int hotSeatAutoPassTicks = 60;
-        [Tooltip("轮到对手时由原生库里的 bot 替它打（和 bot-match 同一个 bot；想一步 0.2–0.3 秒，期间主循环停着）。不勾就是上面那个：过一会儿替它结束回合。")]
+        [Tooltip("轮到对手时由原生库里的 bot 替它打（和 bot-match 同一个 bot；想的那一步在线程上，期间画面照刷）。不勾就是上面那个：过一会儿替它结束回合。")]
         [SerializeField] bool hotSeatOpponentBot = true;
 
         [Header("画画的（可以不挂）")]
@@ -93,7 +94,8 @@ namespace BoomSquad
                     return "Hot-seat  tick " + Local.Tick + "  turn " + t.Index + "  worm " + t.Worm + "  aim " + t.Aim +
                         "  power " + t.Power + "  weapon " + t.Weapon + (Local.IsOver ? "  over" : Local.AcceptsInput(0) ? ""
                             : Local.Worm(t.Worm).Team == 0 ? "  (settling)"
-                            : "  (opponent's turn" + (Opponent != null ? ", the bot plays it)" : hotSeatAutoPassTicks > 0 ? ", passed automatically)" : ")")) +
+                            : "  (opponent's turn" + (Opponent != null ? ", the bot plays it" + (Opponent.Thinking ? " (thinking)" : "") + ")"
+                                : hotSeatAutoPassTicks > 0 ? ", passed automatically)" : ")")) +
                         "\n←→ walk   ↑↓ aim (Shift ×8)   X/Z power   1–9 weapon   J jump   B backflip   Space fire   Enter end turn";
                 }
                 if (Session == null)
@@ -195,16 +197,35 @@ namespace BoomSquad
                 // 按住的每个 tick 都算；"刚按下"只算这一帧的第一个 tick —— 一次性动作（跳、开火、结束回合）一次按键只发一次。
                 HotKey held = ReadKeys(Input.GetKey), pressed = ReadKeys(Input.GetKeyDown);
                 carvedThisFrame.Clear();
+                // 对手的 bot 在线程上想着（上一帧交出去的）：每帧先收一次；没收回来这一帧 sim 不走（停着的这一局就是它看到的局面），
+                // 只刷画面 —— 画面、UI 不卡在它那 0.2–0.3 秒上。
+                bool thinking = Opponent != null && Opponent.Thinking;
                 for (int i = 0; i < steps && !Local.IsOver; i++)
                 {
-                    int n = Seat.Poll(Local, 0, new Keys(held, i == 0 ? pressed : HotKey.None));
-                    SimInput[] due = Seat.Frames;
-                    if (n == 0 && Opponent != null)
+                    int n;
+                    SimInput[] due;
+                    if (thinking)
                     {
-                        // 轮不到本地席位：先问对手的 bot（轮不到它、或者这个回合的最后一步已经发过了，它立刻交回 0 帧）。
-                        n = Opponent.Think(Local);
-                        if (n > 0)
-                            due = Opponent.Frames;
+                        n = Opponent.Poll();
+                        if (n < 0)
+                            break;
+                        due = Opponent.Frames;
+                        thinking = false;
+                    }
+                    else
+                    {
+                        n = Seat.Poll(Local, 0, new Keys(held, i == 0 ? pressed : HotKey.None));
+                        due = Seat.Frames;
+                        if (n == 0 && Opponent != null)
+                        {
+                            // 轮不到本地席位：问对手的 bot。要想的这一步交给线程（`BeginThink` 回 true：这一帧 sim 停在这个 tick，
+                            // 帧回来再喂）；不想的 tick（轮不到它、这个回合的最后一步已经发过了、只是到了"松开"帧的 tick）它立刻交回几帧。
+                            if (Opponent.BeginThink(Local))
+                                break;
+                            n = Opponent.Think(Local);
+                            if (n > 0)
+                                due = Opponent.Frames;
+                        }
                     }
                     if (n == 0)
                         n = Seat.AutoPass(Local, 0, hotSeats); // 对手不是 bot（或者它这一 tick 没有帧）：过一会儿替它结束回合

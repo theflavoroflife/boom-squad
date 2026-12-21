@@ -14,7 +14,8 @@ using BoomSquad;
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
 //      NetBridgeSmoke -play-replay recording.wrpl
 //      NetBridgeSmoke -hotseat 7 [-autopass 60] [-opponent bot]
-//      NetBridgeSmoke -hotseat-bot 7          两个席位都由原生库里的 bot 打（BotSeat），打到 GameOver
+//      NetBridgeSmoke -hotseat-bot 7 [-threaded 1]   两个席位都由原生库里的 bot 打（BotSeat），打到 GameOver；
+//                                                 -threaded 1：想的那几步交给线程（BeginThink / Poll，想时 sim 不走），局要和同步的一模一样
 //
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
@@ -35,7 +36,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -53,6 +54,7 @@ internal static class NetBridgeSmoke
                 case "-autopass": autoPass = args[i + 1]; break;
                 case "-hotseat-bot": hotSeatBot = args[i + 1]; break;
                 case "-opponent": opponent = args[i + 1]; break;
+                case "-threaded": threaded = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -92,7 +94,12 @@ internal static class NetBridgeSmoke
                 Console.Error.WriteLine("netsmoke: -hotseat-bot wants a seed, got \"" + hotSeatBot + "\"");
                 return 2;
             }
-            return BotSeatRun(seed);
+            if (threaded != null && threaded != "0" && threaded != "1")
+            {
+                Console.Error.WriteLine("netsmoke: -threaded wants 0 or 1, got \"" + threaded + "\"");
+                return 2;
+            }
+            return BotSeatRun(seed, threaded == "1");
         }
         if (hotSeat != null)
         {
@@ -117,7 +124,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED [-threaded 1]]");
             return 2;
         }
 
@@ -486,7 +493,11 @@ internal static class NetBridgeSmoke
     // 喂过的帧都记着：打完用一份**新的** `SimMatch` 从 tick 0 把这份日志原样放一遍，终局哈希要一样 —— `tests/bot.rs::a_bot_game_replays_exactly`
     // 在 C# 这一侧的那一半（录像录的是意图，不是思考）。收场一行 `client   botseat  done seed=… ticks=… frames=… hash=0x… turns=… winner=… decisions=… (Xs)`。
     // 自己的断言不成立就 `client   FAIL` 退出 1；hosts/matchd 的 `TestCSharpBotSeatPlaysAMatch` 读那几行。
-    static int BotSeatRun(ulong seed)
+    // `threaded`：想的那几步不在这里的线程上等，交给线程池（`BotSeat.BeginThink` / `Poll`）：交出去之后 sim 不走（停着的这一局就是它
+    // 看到的局面），`Poll` 到帧回来才喂、才走下一步；不想的 tick 照旧 `Think`。收场一行多一段 ` on-thread=N`（交给线程几次）；
+    // ticks / frames / hash / turns / winner / decisions 要和同步那一遍一样 —— hosts/matchd 的 `TestCSharpThreadedBotSeatPlaysTheSameGame`
+    // 跑两遍比。Unity 热座里对手就是这条路（`BoomSquadRunner.Update`）。
+    static int BotSeatRun(ulong seed, bool threaded)
     {
         SimSpec spec = SimMatch.LocalSpec(seed);
         var match = new SimMatch(spec, seed);
@@ -494,14 +505,22 @@ internal static class NetBridgeSmoke
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var log = new System.Collections.Generic.List<SimInput>();
         var due = new SimInput[2 * BotSeat.MaxFrames];
-        int frames = 0, decisions = 0;
+        int frames = 0, decisions = 0, onThread = 0;
         uint tick;
         for (tick = match.Tick; tick < 12000 && !match.IsOver; tick++)
         {
             int n = 0;
             for (int b = 0; b < 2; b++)
             {
-                int k = bots[b].Think(match);
+                int k;
+                if (threaded && bots[b].BeginThink(match))
+                {
+                    onThread++;
+                    while ((k = bots[b].Poll()) < 0)
+                        System.Threading.Thread.Sleep(1);
+                }
+                else
+                    k = bots[b].Think(match);
                 BotDecision d = bots[b].Last;
                 if (d.Decided != 0)
                 {
@@ -560,8 +579,9 @@ internal static class NetBridgeSmoke
         if (again.StateHash() != match.StateHash())
             return Fail("replaying the bots' own intents gave 0x" + again.StateHash().ToString("x16") + ", the live game ended at 0x" + match.StateHash().ToString("x16"));
         Console.WriteLine("client   botseat  replay hash=0x{0:x16} ok", again.StateHash());
-        Console.WriteLine("client   botseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} winner={5} decisions={6} think-ms={7} ({8:F1}s)",
-            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, winner, decisions, bots[0].ThinkMillis + bots[1].ThinkMillis, clock.Elapsed.TotalSeconds);
+        Console.WriteLine("client   botseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} winner={5} decisions={6} think-ms={7}{9} ({8:F1}s)",
+            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, winner, decisions, bots[0].ThinkMillis + bots[1].ThinkMillis, clock.Elapsed.TotalSeconds,
+            threaded ? " on-thread=" + onThread : "");
         return 0;
     }
 

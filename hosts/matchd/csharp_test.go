@@ -545,6 +545,50 @@ func TestCSharpBotSeatPlaysAMatch(t *testing.T) {
 	}
 }
 
+// 同一局 bot 对 bot，想的那几步交给线程（冒烟 `-hotseat-bot 7 -threaded 1`：`BotSeat.BeginThink` / `Poll`，Unity 热座里对手走的
+// 那条路）：和同步的那一遍（`Think`）比 ticks / frames / hash / turns / winner / decisions，要一模一样 —— 交给线程之后 sim 不走，
+// 线程看到的就是主线程停着的那一份局面，想出来的帧 tick 等于停着的那个 tick，喂进去逐字节相同。同步那一遍收场行里没有
+// `on-thread`；交给线程的那一遍有，而且不少于决策数：每一次决策都是交给线程想出来的，没有一次落在主线程的同步 `Think` 里
+// （想的时候虫子还在前奏里、这次没决策的那些 tick 也算交给线程，所以是"不少于"）。
+func TestCSharpThreadedBotSeatPlaysTheSameGame(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	done := regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+) winner=([01]) decisions=(\d+)`)
+	game := func(args ...string) ([]string, string) {
+		t.Helper()
+		out, err := exec.Command(exe, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("NetBridgeSmoke %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		d := done.FindStringSubmatch(string(out))
+		if d == nil {
+			t.Fatalf("NetBridgeSmoke %s did not finish a game:\n%s", strings.Join(args, " "), out)
+		}
+		return d, string(out)
+	}
+	sync, syncOut := game("-hotseat-bot", "7")
+	threaded, threadedOut := game("-hotseat-bot", "7", "-threaded", "1")
+	for i := 1; i < len(sync); i++ {
+		if sync[i] != threaded[i] {
+			t.Fatalf("the game thought on a worker thread differs from the synchronous one at field %d: %q vs %q\n--- synchronous ---\n%s\n--- threaded ---\n%s",
+				i, sync[i], threaded[i], syncOut, threadedOut)
+		}
+	}
+	if strings.Contains(syncOut, "on-thread=") {
+		t.Fatalf("the synchronous run reported on-thread=\n%s", syncOut)
+	}
+	onThread := regexp.MustCompile(` on-thread=(\d+) \(`).FindStringSubmatch(threadedOut)
+	if onThread == nil {
+		t.Fatalf("the threaded run's done line has no on-thread=\n%s", threadedOut)
+	}
+	decisions, _ := strconv.Atoi(threaded[6])
+	if n, _ := strconv.Atoi(onThread[1]); n < 1 || n < decisions {
+		t.Fatalf("the threaded run handed %s thinks to the worker thread for %s decisions; want at least one per decision:\n%s", onThread[1], threaded[6], threadedOut)
+	}
+}
+
 // 同一件事对着真的 apid + PostgreSQL（只在本机跑，CI 的 Windows 列没有库）：`GET /v1/matches` 的第一行是刚打完的
 // 这一局、状态 settled；`GET /v1/profile` 的局数是 1（和 bot 打的一局不动等级分）；`GET /v1/replay` 拿到的录像和
 // battled 落盘的那份一样长。结算和落盘在收场之后一会儿才到，客户端要等一等再问 —— 先等到 settled 再读战绩，
