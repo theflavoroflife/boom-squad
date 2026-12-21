@@ -167,6 +167,8 @@ func main() {
 	skipIntent := flag.Int("skip-intent", 0, "do not send the Nth of my own intents (0 = off)")
 	noHashReport := flag.Bool("no-hash-report", false,
 		"never send a HashReport: a seat the server never verifies (its own checks still run)")
+	neverReady := flag.Bool("never-ready", false,
+		"say Hello and then never say Ready: a seat that is connected but stuck (0 = off)")
 	rejoinAt := flag.Uint("rejoin-at", 0, "disconnect and rejoin at this local tick (0 = off)")
 	leaveAt := flag.Uint("leave-at", 0,
 		"disconnect at this local tick and exit 0, without coming back (0 = off)")
@@ -318,6 +320,17 @@ func main() {
 	}
 
 	cl.connect(version, behavior, 0)
+	if *neverReady {
+		// 连上了却一直不说 `Ready`：一个握手之后卡住的客户端（还在读盘、或者只想占着席位）。
+		// 坐着不动收服务端的帧，直到服务端收掉这条连接（开局前交接席位的时候它会这么做）。
+		fmt.Printf("client   seat %d connected, never saying Ready\n", cl.seat)
+		for {
+			if _, err := cl.c.Recv(); err != nil {
+				fmt.Printf("client   the server closed the connection (%v); leaving without having said Ready\n", err)
+				return
+			}
+		}
+	}
 	cl.pickScript()
 	cl.presend()
 	cl.send(wire.Frame{Channel: wire.ChanData, Type: wire.MsgReady})

@@ -371,6 +371,14 @@ func (h *RoomHost) waitReady(ctx context.Context) error {
 				}
 				h.logf("room     %d: seat %d was not ready %v after the room opened, handing it over",
 					h.spec.RoomID, s, h.spec.AbandonAfter)
+				// 连上了却一直没说 `Ready` 的，把他那条还挂着的连接收掉：接手的 bot 坐的是同一个席位，
+				// 不收掉的话它的 `Hello` 会撞上 `SeatTaken`，房间照样要陪到 ReadyTimeout。席位本身由那条
+				// 连接自己的 `evGone` 清掉（下面几行就会处理到；bot 起进程再连回来比它慢得多）。
+				if old := h.seats[s]; old != nil {
+					h.logf("room     %d: seat %d was connected but never said Ready; its connection is dropped",
+						h.spec.RoomID, s)
+					old.kill()
+				}
 				if h.onAbandoned != nil {
 					h.onAbandoned(s, false)
 				}
