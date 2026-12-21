@@ -146,7 +146,9 @@ func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *c
 	c.gated = "http://" + freePort(t)
 	c.start(t, "gated", bin["gated"], "-db", store, "-allow-dev-signin",
 		"-service-token", token, "-key", key, "-listen", host(c.gated))
-	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
+	// 等它们起来用的是探活那一条（两个真进程的 `GET /v1/health` 接线由此有人看着：gated 连着库、
+	// apid 连着 PG）。
+	waitHTTP(t, c.gated+"/v1/health", http.StatusOK)
 
 	if db == "" {
 		c.fakeApid(t)
@@ -156,7 +158,7 @@ func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *c
 		// 录像目录和 matchd 的同一个：对账（`-reconcile-every`）要在这里找 `<battle>.wrpl`。
 		c.start(t, "apid", bin["apid"], append([]string{"-db", db, "-gate", c.gated,
 			"-service-token", token, "-listen", host(c.api), "-record-dir", c.records}, apidArgs...)...)
-		waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
+		waitHTTP(t, c.api+"/v1/health", http.StatusOK)
 	}
 
 	c.match = "http://" + freePort(t)

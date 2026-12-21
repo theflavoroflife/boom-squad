@@ -102,4 +102,7 @@ func (s *pgStore) Session(ctx context.Context, token []byte, now time.Time) (uin
 	return uint64(id), nil
 }
 
+// Ping 问库一次（`GET /v1/health`）：连接池拿一条连接发一条空查询，`ctx` 到点就回它的错。
+func (s *pgStore) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
 func (s *pgStore) Close() { s.pool.Close() }

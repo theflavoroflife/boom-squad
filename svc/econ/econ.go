@@ -67,6 +67,9 @@ type Econ struct {
 
 func New(pool *pgxpool.Pool) *Econ { return &Econ{pool: pool} }
 
+// Ping 问库一次（apid 的 `GET /v1/health`）：连接池拿一条连接发一条空查询，`ctx` 到点就回它的错。
+func (e *Econ) Ping(ctx context.Context) error { return e.pool.Ping(ctx) }
+
 // Wallet 是一个玩家的余额。没有钱包行的玩家是 0 / 0。
 type Wallet struct{ Coins, Gems int64 }
 

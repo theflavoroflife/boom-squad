@@ -23,13 +23,26 @@ import (
 
 // fakeEcon 是 economy 的假实现：每个方法都回同一个 err（nil = 成功），并记下收到的参数。
 type fakeEcon struct {
-	err      error // 每个方法回的错误
-	settled  bool  // Settle 没有错时回它
-	starts   []string
-	players  [][]uint64
-	outcomes []econ.Outcome
-	matches  []econ.MatchRecord // Matches 回的战绩
-	calls    []string           // 其余接口，"Wallet 5" 这样
+	err       error // 每个方法回的错误
+	settled   bool  // Settle 没有错时回它
+	starts    []string
+	players   [][]uint64
+	outcomes  []econ.Outcome
+	matches   []econ.MatchRecord // Matches 回的战绩
+	calls     []string           // 其余接口，"Wallet 5" 这样
+	pingDelay time.Duration      // Ping 先把它拖满（探活不许跟着一起等）
+}
+
+func (f *fakeEcon) Ping(ctx context.Context) error {
+	f.calls = append(f.calls, "Ping")
+	if f.pingDelay > 0 {
+		select {
+		case <-time.After(f.pingDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return f.err
 }
 
 var wallet = econ.Wallet{Coins: 30, Gems: 2}

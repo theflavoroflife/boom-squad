@@ -31,6 +31,8 @@ type Store interface {
 	// Session 是这个 token 属于谁。不存在或过期都是 ErrNoSession ——
 	// 对调用方说的是同一句话（"重新登录"），不给伪造者区分两者的信号。
 	Session(ctx context.Context, token []byte, now time.Time) (player uint64, err error)
+	// Ping 是"库还连得上吗"（`GET /v1/health` 问它）；内存的那份永远连得上。
+	Ping(ctx context.Context) error
 	Close()
 }
 
@@ -108,5 +110,7 @@ func (m *memStore) Session(_ context.Context, token []byte, now time.Time) (uint
 	}
 	return s.player, nil
 }
+
+func (m *memStore) Ping(context.Context) error { return nil }
 
 func (m *memStore) Close() {}

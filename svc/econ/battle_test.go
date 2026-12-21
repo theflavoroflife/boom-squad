@@ -14,6 +14,20 @@ func battleName(t *testing.T, label string) string {
 	return fmt.Sprintf("%s-%s-%d", t.Name(), label, time.Now().UnixNano())
 }
 
+// TestPingAsksTheDatabase 是 apid `GET /v1/health` 的后一半：Ping 在真库上回 nil；`ctx` 已经到点就回它的错，
+// 不自己去连一次。
+func TestPingAsksTheDatabase(t *testing.T) {
+	e, _ := setup(t)
+	if err := e.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping on a live database: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.Ping(ctx); err == nil {
+		t.Fatal("Ping with a context that is already over answered nil")
+	}
+}
+
 // TestRunningBattles 是 §17.9 第 6 步的第一半：开了、过了 `olderThan` 还停在 'running' 的对局。
 // 刚开的还在打，不算；结掉了的不算；按开局时间从早到晚。CI 里几个包共用一个库，别的测试
 // 可能也留着 'running' 的行，所以判的是"在不在列表里"，不是列表的长度。

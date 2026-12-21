@@ -2123,6 +2123,10 @@ go run ./hosts/apid -db postgres://… -reconcile-every 10m -record-dir … -rec
   发货在一个事务里
 - 商城只卖 `gems → coins`；`coins → gems` 永久禁止（§20.1），`TestNoSkuSellsGemsForCoins` 守着
 - `/v1/dev/iap` 是真钱入口的替身：真的收据校验要 Steam 平台，现在直接信任调用方
+- **探活 / 探就绪**（2026-12-21 起）：`GET /v1/health` 不要凭据，回 `{"ok":true,"db":"ok","uptime_s":N}`；库不答
+  （2 秒内）回 503 `{"ok":false,"db":"down: …"}` —— 负载均衡据此停止把人送过来，探活的那一边不会跟着库一起挂。
+  gated 有同一条（`-dev` 没有库，`db` 是 `none`）。验的是各自的 `TestHealthSaysWhether…Answers`（真库、连不上的、
+  永远不答的）和 matchd 链路里"等 gated / apid 起来"的那两处（两个真进程都要答 200）；变异 `target/hv/mut-health.py` 五条全红。
 
 **要 PG 的测试在 CI 里和本机都跑**（本机 `scripts/pg-local.sh`，2026-12-18 起；两边 `PG_REQUIRED=1`
 让缺席判失败）。apid 的 **HTTP 这一层**不需要 PG（`hosts/apid/main_test.go`，

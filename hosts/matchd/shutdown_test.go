@@ -40,7 +40,7 @@ func newDrainEnv(t *testing.T, extra ...string) *drainEnv {
 	key, token := gateKeys(t, bin, c.dir)
 	gate := "http://" + freePort(t)
 	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
-	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
+	waitHTTP(t, gate+"/v1/health", http.StatusOK) // `-dev` 的 gated 也答探活（`db: none`）
 
 	e := &drainEnv{c: c, bin: bin, match: "http://" + freePort(t)}
 	// `buildHosts` 是给 `-battle` 那几条预备的（链路里没有 roomd）；这一条要一局一个 roomd 子进程。

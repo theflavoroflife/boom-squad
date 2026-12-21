@@ -2009,6 +2009,23 @@ battle"；第三条先写成编译不过的样子，改成 `i*0` 才算数）、
 `/v1/rooms` 才是开出去的局）；共用一条队（`-queue`）时 `waiting` 不含别处的人这件事只有注释、没有测试；编排器真的用它
 决定引流的那一步没有（还没有编排器）。
 
+**gated / apid 的 `GET /v1/health`**（2026-12-21，`hosts/gated/health.go` + `hosts/apid/health.go` + `svc/econ/econ.go` 的 `Ping`）：
+探活 / 探就绪 —— 之前整条链上没有一个不要凭据的"活着吗"。两个服务各多一条 `GET /v1/health`，不查凭据，回
+`{"ok":bool,"db":"ok"|"none"|"down: …","uptime_s":N}`：库不答就在 `healthTimeout`（2 秒）之内回 503（探活的那一边等不起，
+库卡住时要听到一个"不好"，不是一直没声音）；gated `-dev` 没有库，答 `db: none`。`Store` / `economy` 两个接口各多一个
+`Ping(ctx) error`（PG 那边是 `pool.Ping`，内存的永远 nil），假的经济库多一个 `pingDelay` 把它拖满。先红（编译不过）后绿：
+gated `TestHealthSaysWhetherTheStoreAnswers`（`stores(t)` 的每一份 —— 内存 + 设了 `PG_TEST_URL` 时的 PG —— 都要 200；
+没有库 200 `none`；连不上的 503 带原因；永远不答的 150 毫秒内 503；POST 405；本机 0.2 秒）、apid
+`TestHealthSaysWhetherTheEconomyAnswers`（同一套，0.15 秒）、econ `TestPingAsksTheDatabase`（真库 nil；`ctx` 已经到点回错）。
+顺手把 matchd 链路里"等 gated / apid 起来"的两处（`settle_test.go` 的 `newChain`、`shutdown_test.go` 的 `newDrainEnv`）从
+`/v1/whoami` 401 / `/v1/wallet` 401 / `/v1/ticket` 405 换成 `/v1/health` 200 —— 三个真进程的接线由此有人看着
+（`TestSettlementReachesTheDatabase` 16.6 秒、`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace` 10.1 秒绿）。
+变异 `target/hv/mut-health.py` 五条全红（两边各一条"库挂了也说好"；两边各一条"一直等"—— 红在 10 秒后答了 200，
+原因正则先写成"must give up"，放宽成两者之一；gated `-dev` 说自己有库）。`go vet` 三个包 0；gated 1.5 / apid 3.4 / econ 6.9 秒绿。
+跳过的：battled / matchd / botworker 还没有 `/v1/health`（matchd 的 `/v1/status` 要凭据，编排器拿得到，探活用它可以；
+battled 的 `/v1/rooms` 也要凭据）；真的把库停掉再看 503 只有假的（PG 停了再起要几秒，CI 里也不方便）；
+`svc/econ/*.go` 是 CRLF，gofmt 一直报它们，这一刀没动（不想弄出整文件的 diff）。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；

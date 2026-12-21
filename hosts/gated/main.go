@@ -109,6 +109,7 @@ func main() {
 
 	logf("key      public %x", []byte(priv.Public().(ed25519.PublicKey)))
 
+	var store Store // 账号模式的库；`-dev` 时是 nil（`/v1/health` 答 `db: none`）
 	if *dev {
 		logf("WARNING  -dev: this gate signs a ticket for ANY account, room and seat " +
 			"it is asked for. Do not let a public roomd trust its key")
@@ -116,7 +117,8 @@ func main() {
 			issue(w, r, priv)
 		})
 	} else {
-		store, err := openStore(context.Background(), *db)
+		var err error
+		store, err = openStore(context.Background(), *db)
 		if err != nil {
 			die("-db: %v", err)
 		}
@@ -141,6 +143,8 @@ func main() {
 		logf("accounts store=%s", storeName(*db))
 		a.routes()
 	}
+	// 探活 / 探就绪两种模式都有，见 health.go。
+	http.HandleFunc("/v1/health", health(store, time.Now()))
 	logf("listen   %s", *listen)
 	if err := http.ListenAndServe(*listen, nil); err != nil {
 		die("%v", err)

@@ -8,6 +8,7 @@
 //	POST /v1/dev/iap?gems=N&order=ID   （-allow-dev-iap 才开）"一张已经校验过的收据"
 //	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
+//	GET  /v1/health                                      不查凭据：活着、库连得上、起了多久（探活 / 探就绪）
 //	apid -reconcile [-record-dir D] [-reconcile-age 1h] [-reconcile-abort]
 //	    对账一次：钱包和流水不符的、开了很久还停在 'running' 的对局，打印出来、退 1；
 //	    带 -record-dir 时，卡住的对局有录像（<battle>.wrpl）就从录像里算出赢家、tick、
@@ -65,13 +66,16 @@ type economy interface {
 	Matches(ctx context.Context, player uint64, limit int) ([]econ.MatchRecord, error)
 	StartBattle(ctx context.Context, battleID string, players []uint64) error
 	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
+	// Ping 是"库还连得上吗"（`GET /v1/health` 问它）。
+	Ping(ctx context.Context) error
 }
 
 type server struct {
 	econ        economy
 	who         whoFunc
 	allowDevIAP bool
-	service     []byte // 服务凭据（和 gated / matchd 同一个文件）；nil = battle 接口关着
+	service     []byte    // 服务凭据（和 gated / matchd 同一个文件）；nil = battle 接口关着
+	since       time.Time // 进程起来的时刻（`/v1/health` 报起了多久）
 }
 
 // reconciler 是 `-reconcile` 要经济库做的全部事情（和 `economy` 分开：对账不走 HTTP 那一层，
@@ -283,7 +287,7 @@ func main() {
 	if *allowDevIAP {
 		logf("WARNING  -allow-dev-iap: /v1/dev/iap credits gems with no receipt check")
 	}
-	s := &server{econ: e, who: gatedWho(*gate), allowDevIAP: *allowDevIAP}
+	s := &server{econ: e, who: gatedWho(*gate), allowDevIAP: *allowDevIAP, since: time.Now()}
 	if *serviceTok != "" {
 		raw, err := os.ReadFile(*serviceTok)
 		if err != nil {
@@ -316,6 +320,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/cosmetic/buy", s.buyCosmetic)
 	mux.HandleFunc("/v1/battle/start", s.battleStart)
 	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
+	mux.HandleFunc("/v1/health", s.health)
 }
 
 // profile 是 `GET /v1/profile`：等级分和战绩。
