@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座：对手是 bot**（`370022d`）：`bot::seat::Thinker`（`crates/bot/src/seat.rs`）替一个席位想 ——
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**gated / apid / matchd 的 HTTP 端口也让内核挑**（`b2ac5fb`）：
+   三个宿主都从 `http.ListenAndServe` 改成 `net.Listen` + `http.Serve`，日志 `listen` 那行报的是真正在听的地址，多一个 `-addr-file`
+   （一行 `http=地址`；写的那一半是新包 `hosts/internal/addrfile.Write(file, key, addr, …)`，battled 的三行也改走它）。matchd 的
+   测试里二十来处 `freePort(t)` + `host(...)` + `"-listen"` 都改成 `chain.startHTTP(t, name, bin, args…)`（`-listen 127.0.0.1:0
+   -addr-file <链路目录>/<name>.addr`，等到文件才回 `http://…`；要自己起进程的两处用它的两半 `httpListen` / `awaitHTTP`），
+   `testutil.FreePort` 删了 —— 仓库里没有一处再"先拿一个端口"。`TestHTTPHostsListenOnPortsTheKernelChose` 先红后绿。§6 第 34 条
+   的四半（roomd / battled / 三个 HTTP 宿主）到这一刀全做完。同一次推送还带 **`BotDecision` 挪进 SimNative.cs**（`08dc32c`）：
+   CI 的桥冒烟只编三个 C# 文件，第 125 次运行 Windows 列红在 CS0246（本机手编和 Go 测试都带着 BotSeat.cs，所以本机看不见；§6 第 36 条）。
+   再前面是 **热座：对手是 bot**（`370022d`）：`bot::seat::Thinker`（`crates/bot/src/seat.rs`）替一个席位想 ——
    宿主每个 tick 调一次 `think(&State, &mut Vec<InputFrame>)`，拿回这一 tick 该喂给 sim 的帧，推演在一份 State 的拷贝上做；
    `sim-ffi` 导出 `sim_bot_new / sim_bot_think / sim_bot_free`（原生库才有，wasm 那一列不编 bot）；C# 是 `BotSeat`（`Think(match)`
    返回几帧）；`BoomSquadRunner` 多一个 `hotSeatOpponentBot`（默认勾）：轮不到本地席位先问它，它没帧才 `AutoPass`。冒烟
@@ -18,13 +26,15 @@
    两行报的也是真地址），`hosts/internal/testutil` 多一个 `ReadAddrFile`（等文件里每个键都有了）；battled 包自己的 `newTestBattle`、
    matchd 的 `startBattled`（redis 队列那条也走它）、botworker 的 `newQueueEnv` 都改走它，不再 `FreePort` 拿号递给子进程。
    `TestAddrFileNamesThePortsItListensOn` 先红后绿。这是 §6 第 34 条"真正的解法"的 battled 那一半（第 91 / 94 次运行就是它的
-   game / control 撞号）；剩下 gated / apid / matchd 自己的 HTTP 端口（`http.ListenAndServe` 拿不到真地址，要先 `net.Listen`）。
+   game / control 撞号）；当时剩下的 gated / apid / matchd 自己的 HTTP 端口是最上面那一刀补上的。
    再前面是 **热座：对手的回合自动结束**（`df94e98`）：`HotSeat.AutoPass(match, slot, seats)` —— `Poll` 没发帧
    （轮不到本地）时调它，别的席位能输入了就数着，数满 `AutoPassAfter`（默认 60）发一帧它的 `EndTurn`，结算中 / 轮到本地时清零；
    `BoomSquadRunner` 多一个 `hotSeatAutoPassTicks`（0 = 不替，等对手 30 秒超时），状态框里 `(waiting)` 分成 `(settling)` /
    `(opponent's turn, passed automatically)`。冒烟 `-hotseat 7 -autopass 60`：`TestCSharpHotSeatPassesTheOpponentsTurn` 先红后绿
    （正好两次、都是席位 1；第一次之后 60 tick 本地拿回回合、第二次在本地回车之后 119 tick；键盘的帧还是 19 帧；收场
    `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`，不替的时候是 `ticks=2207`）。编辑器里没按过（本机没 Unity）。
+   CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
+   BotSeat.cs 里，冒烟脚本不编它；`08dc32c` 修），其余六列绿（闸表 13 分 32 秒、45 条，bot-noise 8,147 tick；§3）。
    CI 第 124 次（`982c71a`，battled 端口那刀的交接）**全绿**（闸表 14 分 6 秒、45 条，bot-noise 8,423 tick；Windows 列 4 分 35 秒；§3）。
    CI 第 123 次（`5fbbe53`，热座自动过那刀的交接）**全绿**（闸表 14 分 32 秒、45 条，bot-noise 8,633 tick；Windows 列 4 分 46 秒；§3）。
    CI 第 122 次（`35b7174`，端口那一刀的交接）**全绿**（闸表 15 分 6 秒、45 条，bot-noise 8,633 tick；闸表的 `start_matchd`
@@ -181,7 +191,8 @@
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
-和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿（见 §3）。2026-12-21，见 §5）。
+和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
+（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿；见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -645,6 +656,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`653c0a2`（交接：热座的对手是 bot，和 `370022d` 同一次推送）在 GitHub Actions 上红了一列**（第 125 次运行，
+  run id 50806852905）：Windows 列 13:04:34→13:07:23Z 红在 `unity-bridge-smoke.ps1` —— `SimNative.cs(147,83): error CS0246: The type or
+  namespace name 'BotDecision' could not be found`（结构体在 BotSeat.cs 里，脚本只编 SimNative.cs / SimMatch.cs / SimBridgeSmoke.cs
+  三个；`08dc32c` 把它挪进 SimNative.cs，按那三个文件本机编 + 跑绿）。其余绿：闸表作业 13:04:50→13:18:22Z（13 分 32 秒），`go test`
+  那一步 13:05:36 起、到 13:11:32，matchd 338.8 / battled 66.5 / botworker 18.3 / taskqueue 18.6 秒；`-race` 到 13:13:08，
+  worms 9.6 / battled 65.7 / taskqueue 19.3 / botworker 18.6 秒；闸表 45 条 13:13:20→13:18:15Z（4 分 55 秒），第 45 条 `bot-noise`：
+  8,147 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0x86ce3b54b99355fc` ≠ 稳态 `0x51fd4643534eb146`、重放 OK；lint 23 秒，
+  Apple 13:04:34→13:07:01Z（2 分 27 秒），Linux 1 分 57 秒，wasm 43 秒，矩阵 12 格跳过。没重跑（修了随下一刀推上去）。
 - **2026-12-21（UTC），`982c71a`（交接：battled 的端口也让内核挑，和 `75bc23c` 同一次推送）在 GitHub Actions 上全绿**（第 124 次运行，
   run id 50798610787）：闸表作业 12:16:35→12:30:41Z（14 分 6 秒），`go test` 那一步 12:17:19 起、到 12:23:40，matchd 359.0 /
   battled 72.1 / botworker 23.2 / taskqueue 18.1 秒；`-race` 到 12:25:25，worms 10.0 / battled 69.7 / taskqueue 18.9 / botworker 20.3 秒；
@@ -2885,9 +2904,7 @@ timeout, keys...)`：等到每个键都有了才回，到期 Fatal 说哪个文�
 原来自己起、也改走它）、botworker 的 `newQueueEnv`。先红后绿：`TestAddrFileNamesThePortsItListensOn`（红在 `flag provided but not
 defined: -addr-file`，`newTestBattle` 等探活 15 秒后 Fatal）；绿之后核对三个地址端口 ≥ 1024、拨得通、和日志 `listen` 两行一致、
 `-grpc ""` 时没有 `grpc=` 行。battled 包 88.9 秒、botworker 包 30.4 秒、matchd 包整套 800.2 秒全绿（本机，含 C# 冒烟那几条），gofmt / `go vet` 四个包干净。
-**没做的**：gated / apid / matchd 自己的 HTTP 端口（一个测试各起一个，窗口小）：它们用 `http.ListenAndServe(*listen, nil)`，
-拿不到真正在听的地址，要先改成 `net.Listen` + `http.Serve`、日志报真地址，再把二十来处 `freePort(t)` + `host(...)` + `waitHTTP`
-改成一个等日志行的壳 —— 留给下一刀。
+**没做的**（当时）：gated / apid / matchd 自己的 HTTP 端口 —— 下面「HTTP 端口也让内核挑」那段补上了。
 
 **热座：对手是 bot**（2026-12-21，`370022d`，`crates/bot/src/seat.rs`（新）、`crates/sim-ffi/src/lib.rs` + `Cargo.toml`、
 `unity/Assets/BoomSquad/BotSeat.cs`（新）、`SimMatch.cs` / `SimNative.cs` / `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs`、
@@ -2912,6 +2929,31 @@ wasm 上会 panic；wasm `--locked` 构建照常过）。C# `BotSeat.Think(match
 打掉槽 5 的，于是第 2、3 回合都轮回席位 0；`driver::play` 同一种子打出来的是同一局（哈希相同）。**跳过的**：想一步是同步的，
 默认配置下一次 0.2–0.3 秒，期间 Unity 主循环停着（放到线程上要给它一份 State 快照，下一刀）；编辑器里没按过（本机没 Unity）；
 只跑了 seed 7；新测试的变异脚本没写。
+
+**gated / apid / matchd 的 HTTP 端口也让内核挑**（2026-12-21，`b2ac5fb`，`hosts/gated/main.go` / `hosts/apid/main.go` /
+`hosts/matchd/main.go` 的 `-addr-file`、`hosts/internal/addrfile/addrfile.go`（新）、`hosts/battled/main.go`、`hosts/matchd/` 下十一
+个测试文件、`hosts/internal/testutil`）：§6 第 34 条的最后三半。三个宿主原来 `http.ListenAndServe(*listen, nil)`，拿到 `:0` 时自己
+也不知道内核挑了哪个号；改成 `net.Listen` → 日志 `listen   <真地址>` → （给了 `-addr-file` 就）写文件 → `http.Serve`。文件一行
+`http=地址`，写法和 battled / roomd 一样（先 `.tmp` 再改名），写的代码挪成 `addrfile.Write(file, key, addr, …)`（battled 的
+`game=` / `control=` / `grpc=` 三行也改走它）。测试这边：`chain.startHTTP(t, name, bin, args…)` 起一个宿主（`-listen 127.0.0.1:0
+-addr-file <链路目录>/<name>.addr`，`testutil.ReadAddrFile` 等到 `http` 这个键，地址记在 `c.addrs[name]`），探活 `waitHTTP` 还是
+调用方做；要自己起进程、拿到 `*exec.Cmd` 的两处（`newDrainEnv`、`TestBattledShutdown…`）用它拆开的两半 `httpListen(name)` /
+`awaitHTTP(t, name, file)`。二十来处 `"http://" + freePort(t)` + `c.start(…, "-listen", host(x))` 全改掉，`freePort` / `host` 两个
+小函数和 `testutil.FreePort`（连它的两条单测）一起删了。先红后绿：`TestHTTPHostsListenOnPortsTheKernelChose`（假 apid 的链路核对
+gated + matchd，有 `PG_TEST_URL` 时再起一条真 apid 的链路核对三个：链路里的地址 = 文件里的、端口 ≥ 1024、日志 `listen` 那行是它；
+红在 gated 还没写文件）。本机（PG 开着）：matchd 包整套跑了四遍（`-timeout 30m`）—— 第一遍没给 timeout，整套超过 Go 默认的 10 分钟被 panic 掉
+（不是测试挂了）；第二遍 881 秒只红 `TestMatchmakerPairsByRating`（第二个 roomcli 起了 4 秒多，alice 的 fill-after 先到、
+和 bot 配成了一局 —— 这一遍把它改成 8 秒，单跑 3 次绿）；第三遍 952 秒只红 `TestSettleRetriesWhenApidIsDown`，第四遍 1144 秒
+红 `TestCSharpClientPlaysAMatchOnBattled` + `TestReconcileLoopSettlesAndAbortsStuckBattles` —— 这三条都是 §6 第 20 条那种
+（机器被别的程序占着，CPU 空载就 50% 以上：客户端落后于实时，被 `BadStamp` 拒 / 房间关了才发出去），单跑都绿；新的
+`TestHTTPHostsListenOnPortsTheKernelChose` 四遍里都绿。gated 9.7 / apid 14.5 / battled 125.3 / botworker 56.0 秒，`go vet ./hosts/...` 0，
+gofmt 干净。跳过的：变异脚本没写（新测试只有一条）；Linux 上没跑（CI 第 126 次）。
+
+**`BotDecision` 挪进 SimNative.cs**（2026-12-21，`08dc32c`，`unity/Assets/BoomSquad/SimNative.cs` / `BotSeat.cs`）：CI 第 125 次
+运行 Windows 列红在 C# 桥冒烟 —— `scripts/unity-bridge-smoke.ps1` 只把 `SimNative.cs` / `SimMatch.cs` / `SimBridgeSmoke.cs` 交给
+csc，`sim_bot_think` 签名里的 `BotDecision` 在 BotSeat.cs 里（CS0246）。结构体挪到 P/Invoke 旁边，BotSeat.cs 去掉不再需要的
+`using System.Runtime.InteropServices`。按 CI 那三个文件编一遍 + 跑一遍绿（1000 tick、4 次地形更新、`0xfafc2545691994d2`）。
+教训记在 §6 第 36 条。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
@@ -3381,17 +3423,25 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     Linux 内核会把刚关掉的那个号再发一次 —— CI 第 91 次运行里 battled 的 game 和 control 都是 45177（`bind: address
     already in use`），红的是 "battled's control port never answered"，看起来像被测的东西坏了，其实和那一刀的改动无关。
     第一版"一批一起绑着、给一个关一个"也不够（第 94 次运行：第 77 次又拿到给过的号 35091，botworker 的 battled 同样撞上）。
-    用 `testutil.FreePort`（给过的号记着、再发回来就不要）。Windows 上复现不出来（这里的内核不连着发同一个号），
-    所以别拿本机绿当证据；靠内核的事要像 `TestFreePortRefusesARepeatedOffer` 那样把内核换成假的来验。
+    中间一版是 `testutil.FreePort`（给过的号记着、再发回来就不要；2026-12-21 删了 —— 下面的解法覆盖了它的全部用处）。Windows 上
+    复现不出来（这里的内核不连着发同一个号），所以别拿本机绿当证据；靠内核的事要像当时的 `TestFreePortRefusesARepeatedOffer`
+    那样把内核换成假的来验。
     用了它也还会撞（第 119 次运行）：给出去的号在 roomd 去听之前被别的连接（同一测试里几十个客户端的临时端口）
     当源端口占了，`bind: address already in use`。真正的解法是让 roomd / battled 自己听 `:0` 再把端口报出来 ——
     **roomd 和 battled 两半 2026-12-21 都做了**（各自的 `-addr-file`，matchd `-room-ports 0` 默认；读的那一半是
-    `testutil.ReadAddrFile`；见 §5「房间的端口让内核挑」），gated / apid / matchd 自己的 HTTP 端口还没；见到 `never opened` + `address already in use` 先当这个处理，
-    不是被测的东西坏了。
+    `testutil.ReadAddrFile`；见 §5「房间的端口让内核挑」），gated / apid / matchd 的 HTTP 端口同一天也做了（`-addr-file` 一行
+    `http=`，测试用 `chain.startHTTP`；见 §5「HTTP 端口也让内核挑」）—— 仓库里现在没有一处"先拿端口"，新加宿主 / 测试也照这个来
+    （子进程听 `:0`、写 `-addr-file`、父进程 `ReadAddrFile`），不要把 FreePort 加回来；见到 `never opened` + `address already in use`
+    先当这个处理，不是被测的东西坏了。
 35. **"谁的回合"只问 sim（`turn.accepts_from(seat)`），不要从回合号推。** 槽位是按队伍交错的（`team_of(slot) = slot % 4`），
     活虫都在的时候看起来是"奇数回合 = 席位 0、偶数 = 席位 1"，但一只虫子死了（轰进水、炸掉）之后 `advance_turn` 跳过它的槽位，
     同一个席位会连着打两三个回合（2026-12-21 bot 对打 seed 7：席位 0 打了第 1–3 回合）。按奇偶写的宿主逻辑在那一局起就喂错了席位，
     而且症状是"对手不动了"，不是报错。`Thinker` 和 `HotSeat.Poll` 都是每个 tick 问一遍 `accepts_from`。
+36. **CI 的 C# 桥冒烟只编三个文件。** `scripts/unity-bridge-smoke.ps1` 交给 csc 的只有 `unity/Assets/BoomSquad/SimNative.cs`、
+    `SimMatch.cs`、`unity/Tests/SimBridgeSmoke.cs`（`/warnaserror+`），别的文件不编 —— `SimNative.cs` 的 DllImport 签名里引用的
+    类型必须在这三个文件里。第 125 次运行 Windows 列红在 `CS0246: BotDecision`（放在了 BotSeat.cs 里），而本机的 Go 测试
+    （`TestCSharp*`）和手编都带着 BotSeat.cs，本机全绿。给 P/Invoke 加类型之后按这三个文件编一遍（`08dc32c`）：
+    `csc /nologo /platform:x64 /warnaserror+ /out:target/hv/ci-smoke/SimBridgeSmoke.exe <那三个文件>` 再跑一次（1000 tick）。
 
 ## 7. 和用户合作的方式
 
