@@ -1643,7 +1643,8 @@ match）：
 同一个 `OnAbandoned` 回调交出去，只是 `started=false`：接手的 bot 不带 `--resume`，坐下、说
 `Ready`，局照常开。原来这样的人会让另外坐下的人陪他等满 `ReadyTimeout`（两分钟），然后这一局作废。
 `-abandon-after 0` 的房间不变（没人来就一直等到 `ReadyTimeout`）。测试：`hosts/matchd/noshow_test.go`
-（先红后绿）、`hosts/matchd/abandon_test.go`（开局后断开 → `--resume` 接手，同一条回调的另一头）。
+（先红后绿）、`hosts/matchd/abandon_test.go`（开局后断开 → `--resume` 接手，同一条回调的另一头）、
+`hosts/battled/noshow_test.go`（battled 开的房间里的同一条）。
 
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程

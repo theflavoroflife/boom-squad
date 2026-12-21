@@ -8,7 +8,8 @@
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**排到了席位却不来的人**（`06a3e9c`）：
    `waitReady` 等满一个 `-abandon-after` 就把还没准备好的席位交给 bot（`OnAbandoned` 多一个 `started`，开局前的 bot
-   不带 `--resume`、坐下说 `Ready`）；原来要陪他等满两分钟再作废。先红后绿，变异 `target/hv/mut-noshow.py` 六条全红。
+   不带 `--resume`、坐下说 `Ready`）；原来要陪他等满两分钟再作废。先红后绿，变异 `target/hv/mut-noshow.py` 六条全红；
+   battled 那边的同一条端到端（`c079c5e`）。
    同一次推送里还有 **matchd 退了不碰 battled 的局**的端到端（`e1114c3`）。**录像目录的留量 `-record-keep`**（`ac829dd`）：
    matchd / battled 起来先扫一遍、之后定时删掉比它老的 `.wrpl`，默认不给 = 原样；先红后绿，变异 `target/hv/mut-sweep.py` 八条全红。
    **`roomcli -fetch-replay <battle>`**（`ef5b310`）：
@@ -1989,8 +1990,9 @@ roomd / battled 按它选 `Spawn(seat, started)` —— **开局前的 bot 不�
 端到端，之前没有）。变异 `target/hv/mut-noshow.py` 六条全红。整包本机 worms 7.8 / battled 55.3 / matchd 377.5 /
 botworker 22.2 秒绿（matchd 比上一次的 222 秒慢，两条新测试只占 27 秒，其余没查明）。
 跳过的：`-abandon-after 0` 时"没人来就一直等到 `ReadyTimeout`"没有单独测试（要等两分钟）；连进来、拿了 `Welcome`
-却迟迟不说 `Ready` 的客户端到点也会被当成"没准备好"交出去（bot 会撞 `SeatTaken`），这条没测；battled 那边的
-开局前交接没有端到端（和 matchd 走同一个 `core`，`Spawn(seat, started)` 在 battled 里只有编译器看着）。
+却迟迟不说 `Ready` 的客户端到点也会被当成"没准备好"交出去（bot 会撞 `SeatTaken`），这条没测；~~battled 那边的
+开局前交接没有端到端~~（同日稍后 `c079c5e`：`hosts/battled/noshow_test.go` 的 `TestASeatThatNeverShowsIsHandedToABotThatSaysReady`，
+5.1 秒；变异 `target/hv/mut-bd-noshow.py` 一条红）。
 
 **matchd 向 gated / apid 的请求带超时**（2026-12-21，`TestAGateThatNeverAnswersDoesNotHangTheMatcher`）：要票、问会话、
 记开局三类请求原来走 `http.DefaultClient`（没有超时）。先红（15 秒，三类请求各"still waiting on a gate that never answers"）
