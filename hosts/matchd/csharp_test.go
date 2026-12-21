@@ -416,6 +416,49 @@ func TestCSharpHudCountsTheLiving(t *testing.T) {
 	}
 }
 
+// 回合那一行（`Hud.Turn`：第几个回合、相位、武器槽、瞄准相位还剩几秒、瞄准角、力度；冒烟 `-hotseat-bot 7` 在同样三处多打一行
+// `turn`）：第 1 tick 是第 1 回合、瞄准相位（1）、还剩整整 `turn_ticks`（本地 1,800 tick = 30 秒，向上取整）；队 1 的第一个回合
+// 也在瞄准、还剩 30 秒（seed 7：队 0 的第一发就打死了队 1 的两只，死的跳过，所以它第一次拿到回合已经是第 4 回合，不是第 2）；
+// 收场那一行相位是 4（GameOver）、不再计时（`left=-`）。
+func TestCSharpHudCountsDownTheTurn(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7: %v\n%s", err, out)
+	}
+	// 定死的几个点（`Hud.ClockOf`）：向上取整 —— 过了半秒（31 tick）还是 30 秒，满一秒才是 29 秒，最后一秒是 1 秒；
+	// 不限时（`turn_ticks` = 0）和不在瞄准相位都不计时（`left=-`）。
+	canned := regexp.MustCompile(`client\s+hudclock\s+(ticks=\d+|unlimited|settling) .*left=(\d+|-)s?`).FindAllStringSubmatch(string(out), -1)
+	want := map[string]string{"ticks=1": "30", "ticks=31": "30", "ticks=60": "29", "ticks=1799": "1", "unlimited": "-", "settling": "-"}
+	if len(canned) != len(want) {
+		t.Fatalf("the C# bot-seat smoke printed %d canned clock lines, want %d:\n%s", len(canned), len(want), out)
+	}
+	for _, c := range canned {
+		if c[2] != want[c[1]] {
+			t.Fatalf("the clock after %s is %s s, want %s:\n%s", c[1], c[2], want[c[1]], out)
+		}
+	}
+	turn := regexp.MustCompile(`client\s+botseat\s+tick (\d+)\s+turn index=(\d+) phase=(\d+) weapon=(\d+) left=(\d+|-)s? aim=(\d+) power=(\d+)`).
+		FindAllStringSubmatch(string(out), -1)
+	if len(turn) < 3 {
+		t.Fatalf("the C# bot-seat smoke printed %d turn lines, want at least 3 (start, team 1's turn, end):\n%s", len(turn), out)
+	}
+	// turn[i]: 0 整行, 1 tick, 2 回合号, 3 相位, 4 武器槽, 5 还剩几秒（`-` = 不计时）, 6 瞄准角（度）, 7 力度（%）。
+	if turn[0][1] != "1" || turn[0][2] != "1" || turn[0][3] != "1" || turn[0][5] != "30" {
+		t.Fatalf("the turn clock at tick 1 is %q, want turn 1 in the aiming phase (1) with 30 s left", turn[0][0])
+	}
+	if second, _ := strconv.Atoi(turn[1][2]); second < 2 || turn[1][3] != "1" || turn[1][5] != "30" {
+		t.Fatalf("team 1's first turn is %q, want a later turn in the aiming phase with 30 s left:\n%s", turn[1][0], out)
+	}
+	last := turn[len(turn)-1]
+	if last[3] != "4" || last[5] != "-" {
+		t.Fatalf("the last turn line is %q, want phase 4 (game over) and left=- (no clock):\n%s", last[0], out)
+	}
+}
+
 // 装饰物 id → 场景里画成什么（`Hats.Of`）：形状看前缀、颜色看字节和，和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据；
 // 名册 → 一席一段的表（`Hats.Table`）按席位号放（一队一格，四队就是四格）、席位号超出队数的丢掉、没出现的席位是空的。冒烟 `-hats` 不联机，只算这几行
 // （Unity 那半 —— `WormDrawer` 按这张表给每队的球加几何体 —— 只有 `TestUnityShellCompiles` 编一遍）。

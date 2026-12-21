@@ -26,6 +26,8 @@ namespace BoomSquad
         public uint DroppedEvents { get; private set; }
         public TerrainRect MapBounds { get; }
         public byte SolidThreshold { get; }
+        // 瞄准相位的时限（tick；60 tick 一秒）。0 = 不限时。HUD 用它算"还剩几秒"。
+        public uint TurnTicks { get; }
 
         public static SimSpec LocalSpec(ulong seed)
         {
@@ -44,6 +46,7 @@ namespace BoomSquad
         public SimMatch(SimSpec spec, ulong mapSeed, byte[] content)
         {
             VerifyVersionAndSpec();
+            TurnTicks = spec.TurnTicks;
             VerifySize("InputFrame", Marshal.SizeOf<SimInput>(), SimNative.sim_input_frame_size());
             VerifySize("Turn", Marshal.SizeOf<TurnView>(), SimNative.sim_turn_size());
             VerifySize("WormView", WormSize, SimNative.sim_worm_view_size());

@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 
 namespace BoomSquad
@@ -21,6 +22,23 @@ namespace BoomSquad
         public Team[] Teams { get; private set; }
         // 轮到哪一队（那一队能输入）；没人能输入是 `Nobody`。
         public byte OnTurn { get; private set; }
+        // 回合那一行：第几个回合、相位、瞄准相位还剩几秒、瞄准角、力度。
+        public Clock Turn { get; private set; }
+
+        public struct Clock
+        {
+            // 第几个回合（第一个真正的回合是 1）。
+            public uint Index;
+            // 相位：1 瞄准（能输入）、2 弹丸在飞、3 尘埃落定、4 收场。
+            public byte Phase;
+            // 选中的武器槽。
+            public byte Weapon;
+            // 瞄准相位还剩几秒（向上取整）；不在瞄准相位、或者不限时（`TurnTicks` = 0）是 0，`Timed` 是 false。
+            public uint SecondsLeft;
+            public bool Timed;
+            // 瞄准角（度，0–359）和力度（0–99）。
+            public int AimDegrees, PowerPercent;
+        }
 
         public static Hud Read(SimMatch match)
         {
@@ -37,6 +55,7 @@ namespace BoomSquad
             }
             var hud = new Hud();
             hud.Teams = teams;
+            hud.Turn = ReadClock(match);
             hud.OnTurn = Nobody;
             for (byte i = 0; i < teams.Length; i++)
             {
@@ -47,6 +66,43 @@ namespace BoomSquad
                 }
             }
             return hud;
+        }
+
+        public static Clock ReadClock(SimMatch match)
+        {
+            return ClockOf(match.Turn, match.TurnTicks);
+        }
+
+        // 回合那一行：瞄准相位里按时限算还剩几秒（60 tick 一秒，向上取整：1,800 tick 的最后一 tick 还算 1 秒）。
+        public static Clock ClockOf(TurnView t, uint turnTicks)
+        {
+            var clock = new Clock
+            {
+                Index = t.Index,
+                Phase = t.Phase,
+                Weapon = t.Weapon,
+                AimDegrees = (int)(t.Aim * 45u / 128u),
+                PowerPercent = (int)((ulong)t.Power * 100u / 65536u),
+            };
+            clock.Timed = t.Phase == Aiming && turnTicks != 0;
+            if (clock.Timed)
+                clock.SecondsLeft = (turnTicks - Math.Min(t.PhaseTicks, turnTicks) + 59) / 60;
+            return clock;
+        }
+
+        // `TurnPhase::Aiming` 的数值（`crates/sim/src/turn.rs`）：唯一接受玩家意图的相位，也是唯一计时的相位。
+        public const byte Aiming = 1;
+
+        // `index=1 phase=1 weapon=0 left=30s aim=90 power=0`（不计时是 `left=-`）。
+        public string DescribeTurn()
+        {
+            return DescribeClock(Turn);
+        }
+
+        public static string DescribeClock(Clock c)
+        {
+            return "index=" + c.Index + " phase=" + c.Phase + " weapon=" + c.Weapon +
+                " left=" + (c.Timed ? c.SecondsLeft + "s" : "-") + " aim=" + c.AimDegrees + " power=" + c.PowerPercent;
         }
 
         // `0=200/2 1=200/2 on=0`：每队 `队号=血/活着几只`，轮到谁 `on=队号`（没人 `on=-`）。
@@ -63,13 +119,16 @@ namespace BoomSquad
             return sb.ToString();
         }
 
-        // OnGUI 的一行一队：`team 0   200 hp   2 worms   ◀ on turn`（轮不到的最后那一段没有）。
+        // OnGUI 的几行：一队一行 `team 0   200 hp   2 worms   < on turn`（轮不到的最后那一段没有），最后一行是回合
+        // `turn 3   weapon 1   29 s left   aim 45°   power 50%`（不计时时中间那一段是 `no clock`）。
         public string[] Lines()
         {
-            var lines = new string[Teams.Length];
+            var lines = new string[Teams.Length + 1];
             for (int i = 0; i < Teams.Length; i++)
                 lines[i] = "team " + Teams[i].Index + "   " + Teams[i].Hp + " hp   " + Teams[i].Alive + (Teams[i].Alive == 1 ? " worm" : " worms") +
                     (OnTurn == Teams[i].Index ? "   < on turn" : "");
+            lines[Teams.Length] = "turn " + Turn.Index + "   weapon " + Turn.Weapon + "   " +
+                (Turn.Timed ? Turn.SecondsLeft + " s left" : "no clock") + "   aim " + Turn.AimDegrees + "°   power " + Turn.PowerPercent + "%";
             return lines;
         }
     }

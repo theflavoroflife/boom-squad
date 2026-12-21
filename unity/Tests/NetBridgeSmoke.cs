@@ -728,7 +728,8 @@ internal static class NetBridgeSmoke
     // 喂过的帧都记着：打完用一份**新的** `SimMatch` 从 tick 0 把这份日志原样放一遍，终局哈希要一样 —— `tests/bot.rs::a_bot_game_replays_exactly`
     // 在 C# 这一侧的那一半（录像录的是意图，不是思考）。收场一行 `client   botseat  done seed=… ticks=… frames=… hash=0x… turns=… winner=… decisions=… (Xs)`。
     // 自己的断言不成立就 `client   FAIL` 退出 1；hosts/matchd 的 `TestCSharpBotSeatPlaysAMatch` 读那几行。
-    // 第 1 tick、第一次轮到队 1、收场各一行 `client   botseat  tick T  hud 0=hp/alive 1=hp/alive on=team`（`Hud.Read`，Unity 壳里画的就是这几行）。
+    // 第 1 tick、第一次轮到队 1、收场各一行 `client   botseat  tick T  hud 0=hp/alive 1=hp/alive on=team` 和一行
+// `client   botseat  tick T  turn index=N phase=P weapon=W left=Ss aim=D power=P`（`Hud.Read` / `Hud.ReadClock`，Unity 壳里画的就是这几行）。
 // `threaded`：想的那几步不在这里的线程上等，交给线程池（`BotSeat.BeginThink` / `Poll`）：交出去之后 sim 不走（停着的这一局就是它
     // 看到的局面），`Poll` 到帧回来才喂、才走下一步；不想的 tick 照旧 `Think`。收场一行多一段 ` on-thread=N`（交给线程几次）；
     // ticks / frames / hash / turns / winner / decisions 要和同步那一遍一样 —— hosts/matchd 的 `TestCSharpThreadedBotSeatPlaysTheSameGame`
@@ -741,6 +742,15 @@ internal static class NetBridgeSmoke
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var log = new System.Collections.Generic.List<SimInput>();
         var due = new SimInput[2 * BotSeat.MaxFrames];
+        // 回合计时的几个定死的点（`Hud.ClockOf`， hosts/matchd 的 `TestCSharpHudCountsDownTheTurn` 读）：本地 1,800 tick 一回合，
+        // 向上取整 —— 过了半秒还是 30 秒、到最后一秒才是 1 秒；不限时（0）和不在瞄准相位都不计时。
+        Console.WriteLine("client   hudclock  ticks=1 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 1 }, 1800)));
+        Console.WriteLine("client   hudclock  ticks=31 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 31 }, 1800)));
+        Console.WriteLine("client   hudclock  ticks=60 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 60 }, 1800)));
+        Console.WriteLine("client   hudclock  ticks=1799 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 1799 }, 1800)));
+        Console.WriteLine("client   hudclock  unlimited {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 999999 }, 0)));
+        Console.WriteLine("client   hudclock  settling {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 3, PhaseTicks = 5 }, 1800)));
+
         int frames = 0, decisions = 0, onThread = 0;
         bool sawTeam1 = false;
         uint tick;
@@ -751,6 +761,7 @@ internal static class NetBridgeSmoke
             {
                 sawTeam1 |= match.AcceptsInput(1);
                 Console.WriteLine("client   botseat  tick {0}  hud {1}", tick, Hud.Read(match).Describe());
+                Console.WriteLine("client   botseat  tick {0}  turn {1}", tick, Hud.Read(match).DescribeTurn());
             }
             int n = 0;
             for (int b = 0; b < 2; b++)
@@ -802,6 +813,7 @@ internal static class NetBridgeSmoke
         if (winner != 0 && winner != 1)
             return Fail("GameOver named winner " + winner);
         Console.WriteLine("client   botseat  tick {0}  hud {1}", match.Tick, Hud.Read(match).Describe());
+        Console.WriteLine("client   botseat  tick {0}  turn {1}", match.Tick, Hud.Read(match).DescribeTurn());
 
         // 放一遍：新的 SimMatch，从 tick 0 起每 tick 只喂日志里属于这个 tick 的帧。
         var again = new SimMatch(spec, seed);

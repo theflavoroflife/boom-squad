@@ -592,12 +592,19 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 （seed 7：`0=400/4 1=400/4 … on=0` → `1=114/2 … on=1` → `0=227/3 1=0/0 … on=-`），`TestCSharpHudCountsTheLiving` 核开局两队一样多、
 `on=1` 那一行、收场 `on=-` 和输的那队 `0/0`。
 
+**回合计时**（同一天起）：`Hud.ReadClock(match)` / `Hud.ClockOf(TurnView, turnTicks)` 给出第几个回合、相位、武器槽、瞄准角（度）、
+力度（%）和**瞄准相位还剩几秒**（`SimMatch.TurnTicks` = 1,800 tick 一回合，60 tick 一秒，向上取整 —— 过了半秒还是 30 秒、最后一秒才是
+1 秒；不在瞄准相位、或者不限时（`turn_ticks` = 0）不计时，`Timed` 是 false）；`Lines()` 多最后一行 `turn 3   weapon 1   29 s left   aim 45°   power 50%`
+（不计时时是 `no clock`）。冒烟在同样三处多打一行 `client   botseat  tick T  turn index=N phase=P weapon=W left=Ss aim=D power=P`
+（收场那一行 `phase=4 … left=-`），开头另有六行定死的 `client   hudclock  ticks=31 … left=30s` / `ticks=60 … left=29s` / `ticks=1799 … left=1s` /
+`unlimited … left=-` / `settling … left=-`；`TestCSharpHudCountsDownTheTurn` 核这六行和那三行（两处变异各红一次：向下取整、收场后还计时）。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
 - `BoomSquadRunner`：`Start` → `BeginAsync()`（登录和排队两次 HTTP 在后台线程上，不挡开始那一帧；
   `State` 还是 Idle 的时候 `Update` 什么都不画），`Update` → `Frame()`，然后让画画的同步一下，
-  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行，框的右边是 HUD（上面「HUD」，一队一行）。
+  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行，框的右边是 HUD（上面「HUD」，一队一行 + 回合那一行）。
   `[SerializeField]`：gate / match / api / playerName
   （默认 `127.0.0.1:7900` / `:7950` / `:7960`，就是 `scripts/dev-match.sh` 起的那两个口加 apid；`api` 留空就不问名册），两个画画的组件可以不挂。
   **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
