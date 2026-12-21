@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**每局换一张图**（`dd8e6b2`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**bot 的手抖接到联机**（`a55fb90`）：
+   库里的 `BotConfig::noise`（出炮那一步的角度、力度各挪 ±N，噪声是局面的函数）此前托管 bot 从没用过；现在
+   `bot-seat --noise N` ← `roomd / battled -bot-noise N` ← `matchd -bot-noise N`、`dev-match.sh` 的 `BOT_NOISE=N`，
+   默认都是 0（默认值没有改，给谁抖是产品决定）。`bot-match --foe-noise N` 量过：手稳的 bot 对抖 8 的赢 91%、
+   对抖 16 的赢 98%、对抖 32 以上几乎全赢。闸表第 45 条 `bot-noise`（44 → 45 条），本机对着旧二进制红、重编后 45 条全过。
+   再前面是 **每局换一张图**（`dd8e6b2`）：
    `matchd -map-seed random` 每开一局现抽一个种子，种类从 `-map-kinds`（默认 `0,1`）里挑、低 56 位 crypto/rand，照旧经开局契约到
    房间和录像；日志 `map      room N seed 0x…`；roomcli 加 `-idle`（站着不动，随机图上 golden 脚本不一定打得完）；`dev-match.sh`
    默认 `MAP=random`；matchd 的默认还是 golden。先红后绿 4 条（两个单元、battled 和 roomd 两条端到端），变异
@@ -54,7 +59,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -146,9 +151,9 @@
    `RESTORE.txt`。推送规则见 §7。
 3. 先用 `cargo run -p sim-dev` 跑热座。要在本机跑联机和撮合，用
    `./scripts/dev-match.sh`，再打开 `cargo run -p sim-dev -- --match http://127.0.0.1:7950 --name alice`。
-   开发脚本支持 `RULES`、`RECORD_DIR`、`BOT_PRELUDES=0`、`BOT_REPLY=0`、`BOT_ROPE=1`，分别用来
+   开发脚本支持 `RULES`、`RECORD_DIR`、`BOT_PRELUDES=0`、`BOT_REPLY=0`、`BOT_ROPE=1`、`BOT_NOISE=N`，分别用来
    加载自定义内容、保存录像、关掉托管 bot 的开火前移动（默认开，2026-12-18 起）、关掉它动之前
-   先算对手的回击（默认开，同一天）、让它开火前也试一次甩绳。已归档的录像用
+   先算对手的回击（默认开，同一天）、让它开火前也试一次甩绳、让它的手抖 N 步（难度旋钮，默认 0）。已归档的录像用
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
@@ -242,7 +247,7 @@ go run ./hosts/roomd -sizes       # Go 侧协议镜像 vs sim 尺寸
 
 # 动了联机 / 服务 / bot-seat 的任何东西：闸表（本机约 4–5 分钟，机器空着跑）
 cargo build --release -p roomnet -p bot-seat   # 闸表不自己编这两个
-bash scripts/roomd-gates.sh                    # 最后一行必须是 "44 gates passed"
+bash scripts/roomd-gates.sh                    # 最后一行必须是 "45 gates passed"
 
 # bot 的固定角度基线和手动平衡对照
 cargo run --release -p bot --bin bot-match -- --seeds 8 -v          # 对固定角度的基线
@@ -518,6 +523,11 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`9bf2364`（交接：每局换一张图，和 `dd8e6b2` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，第 108 次
+  运行，run id 50724710006）：闸表作业 03:58:02→04:10:49Z（12 分 47 秒）；`go test` 那一步到 04:04:04，matchd 301.7 /
+  battled 72.5 / botworker 23.6 / taskqueue 18.6 秒；`-race` 那一步到 04:05:55，worms 8.9 / battled 68.6 / taskqueue 19.7 /
+  botworker 20.2 秒，没有报告；闸表 44 条 04:06:10→04:10:47Z（4 分 37 秒）；Windows 列 03:57:58→04:03:05Z（5 分 07 秒）、
+  Apple 108 秒、Linux 95 秒、wasm 39 秒、fmt + clippy 22 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`89f5549`（按负载挑的两条端到端改掉写死的期望）在 GitHub Actions 上全绿**（7 个作业，第 107 次
   运行，run id 50721288676）：闸表作业 03:27:53→03:39:25Z（11 分 32 秒）；`go test` 那一步 matchd 250.7 / battled 64.1 /
   botworker 18.1 / taskqueue 18.1 秒；`-race` 那一步 worms 8.2 / battled 63.1 / taskqueue 19.5 / botworker 18.2 秒，没有报告；
@@ -2018,6 +2028,28 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 跳过的：第二个 Ctrl-C 没有专门测试（Windows 上发不了，CI 的 Linux 才能跑）；`-queue` 共用一条队时的收场没试过；
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
+**bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
+（`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
+`hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
+（都是 `-bot-noise N`）、`scripts/dev-match.sh`（`BOT_NOISE=N`）、`scripts/roomd-gates.sh`（第 45 条 `bot-noise`）、
+`README.md`「bot-seat」）：库里的 `BotConfig::noise`（出炮那一步的角度、力度各挪一个 ±N 的随机量，1024 步一圈；噪声是
+局面的函数 —— 种子取自 `State.rng` 的副本、不推进它，所以哈希和录像不受影响）此前联机里没用过，托管 bot 都是 `noise: 0`。
+现在一条链：`bot-seat --noise N`（welcome 那行 `noise=N`）← `roomd / battled -bot-noise N`（`BotOptions.Noise` →
+`BotTask.Noise`，json `noise`，走队列的 bot 也带 → `--noise N`）← `matchd -bot-noise N`（拉起 roomd 时递；只管自己拉起的房间，
+`-battle` 那条路用 battled 自己的 `-bot-noise`）← `dev-match.sh` 的 `BOT_NOISE=N`。默认全是 0（**默认值没有改**：给谁抖、
+抖多少是产品决定）。`Report::shaken` 只在抖出去的那一炮真的和搜出来的不一样时为真，bot-seat 把它累成 `shaken N of M decisions`。
+`bot-match --noise N`（被测的抖）/ `--foe-noise N`（对手抖）量出它值多少（`--seeds 64 --foe-noise N`，默认网格，每格 128 局）：
+手稳的 bot 对抖 8 的赢 91%（经典 116 : 12，岛屿 116 : 12）、对抖 16 的赢 98% / 96%（125 : 3，123 : 5）、对抖 32 的
+128 : 0 / 124 : 4、对抖 64 和 128 的全胜；抖的 bot 打出的伤害只剩 46% / 32% / 21% / 12% / 8%，岛屿图上淹死的是手稳的 3–4 倍
+（数字全表见 README「bot-seat」）。闸表第 45 条 `bot-noise`（44 → 45 条，24 绿 + 21 必须红）：两个 `--preludes --reply
+--noise 16` 的 bot 打完一局，两席 welcome 写着 `noise=16`、`shaken N` ≥ 1，哈希 ≠ 第 41 条那一局（旗子只差一个 `-bot-noise 16`），
+录像放回同一个哈希。本机：对着改动之前的 bot-seat 二进制红在两席的 "never shook a shot"，重编之后 45 条全过（第 45 条
+8,057 tick、席位 1 赢、两席各抖了 14 / 17 炮、`rejects=0`、`0x5dc52e37cf1acf3a` ≠ `0x958da6f97e8b943a`、录像 OK）。
+测试：`aim_noise_is_reproducible_and_only_moves_the_shot`（先红在 `no field shaken`）、`the_aim_shakes_only_when_asked_for`、
+`TestBotNoiseReachesTheBotMatchdStarts`（matchd 端到端 29.7 秒）、roomutil 两条改了期望；变异 `target/hv/mut-noise.py` 三条、
+`target/hv/mut-botnoise.py` 四条全红。跳过的：默认值和按等级分自动定难度没做；`-battle` 那条路没有端到端；随机地图上的手抖
+没量过；`shaken N of M` 带 M 的那一段 grep 只用样例文件验过，整张表是 CI 跑的。
 
 **每局换一张图**（2026-12-21，`dd8e6b2`，`hosts/matchd/map.go`（新）、`main.go`（`-map-seed random`、`-map-kinds`）、
 `battle.go`、`map_test.go`（新）、`hosts/roomcli/main.go`（`-idle`）、`scripts/dev-match.sh`）：到现在撮合器开的每一局都是同一张
