@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**按等级分凑人**（`a4129de`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**每局换一张图**（`dd8e6b2`）：
+   `matchd -map-seed random` 每开一局现抽一个种子，种类从 `-map-kinds`（默认 `0,1`）里挑、低 56 位 crypto/rand，照旧经开局契约到
+   房间和录像；日志 `map      room N seed 0x…`；roomcli 加 `-idle`（站着不动，随机图上 golden 脚本不一定打得完）；`dev-match.sh`
+   默认 `MAP=random`；matchd 的默认还是 golden。先红后绿 4 条（两个单元、battled 和 roomd 两条端到端），变异
+   `target/hv/mut-map.py` 七条全红。再前面是 **按负载挑的两条端到端改掉写死的期望**（`89f5549`，CI 第 104 / 106 次红的原因：
+   测试写死"第一局在 B"，可两个真 battled 采样的整机 CPU 不一样；轮转和"没答应的排最后"挪到假 battle 的单元测试里）和 **按等级分凑人**（`a4129de`）：
    `matchd` 排队时拿会话问 apid `/v1/profile` 要等级分，`pick` 让排头当锚、窗口 200 起每秒宽 100、合得来的按差挑；
    凑不满且没等够 fill-after 谁也不动，等够了只带合得来的人、其余给 bot；未知等级分照旧先来后到；Redis 队用同一个
    `pick` + 按账号原子拿走；先红后绿 9 条（含三个 roomcli 的端到端），变异 `target/hv/mut-mmr.py` 八条全红。
@@ -49,7 +54,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -513,6 +518,21 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`89f5549`（按负载挑的两条端到端改掉写死的期望）在 GitHub Actions 上全绿**（7 个作业，第 107 次
+  运行，run id 50721288676）：闸表作业 03:27:53→03:39:25Z（11 分 32 秒）；`go test` 那一步 matchd 250.7 / battled 64.1 /
+  botworker 18.1 / taskqueue 18.1 秒；`-race` 那一步 worms 8.2 / battled 63.1 / taskqueue 19.5 / botworker 18.2 秒，没有报告；
+  Windows 列 03:27:33→03:31:55Z、Apple 115 秒、Linux 124 秒、wasm 32 秒、fmt + clippy 17 秒、矩阵 2 秒。
+- **2026-12-21（UTC），`48e6fa7`（交接：配对窗口的旗子）在 GitHub Actions 上红**（第 106 次运行，run id 50719020391）：
+  闸表作业 03:08:39→03:13:52Z，红在 `go test` 那一步的 `TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne` —— 它写死
+  "第一局在 B、第二局在 A"，可按负载挑先看整机 CPU 的十分位，两个真 battled 各自采样（11% 和 8%），第一局合法地开在了 A 上；
+  其余 6 个作业全绿。和 `48e6fa7` 的改动无关（第 104 次同一个测试、同一个原因）。修法见 §5「按负载挑的两条端到端改掉写死的期望」。
+- **2026-12-21（UTC），`8bb5cee`（交接：按等级分凑人）在 GitHub Actions 上全绿**（7 个作业，第 105 次
+  运行，run id 50718537146）：闸表作业 03:04:25→03:16:41Z（12 分 16 秒）；`go test` 那一步 matchd 269.3 / battled 72.8 /
+  botworker 23.7 / taskqueue 17.4 秒；`-race` 那一步 worms 8.9 / battled 68.6 / taskqueue 19.3 / botworker 19.9 秒，没有报告；
+  Windows 列 03:04:21→03:09:03Z、Apple 87 秒、Linux 100 秒、wasm 32 秒、fmt + clippy 23 秒、矩阵 3 秒。
+- **2026-12-21（UTC），`1c1a68e`（交接：等级分的两条端到端）在 GitHub Actions 上红**（第 104 次运行，run id 50715822924）：
+  闸表作业 02:40:01→02:45:12Z，红在 `go test` 那一步的 `TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne`（同第 106 次：
+  期望依赖了两个真 battled 的 CPU 采样一样忙）；其余 6 个作业全绿。纯文档提交，和改动无关。
 - **2026-12-21（UTC），`0369677`（C# 客户端放录像）在 GitHub Actions 上全绿**（7 个作业，第 103 次
   运行，run id 50715377874）：闸表作业 02:36:03→02:47:18Z（11 分 15 秒）；`go test` 那一步 matchd 235.8 / battled 66.5 /
   botworker 19.4 / taskqueue 18.4 秒；`-race` 那一步 worms 8.4 / battled 64.2 / taskqueue 19.5 / botworker 18.5 秒，没有报告；
@@ -1999,6 +2019,35 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
 
+**每局换一张图**（2026-12-21，`dd8e6b2`，`hosts/matchd/map.go`（新）、`main.go`（`-map-seed random`、`-map-kinds`）、
+`battle.go`、`map_test.go`（新）、`hosts/roomcli/main.go`（`-idle`）、`scripts/dev-match.sh`）：到现在撮合器开的每一局都是同一张
+golden 图（`-map-seed` 空）或同一张固定的图。现在 `matchd -map-seed random`：每开一局现抽一个种子（`mapSeedFor`）——
+最高字节是图的种类（`sim::terrain::MapKind::of`：1 = 岛屿，其他 = 经典），从 `-map-kinds`（默认 `0,1`，逗号隔开；空表、
+不在 0–255 的都拒）里等概率挑；低 56 位取自 crypto/rand；`FormatUint(…, 16)` 不带前缀（roomd 的 `pickSeed` 和 battled 的
+`roomutil.ParseSeed` 都这么收）。种子照旧经开局契约走：本机 roomd 子进程加 `-map-seed <hex>`，battled 那条路放进
+`startRequest.MapSeed` / gRPC 的 `StartBattleRequest.MapSeed`；房间把它放进 Welcome，客户端和录像从同一个种子长出同一张图
+（抽在哪儿不重要，重要的是只抽一次、开局之后不再变）。两条路各多一行日志 `map      room N seed 0x…`（空 = `golden`）。
+`-map-seed` 给固定值的照旧每一局同一张；**matchd 的默认还是 golden**（闸表的行号指着 golden 开局的那几条，换默认要连它们和
+端到端的期望一起改）。roomcli 加 `-idle`：不发脚本里的任何输入（"一个站着不动的玩家"）—— 随机图上 golden 脚本那一局可能在
+脚本的最后一个输入之前就结束（第一次跑就碰到：tick 810 结束，`finish` 报 "only 8 of 11 script inputs were sent"），
+这不是客户端的错。`scripts/dev-match.sh` 默认 `MAP=random`，`MAP=classic` 还是 golden 那张，`MAP=islands` 固定的岛屿图。
+先红后绿：`map_test.go` 四条 —— 单元 `TestRandomMapSeedsCoverEveryKindAndDiffer`（64 次抽种子两种图都出现、至少 60 个不同、
+种类字节 ≤ 1；`-map-kinds 1` 全是岛屿；固定值 `0x1ff` 和空值原样通过）、`TestParseMapKinds`；端到端
+`TestRandomMapGivesEachRoomItsOwnMap`（gated + 真 battled + `matchd -battle … -map-seed random -map-kinds 1`，两个
+`roomcli -idle`：两行 `map` 日志（房间 1、2）、都是 `^0x1[0-9a-f]{14}$`、和各自客户端 Welcome 的 `map=` 一致、两局不同）、
+`TestRandomMapReachesTheRoomProcess`（`newDrainEnv` 的 roomd 子进程那条路，`-map-seed random`）：种子到 roomd 的日志里。
+变异 `target/hv/mut-map.py` 七条全红：random 被忽略（`if true`，单元红在 "want hex without a prefix"）、种类被忽略
+（`kind := 0`，红在 "want both 0 (classic) and 1 (islands)"）、每局同一个种子（`b&0`，红在 "distinct seeds"）、种子没交给
+battle（`MapSeed: ""`，端到端红在 "welcomed with map="）、battled 那行日志没了（红在 "logged 0 map lines"）、种子没交给
+roomd（红在 "welcomed with another map"）、roomd 那行日志没了（红在 "did not log room 1's map seed"）。本机：gofmt、
+`go vet ./...`、单元 1.7 秒、两条端到端 37.7 秒。**本机整包 `go test ./hosts/matchd`（566 秒）红了三条**，单独重跑 43.0 秒全绿：
+`TestMatchmakerPairsByRating`（roomcli carol 被拒 `BadStamp` 两次、一局没打完 —— 已知的老抖动）、`TestReplayYieldsTheRoomsFacts` 和
+`TestSettleRetriesWhenApidIsDown`（都是 "room 1 never opened 127.0.0.1:3203"：roomd 已 `listen`、bot 也连上了，matchd 每 50 毫秒
+`DialTimeout(200ms)` 却整整 10 秒没拨通；三条都不带 `-map-seed random`，走的是 golden 那条老路）。这台 Windows 的动态端口段
+是 1024 起（`netsh int ipv4 show dynamicport tcp`），和测试拿的端口段重叠，是这类抖动的一个嫌疑；没深究，记在这儿。
+跳过的：bot 在随机图上的表现没量（岛屿图上 bot 走不走得动没看）；`-map-kinds` 只有 0 / 1（sim 只有这两种图）；
+`dev-match.sh` 的 `MAP=random` 没有自动化测试；没有单独断言种子到了录像头（现有的录像核对闸表间接覆盖）。
+
 **按等级分凑人**（2026-12-21，`a4129de`，`hosts/matchd/queue.go`（`pick`）、`rating.go`（新）、`redisqueue.go`、
 `main.go`、`mmr_test.go`（新））：`Matcher` 的说明里原来写着"没有 MMR"。现在排队时 `Enqueue` 先问一次这个人的等级分
 （`RatingFunc`，不持锁；真的来源是 `ratingFrom(api)`：带他的会话 `GET /v1/profile`、读第一行 `mmr N`），问不到不是不能玩 ——
@@ -2132,6 +2181,19 @@ Windows 走 `GetSystemTimes`（x/sys 没有这个，`LazyDLL` 直接调；kernel
 （battled 不带字段；matchd 读了也不用 —— 第一条先写成 `load` 没用到的编译不过的样子，加 `_ = load` 才算数）。`go vet ./...` 0，
 battled 整包 43.6 秒绿，matchd 的四条 battle 分流端到端绿（含 `TestMatchdOpensRoomsOnBattledOverGRPC`）。跳过的：两个真 battled 走
 gRPC 按负载分流还是只有假的（真的 battled 只有局数一样的单表）；proto 是 `optional`，老的两边混跑（新 matchd 对老 battled）没测。
+
+**按负载挑的两条端到端改掉写死的期望**（2026-12-21，`89f5549`，只动测试：`hosts/matchd/battle_test.go`、`load_test.go`）：
+CI 第 104 / 106 次红在 `TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne`：它写死"第一局在 B、第二局在 A"，可是"按负载挑"
+从「battled 的 `load` 改看整机」起先看整机 CPU 的十分位 —— 两个真 battled 各自采样，CI 机器上一个 11%、一个 8%，第一局就
+合法地开在了 A 上（matchd 自己打的表和选择都对，是测试的期望依赖了机器的负载）。`TestMatchdOpensTheRoomOnTheBattleWithFewestRooms`
+有同样的毛病。改法：两条端到端只断言机器说了算之外的东西 —— 死的两个 `=?`、零次 `did not answer`、每一局开在活着的两个里的
+一个上且那一个的日志里有这一局、两条传输（HTTP / gRPC）答的局数对得上；改名为 `TestMatchdSkipsTheDeadBattlesInTheTable` /
+`TestMatchdAsksEachBattleWhatItHasOpen`。轮转（`TestPickBattlesRotatesAmongEquallyIdleBattles`：两个假 battle 一样忙，
+`[0 1]`、`[1 0]`、`[0 1]`）和"没答应 ListRooms 的排最后"（`TestPickBattlesPutsABattleThatDoesNotAnswerLast`：HTTP 和 gRPC
+连不上的都走一遍，`[1 0 2]`）挪到假 battle 的单元测试里定死地验。变异 `target/hv/mut-load.py` 按现在的代码重写锚点，四条全红：
+不问负载（端到端红在没有 `battle   table:` 一行）、最忙的排前面（`want [1 0]`）、死的排前面（`want [1 0 2]`）、不轮着开
+（pick #1 给了 `[0 1]`）。CI 第 107 次全绿。跳过的：两个真 battled 按整机 CPU 分流的端到端还是没有（真的 battled 采样不可控，
+只验了它答的局数和"开着的那一个"）。
 
 **排队带协议版本**（2026-12-21，`TestAQueueThatSpeaksAnotherSimVersionIsRefusedAtOnce` + 闸表第 44 条 `match-bad-version`）：
 OVERVIEW §16.1 说"匹配按 sim_version 分桶"。这个宿主只有一个版本，所以做法是拒：`POST /v1/queue?sim=V`，V 不是
