@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 场景里按名册给对手的虫子戴装饰物（几何体）**（`2161a21`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 场景里看录像的入口**（`47ba797`）：
+   `BoomSquadRunner` 多一个 `replayFile`：填了就不联机，`Start` 读文件、`new ReplayPlayer`，`Update` 按真实时间攒 tick
+   （`replayTicksPerSecond`，默认 480）喂 `ReplayPlayer.Step()`，地形 / 虫子 / 装饰物走和联机时同一个两个画画的组件
+   （`WormDrawer.Sync(SimMatch)`、`TerrainPainter.Sync(SimMatch, carved, dirty)`，联机那一路的 `Sync(session)` 变成壳），
+   帽子按 `Replay.Worn` 戴（版本 3 才有）；`ReplayPlayer` 多了 `CarvedThisFrame` / `CarvedTotal`（和 `RoomClient` 同一个形状）。
+   先红后绿：`TestCSharpClientPlaysARecordedReplay` 放出来数到的 TerrainCarved 要和联机打同一局时数到的一样（先红：摘要
+   没有 `carved=`）；`TestUnityShellCompiles` 先红在 CS1501 / CS1503 再绿。**场景里的播放没跑过**（本机没 Unity）。
+   CI 第 117 次（`f570b84`）**全绿**（Apple 列这次排到了机器、矩阵 12 格也跑了；§3）。
+   再前面是 **Unity 场景里按名册给对手的虫子戴装饰物（几何体）**（`2161a21`）：
    `Hats.cs`（新，不碰 UnityEngine）：`Hats.Of(id)` 形状看前缀、颜色看字节和 —— 和开发窗口 `draw.rs` 的 `worn_glyph` 同一张
    判据；`Hats.Table(roster, teams)` 名册 → 一席一段。`OnlineSession` 构造时多给 apid 的地址就在排到之后、握手之前自己问一次
    名册（拿不到不挡打局），`Roster` / `Worn` 两样露出来；`WormDrawer.SetWorn(Session.Worn)` 给每只虫子头顶上一排小方块
@@ -125,7 +133,8 @@
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
    第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"、第 115 次红在 `cargo fmt --all --check`（上一刀三个文件没过 rustfmt，`f9ee4bb` 补上）、第 116 次红在 Apple 列没排到机器
-（作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）（见 §3）。2026-12-21，见 §5）。
+（作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
+全绿（Apple 列排到了机器、矩阵 12 格跑了）（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -589,6 +598,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`f570b84`（交接：Unity 场景里戴装饰物，和 `2161a21` 同一次推送）在 GitHub Actions 上全绿**（第 117 次运行，
+  run id 50768431765）：`native aarch64-apple-darwin` 这次排到了机器（09:18:47→09:21:07Z，2 分 20 秒）；`fmt + clippy + append-only content`
+  09:18:51→09:19:11Z；闸表作业 09:18:52→09:33:19Z（14 分 27 秒），`go test` 那一步到 09:26:05，matchd 372.6 / battled 75.1 /
+  botworker 24.3 / taskqueue 18.3 秒；`-race` 到 09:28:00，worms 10.6 / battled 71.2 / taskqueue 19.5 / botworker 21.0 秒；闸表 45 条
+  09:28:18→09:33:14Z（4 分 56 秒），第 45 条 `bot-noise`：8,645 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0xbba7460a53a36588` ≠ 稳态 `0x64e68cf03546eea7`；Windows 列 09:18:47→09:22:03Z（3 分 16 秒）、Linux 1 分 16 秒、wasm 35 秒、
+  矩阵 12 格 09:22:18→09:22:22Z 四列一致。
 - **2026-12-21（UTC），`299dc0e`（交接：开发窗口里把每队戴着的画在头上，和 `f9ee4bb` 同一次推送）在 GitHub Actions 上红在
   Apple 列**（第 116 次运行，run id 50762880597）：`native aarch64-apple-darwin` 08:44:37→08:59:39Z 状态 cancelled，runner 名字
   是空的、**一步都没跑**（日志 blob 也不存在）—— macOS 的机器没排到，排了 15 分钟被平台取消，和代码无关。其余全绿：
@@ -2350,8 +2366,25 @@ API（`CreatePrimitive` / `Transform` / `Renderer.material` / `Material.color`�
 没有六个参数的构造）。`TestUnityShellCompiles` 编过。整包 `go test ./hosts/matchd`（PG 开着）575 秒红两条：
 `TestBattledSettlementReachesTheDatabase`（roomcli 被拒 `BadStamp` ×3）、`TestMatchdDrainsBeforeItExits`（排空时客户端连接在 tick 1634
 断了、局没打完）—— 两条都不经 C#，单跑 9 条（两条 + 7 条 C#）全绿，是本机负载的抖动（§6 第 20 条那种）。跳过的：**场景里没在
-编辑器里跑过**（帽子偏不偏、皮肤的颜色、`Shader.Find` 在编辑器里找不找得到，都没看过）；`Replay.Worn` 在场景里还没有人用
-（没有"看录像"的入口）；贴图 / 商店界面是 M6 的 UI；变异脚本没写。
+编辑器里跑过**（帽子偏不偏、皮肤的颜色、`Shader.Find` 在编辑器里找不找得到，都没看过）；`Replay.Worn` 在场景里当时还没有人用
+（下一刀 `47ba797` 补上看录像的入口）；贴图 / 商店界面是 M6 的 UI；变异脚本没写。
+
+**Unity 场景里看录像的入口**（2026-12-21，`47ba797`，`unity/Assets/BoomSquad/BoomSquadRunner.cs`（`replayFile` / `replayTicksPerSecond`、
+`Player`、放录像那一支 `Update`）、`ReplayPlayer.cs`（`CarvedThisFrame` / `CarvedTotal`）、`WormDrawer.cs` / `TerrainPainter.cs`
+（`Sync(SimMatch…)` 重载）、`unity/Tests/UnityEngineStub.cs`（`Time.deltaTime`）、`unity/Tests/NetBridgeSmoke.cs`（摘要多 `carved=`）、
+`hosts/matchd/csharp_test.go`（放录像那条多比一个数）、`README.md`「Unity 场景里的壳」「放录像」）：填了 `replayFile` 就不联机 ——
+`Start` 读文件、`new ReplayPlayer`、控制台记一行 `replay   <文件> ticks N frames M  worn 0=… 1=…`；`Update` 按真实时间攒 tick
+（`carry += replayTicksPerSecond * Time.deltaTime`，480 Hz、60 FPS 一帧 8 步；一帧最多放两秒的 tick，多出来的零头丢掉，卡过之后
+不追），每帧先清 `CarvedThisFrame` 再喂几步，然后 `terrain.Sync(Player.Match, Player.CarvedThisFrame, false)`、
+`worms.Sync(Player.Match)`、`worms.SetWorn(Player.Replay.Worn)`（版本 3 才有，版本 1 / 2 是 null、谁都不戴）；读不到 / 解析不了
+`Debug.LogException` 一次、状态框里留着 `Replay  could not open …`，不去联机；左上角 `Replay  tick N / T`，放完
+`Replay  tick T  winner W  OK | FAIL`。录像里不记房间的 Hz，所以 `replayTicksPerSecond` 是一个字段（roomd 默认 480，120 Hz 的局
+手改）。`ReplayPlayer.Step()` 顺手把 `EvTerrainCarved` 的矩形记进 `CarvedThisFrame`（`Step` 只往里加不清，"每帧开头清"由调的人做，
+和 `RoomClient.Pump` 开头清是同一个约定）。先红后绿：`TestCSharpClientPlaysARecordedReplay` 先打的那一局抓
+`client   carved N dirty=`（N = 0 也红），放出来摘要那一行要有 `carved=N `（先红：没有 `carved=`）；`TestUnityShellCompiles`
+先写 Runner 再编 → CS1501（`TerrainPainter.Sync` 没有三个参数的）/ CS1503（`WormDrawer.Sync` 不吃 `SimMatch`），加重载之后绿。
+三条 C# 测试 + 编译 14.7 秒绿，`go vet` 干净。跳过的：**场景里的播放没跑过**（攒 tick 那几行、放出来的画面、状态框都没看过）；
+放录像那一路的 `CarvedThisFrame` 只比了总数，矩形没和联机那一路逐块比（两条路都是 `Match.CarvedRect(i)`）；变异脚本没写。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
@@ -3260,7 +3293,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」—— 但没在编辑器里跑过；还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了 —— 但都没在编辑器里跑过；
+还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看整机的 CPU（Windows / Linux；gRPC 的 `ListRooms` 同日稍后也带了 `load`）；battled 的优雅收场 2026-12-21 有了）。
@@ -3275,7 +3309,7 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
 - **录像版本归档**：默认内容录像用容器版本 1，自定义内容录像用版本 2，后者自带
   320 字节的内容。`matchd -record-dir` 归档完成的对局，`sim-dev --replay` 提供
    开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
-   分批推进以保持窗口响应。按录像选择历史模拟器版本仍需实现。
+   分批推进以保持窗口响应。Unity 场景里填 `replayFile` 也能放（2026-12-21，`47ba797`，只编过）。按录像选择历史模拟器版本仍需实现。
 
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
@@ -3284,8 +3318,8 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
 - ~~**把戴着的装饰物带进房间**~~ ✅（2026-12-21，`48e2302`：拉的模式，`GET /v1/battle/roster`，三个客户端都能拿到名册，见 §5）。
   (a) ~~**录像里带上每个席位开局戴的**~~ ✅（2026-12-21，`4a7fbb1`：容器版本 3，三家读者都认，见 §5）。接着的一刀：
   (b) ~~**Unity 场景里按 `RosterSeat.Worn` 给对手的虫子戴装饰物**~~ ✅ 第一版（2026-12-21，`2161a21`：几何体不是贴图，
-  `WormDrawer.SetWorn`，只编过没在编辑器里跑过，见 §5）。还差的：换成贴图、按 `ReplayPlayer.Replay.Worn` 画（场景里还没有
-  "看录像"的入口）—— 都归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
+  `WormDrawer.SetWorn`，只编过没在编辑器里跑过，见 §5）；~~场景里"看录像"的入口~~ ✅（2026-12-21，`47ba797`：`replayFile`，
+  帽子按 `Replay.Worn` 戴，只编过，见 §5）。还差的：换成贴图 —— 归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
   `f9ee4bb`：形状，`draw::Worn`，见 §5）。
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
