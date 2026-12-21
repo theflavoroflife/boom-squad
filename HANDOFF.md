@@ -6,21 +6,23 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这两刀（**battled 的 `load` 改看整机**（`012b7d6`）：房间和本机拉起的
-   bot 跑在 roomd 进程里，battled 只看自己进程会把一台忙着的机器报成 0‰；现在 Windows 走 `GetSystemTimes`、Linux 读 `/proc/stat`，别的平台
-   或那一下读不到就退回自己进程。`TestCPULoadPrefersTheWholeMachine` 等三条先红后绿，变异 `target/hv/mut-syscpu.py` 三条全红，
-   `GOOS=linux` / `darwin` 的 `go vet` 过了；**排队带上协议版本**（`db7175b`）：`POST /v1/queue?sim=V` 和宿主的版本不一样当场回 426，
-   不排到房间门口才被拒；闸表多第 44 条 `match-bad-version`（必须红），闸表 43 → 44 条，`ci.yml` 的作业名跟着改；roomcli、C# 的
-   `GateClient.Queue`、Rust 的 `roomnet::queue` 都带上 `?sim=`。CI 第 85 次运行全绿（`012b7d6` 的结果在下一次交接里），见 §3）。
-   它前面是 `e1042ba`（**按负载挑看机器忙不忙**：battled 每秒量一次 CPU、`GET /v1/rooms` 多报一个 `load`，matchd 挑 battle 先按它的十分位排、一样忙才数开着的局；没报的（gRPC）按最忙的算。
-   单元七条先红后绿，变异 `target/hv/mut-battle-load.py` 七条全红；**它第一次跑就抓到一个坑**：`runtime/metrics` 的 `/cpu/classes/*`
-   在 Windows 上一直是 0（§6 第 33 条），改成问操作系统要。CI 第 84 次运行全绿）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：要票、问会话、记开局原来走没有超时的 `http.DefaultClient`，gated 不答
-   就卡住开房的 goroutine；现在都走 `gateDo`（5 秒）。`TestAGateThatNeverAnswersDoesNotHangTheMatcher` 先红 15 秒后绿 0.3 秒，
-   变异 `target/hv/mut-gate-timeout.py` 一条红；CI 第 83 次运行全绿）、`2b2ab32`（**matchd 优雅收场**：Ctrl-C / SIGTERM / `POST /v1/shutdown` 之后不再撮合，开着的 roomd 子进程打完才退，最多等
-   `-shutdown-grace`；`TestMatchdDrainsBeforeItExits` 等五个真进程 13.0 秒、`TestSIGTERMDrainsMatchdBeforeItExits` 本机 Windows 跳过、CI 第 82 次
-   运行里 matchd 整包 149 → 174 秒；变异 `target/hv/mut-matchd-drain.py` 四条全红）和 `b4acf41`（**结算卡住时收场不挂**：battled 叫停之后再多等一个
-   宽限就走，结算的 POST 带 5 秒超时；`TestBattledExitsWhenASettleNeverAnswers` 先红 24 秒后绿 7.3 秒，变异三条全红）。CI 第 80 / 81 / 82 次
-   运行全绿，见 §3。2026-12-21，见 §5）。
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**matchd 的 `GET /v1/status`**（`b5ceb2b`）：编排器和手能看见
+   这个 matchd 开着的局、等撮合结果的人数、是不是在收场、说的协议版本、起了多久；凭据和 `/v1/shutdown` 同一条（没带 401）。
+   `TestMatchdStatusTellsWhatItIsDoing` 先红（404）后绿（本机 11.0 秒；第一次绿在正文、红在清理 —— 只有 bot 的那局要跑满 20,000 tick，
+   roomd.exe 还在跑 TempDir 删不掉，改成 `-shutdown-grace 2s` 并等 matchd 退出），变异 `target/hv/mut-status.py` 四条全红。CI 第 91 次
+   运行排队中，结果在下一次交接里）、**gRPC 的 `ListRooms` 带 `load`**（`75b34ea`）：按负载挑的最后一块 —— `ListRoomsResponse` 多一个
+   `optional int32 load`，protoc 重新生成，matchd 的 gRPC 那条路不再被当成"没报"；battled / matchd 各先红后绿，变异
+   `target/hv/mut-grpc-load.py` 两条全红。CI 第 90 次运行全绿）、`41aba3b`（**几个局同时开在一个 battled 上**的端到端测试：gated +
+   替身 apid + 真 battled + `matchd -battle`，8 个人凑成 4 局各自结算、收完 `/v1/rooms` 空了；变异三条全红；CI 第 89 次运行全绿）、
+   `6fb263f`（**几个局同时开、同时收**：8 个 roomcli 几乎同时排队凑成 4 局；第一次跑 48 秒才明白两个按 golden 脚本打的真人不会自己
+   结束一局（跑满 20,000 tick），多了 `newChainTicks` 把上限调到 1,200；变异三条全红；CI 第 88 次运行全绿）和 `30f3f07`（**战绩接口
+   `GET /v1/matches`**：带会话回他最近的局，中止的那一局也在；变异六条全红；CI 第 87 次运行全绿）。
+   再前面是 `61b0a82`（交接，第 86 次）、`012b7d6` + `db7175b`（**battled 的 `load` 改看整机**：只看自己进程会把一台忙着的机器报成 0‰，
+   Windows 走 `GetSystemTimes`、Linux 读 `/proc/stat`；**排队带上协议版本**：`POST /v1/queue?sim=V` 不对当场 426，闸表 43 → 44 条；
+   CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
+   改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
+   `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
+   第 81 次）。CI 第 80–90 次运行全绿，见 §3。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -118,7 +120,7 @@
    `sim-dev --replay 文件.wrpl` 查看。
 4. 本地验收入口见 §3，完成和待做事项见 §5、§8。重新构建 WASM 和联机客户端后再跑
    完整闸表。要 PostgreSQL 的测试用 `scripts/pg-local.sh` 在本机跑（2026-12-18 起，见 §3）。远端最近一次全绿到
-   `db7175b`（第 85 次运行；`6782e89` 是第 84 次；`48c1abb` 是第 83 次；`2b2ab32` 是第 82 次；`b4acf41` 是第 81 次；`5b32b81` 是第 80 次；`ae1f410` 是第 79 次运行；`fffb549` 是第 78 次运行；`72e74b1` 是第 77 次运行；`f8fbfa3` 是第 76 次运行；`f2eeca8` 是第 75 次运行；
+   `75b34ea`（第 90 次运行；`41aba3b` 是第 89 次；`6fb263f` 是第 88 次；`30f3f07` 是第 87 次；`61b0a82` 是第 86 次；`db7175b` 是第 85 次；`6782e89` 是第 84 次；`48c1abb` 是第 83 次；`2b2ab32` 是第 82 次；`b4acf41` 是第 81 次；`5b32b81` 是第 80 次；`ae1f410` 是第 79 次运行；`fffb549` 是第 78 次运行；`72e74b1` 是第 77 次运行；`f8fbfa3` 是第 76 次运行；`f2eeca8` 是第 75 次运行；
    `1fbad85` 是第 73 次运行；`43ad565` 是第 72 次运行；`0d0a616` 是第 70 次运行；
    第 74 次运行 `d831add` 红在 `worms` 一条新测试自己的 DATA RACE 上（`-race` 那一步，测试写法的毛病），下一刀修了、见 §3；
    `cea575a` 是第 69 次运行；`58ea016` 是第 68 次运行；`6e6f25f` 是第 67 次运行；`358dc22` 是第 66 次运行；`77d1f4c` 是第 64 次运行；`44acdc0` 是第 63 次运行；第 62 次运行 `796cf54` 红在 `hosts/battled` 一条 gRPC 收场的竞态上，和那次推送的改动无关，下一刀修了、见 §3；第 71 次运行 `dda5474` 红在 `hosts/battled` 一条 gRPC 硬停的死锁上（`-race` 那一步，偶发），和那次推送的改动无关，下一刀修了、见 §3；`03f91a1` 是第 61 次运行；`3af7545` 是第 60 次运行，43 条闸表第一次上 Ubuntu；`e961001` 是第 59 次运行；`a5d985b` 是第 58 次运行；`f201dae` 是第 57 次运行；`ac5e3d3` 是第 56 次运行；`dc05711` 是第 55 次运行；中间 `762a80e` 的第 54 次运行红在 `match-grace` 一条、第 55 次绿了，见 §3；`52f32aa` 是第 53 次运行；`37f513c` 是第 52 次运行；再上一刀 `8ba3f21` 是第 51 次运行；中间 `2702a85` 第 50 次运行红过一条测试的接线、`41c7a92` 的
@@ -484,6 +486,28 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-20（UTC；本机已是 12-21），`75b34ea`（gRPC 的 `ListRooms` 带 `load`）在 GitHub Actions 上全绿**
+  （7 个作业，第 90 次运行，run id 50696818775）：闸表作业 23:48:36→23:59:22Z（10 分 46 秒）；`go test` 那一步 matchd 194.0（多了两条假的
+  gRPC 服务端的测试，本机不到 1 秒；CI 上的数还是在 182–194 之间浮动）/ battled 62.6 / botworker 24.4 / taskqueue 18.5 秒；`-race` 那一步
+  worms 9.3 / battled 58.4 / taskqueue 19.6 / botworker 20.9 秒，没有报告；Windows 列 23:48:31→23:52:20Z、Apple 119 秒、wasm 34 秒、
+  Linux 99 秒、fmt + clippy 19 秒。
+- **2026-12-20（UTC；本机已是 12-21），`41aba3b`（几个局同时开在一个 battled 上的端到端测试）在 GitHub Actions 上全绿**
+  （7 个作业，第 89 次运行，run id 50696299290）：闸表作业 23:43:16→23:54:01Z（10 分 45 秒）；`go test` 那一步 matchd 188.9 / battled 60.2 /
+  botworker 24.2 / taskqueue 18.2 秒；`-race` 那一步 worms 8.9 / battled 57.4 / taskqueue 19.4 / botworker 20.2 秒，没有报告；Windows 列
+  23:43:08→23:45:54Z、Apple 111 秒、wasm 34 秒、Linux 122 秒、fmt + clippy 18 秒。matchd 比 86–88 次多了一条 10.7 秒（本机）的测试，
+  但 CI 上那几个数在 182–190 秒之间浮动，看不出来。
+- **2026-12-20（UTC；本机已是 12-21），`6fb263f`（几个局同时开、同时收的端到端测试）在 GitHub Actions 上全绿**
+  （7 个作业，第 88 次运行，run id 50695320829）：闸表作业 23:33:24→23:44:13Z（10 分 49 秒）；`go test` 那一步 matchd 189.6 / battled 63.4 /
+  botworker 22.2 / taskqueue 18.5 秒；`-race` 那一步 worms 9.3 / battled 59.5 / taskqueue 19.9 / botworker 21.1 秒，没有报告；Windows 列
+  23:33:20→23:37:41Z、Apple 129 秒、wasm 37 秒、Linux 144 秒、fmt + clippy 20 秒。
+- **2026-12-20（UTC；本机已是 12-21），`30f3f07`（战绩接口 `GET /v1/matches`）在 GitHub Actions 上全绿**
+  （7 个作业，第 87 次运行，run id 50693488657）：闸表作业 23:15:42→23:26:25Z（10 分 43 秒）；`go test` 那一步 matchd 182.7 / battled 62.6 /
+  botworker 25.3 / taskqueue 18.7 秒；`-race` 那一步 worms 9.6 / battled 59.2 / taskqueue 19.3 / botworker 21.2 秒，没有报告；Windows 列
+  23:15:37→23:18:22Z、Apple 144 秒、wasm 36 秒、Linux 118 秒、fmt + clippy 22 秒。
+- **2026-12-20（UTC；本机已是 12-21），`61b0a82`（交接）在 GitHub Actions 上全绿**
+  （7 个作业，第 86 次运行，run id 50692243060）：闸表作业 23:03:40→23:14:34Z（10 分 54 秒）；`go test` 那一步 matchd 186.4 / battled 63.6 /
+  botworker 27.8 / taskqueue 18.9 秒；`-race` 那一步 worms 9.2 / battled 60.0 / taskqueue 19.6 / botworker 21.6 秒，没有报告；Windows 列
+  23:03:36→23:07:11Z、Apple 122 秒、wasm 33 秒、Linux 74 秒、fmt + clippy 23 秒。
 - **2026-12-20（UTC；本机已是 12-21），`db7175b`（排队带上协议版本，闸表 43 → 44 条）在 GitHub Actions 上全绿**
   （7 个作业，第 85 次运行，run id 50690996704）：闸表作业 22:51:18→23:01:24Z（10 分 06 秒；闸表本身 22:56:48→23:01:22Z，4 分 34 秒，
   第 44 条 `match-bad-version` 在 Linux 上第一次跑）；`go test` 那一步 matchd 171.9 / battled 56.1 / botworker 20.1 / taskqueue 18.2 秒；
