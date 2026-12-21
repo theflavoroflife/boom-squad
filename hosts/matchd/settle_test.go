@@ -60,6 +60,10 @@ type chain struct {
 	// 回 200 和默认的正文（"started" / "settled"）。
 	answer func(path string, n int) (int, string)
 
+	// wornFor 非空时替身用它回答 `GET /v1/cosmetic/worn`（带着某个人的会话来问戴着什么）：回（码，正文）；
+	// 码是 0 回 200 和正文。空 = 回 200、什么都没戴。
+	wornFor func(session string) (int, string)
+
 	mu      sync.Mutex
 	starts  []map[string]string // 替身收到的每一次 /v1/battle/start
 	settles []map[string]string // 替身收到的每一次 /v1/battle/settle
@@ -194,6 +198,48 @@ func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *c
 func (c *chain) fakeApid(t *testing.T) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/v1/cosmetic/worn":
+				// 撮合器开局前带着那个人的会话来问（替身不查会话：是不是本人，真 apid 的事）。
+				code, body := http.StatusOK, ""
+				if c.wornFor != nil {
+					k, msg := c.wornFor(strings.TrimPrefix(r.Header.Get("Authorization"), "Session "))
+					code, body = http.StatusOK, msg
+					if k != 0 {
+						code = k
+					}
+				}
+				if code == http.StatusOK {
+					fmt.Fprint(w, body)
+				} else {
+					http.Error(w, body, code)
+				}
+			case "/v1/battle/roster":
+				// 名册 = 开局那一次 start 收到的席位和 worn，原样发回：`<席位> <账号> <id,id… 或 ->`。
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				battle := r.URL.Query().Get("battle")
+				for _, s := range c.starts {
+					if s["battle"] != battle {
+						continue
+					}
+					players, worn := strings.Split(s["players"], ","), strings.Split(s["worn"], ",")
+					for seat, who := range players {
+						look := "-"
+						if seat < len(worn) && worn[seat] != "" {
+							look = strings.ReplaceAll(worn[seat], ":", ",")
+						}
+						fmt.Fprintf(w, "%s %s %s\n", strconv.Itoa(seat), who, look)
+					}
+					return
+				}
+				http.Error(w, "no such battle", http.StatusNotFound)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
 		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Service "+c.service {
 			http.Error(w, "a service credential is required", http.StatusUnauthorized)
 			return
@@ -286,6 +332,8 @@ type playOutcome struct {
 	seat, tick int
 	winner     int
 	hash       string
+	battle     string // 排队的回答里带的对局号（`battle`）
+	roster     string // roomcli 向 apid 换来的名册，一行印下：`<席位>=<账号>:<id,id… 或 ->`，空格隔开
 }
 
 // playAs 和 `play` 一样，登录的名字由调用方给。它不碰 `t`、不写 `c`（除了读地址），
@@ -295,7 +343,7 @@ func (c *chain) playAs(name string) (playOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(c.dir, "roomcli"+c.exe),
-		"-wasm", c.wasm, "-match", c.match, "-gate", c.gated, "-signin", name, "-expect", "")
+		"-wasm", c.wasm, "-match", c.match, "-gate", c.gated, "-api", c.api, "-signin", name, "-expect", "")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return p, fmt.Errorf("roomcli %s: %w\n%s", name, err, out)
@@ -316,6 +364,13 @@ func (c *chain) playAs(name string) (playOutcome, error) {
 	}
 	if p.player, err = strconv.ParseUint(who[1], 10, 64); err != nil {
 		return p, err
+	}
+	if q := regexp.MustCompile(`client\s+queued as account \d+: room \d+ seat \d+ at \S+ battle (\S+)`).
+		FindStringSubmatch(text); q != nil {
+		p.battle = q[1]
+	}
+	if ro := regexp.MustCompile(`client\s+roster battle \S+: (.+)`).FindStringSubmatch(text); ro != nil {
+		p.roster = ro[1]
 	}
 	p.seat, _ = strconv.Atoi(fin[1])
 	p.tick, _ = strconv.Atoi(fin[2])

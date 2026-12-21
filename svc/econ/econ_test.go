@@ -135,7 +135,7 @@ func TestSettleOnce(t *testing.T) {
 	ctx := context.Background()
 	a, b := newPlayer(0), newPlayer(0)
 	battle := fmt.Sprintf("%s-%d", t.Name(), a)
-	if err := e.StartBattle(ctx, battle, []uint64{a, b, 0}); err != nil {
+	if err := e.StartBattle(ctx, battle, []uint64{a, b, 0}, nil); err != nil {
 		t.Fatal(err)
 	}
 	o := Outcome{BattleID: battle, WinnerSeat: 1, EndTick: 6931, FinalHash: "0x1"}
@@ -308,7 +308,7 @@ func TestSettleRates(t *testing.T) {
 	ctx := context.Background()
 	a, b := newPlayer(0), newPlayer(0)
 	pvp := fmt.Sprintf("%s-pvp-%d", t.Name(), a)
-	if err := e.StartBattle(ctx, pvp, []uint64{a, b}); err != nil {
+	if err := e.StartBattle(ctx, pvp, []uint64{a, b}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Settle(ctx, Outcome{BattleID: pvp, WinnerSeat: 0}); err != nil {
@@ -320,7 +320,7 @@ func TestSettleRates(t *testing.T) {
 		t.Fatalf("after a rated win: a=%+v b=%+v", pa, pb)
 	}
 	bot := fmt.Sprintf("%s-bot-%d", t.Name(), a)
-	if err := e.StartBattle(ctx, bot, []uint64{a, 0}); err != nil {
+	if err := e.StartBattle(ctx, bot, []uint64{a, 0}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Settle(ctx, Outcome{BattleID: bot, WinnerSeat: 0}); err != nil {

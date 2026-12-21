@@ -52,6 +52,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -166,7 +167,7 @@ func (l *launcher) seat(room uint64, seats []Seat) (*seating, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.human[seat] = Assignment{Room: room, Seat: seat, Ticket: t}
+		s.human[seat] = Assignment{Room: room, Seat: seat, Ticket: t, Battle: s.battle}
 		s.who = append(s.who, strconv.FormatUint(person.Account, 10))
 	}
 	return s, nil
@@ -179,10 +180,50 @@ func (l *launcher) record(s *seating, seats []Seat) error {
 	}
 	// 插不进去就不开这一局 —— 一局开了却没有记录，它的结果就无处可结算。
 	ids := make([]string, len(seats))
+	worn := make([]string, len(seats))
 	for i, p := range seats {
 		ids[i] = strconv.FormatUint(p.Account, 10)
+		worn[i] = l.wornOf(p)
 	}
-	return l.startBattle(s.battle, strings.Join(ids, ","))
+	return l.startBattle(s.battle, strings.Join(ids, ","), strings.Join(worn, ","))
+}
+
+// wornOf 是开局这一刻 `p` 戴着的装饰物（id 用 : 连起来；"" = 没戴、bot、或者 apid 没答上来）。
+// 带着那个人的会话问 apid（`GET /v1/cosmetic/worn`），和要票一样：matchd 自己不持有任何能替真人
+// 说话的凭据。答不上来不挡开局 —— 那一局就当他什么都没戴（对手眼里少一顶帽子，好过开不了局）。
+// 这一份在开局时定下来：之后再换的算下一局。
+func (l *launcher) wornOf(p Seat) string {
+	if p.Session == nil {
+		return ""
+	}
+	req, err := http.NewRequest(http.MethodGet, l.api+"/v1/cosmetic/worn", nil)
+	if err != nil {
+		logf("worn     account %d: %v", p.Account, err)
+		return ""
+	}
+	req.Header.Set("Authorization", "Session "+hex.EncodeToString(p.Session))
+	resp, err := gateDo(req)
+	if err != nil {
+		logf("worn     account %d: %v", p.Account, err)
+		return ""
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		logf("worn     account %d: %v", p.Account, err)
+		return ""
+	}
+	if resp.StatusCode != http.StatusOK {
+		logf("worn     account %d: %s %s", p.Account, resp.Status, strings.TrimSpace(string(body)))
+		return ""
+	}
+	var ids []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+		if id := strings.TrimSpace(line); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ":")
 }
 
 // open 是 `OpenFunc` 的真实现：要票、拉 roomd、等它的端口通了再返回。
@@ -314,10 +355,12 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 }
 
-// startBattle 告诉 apid 这一局开始了（`POST /v1/battle/start`，服务凭据）。
-func (l *launcher) startBattle(battle, players string) error {
-	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("%s/v1/battle/start?battle=%s&players=%s", l.api, battle, players), nil)
+// startBattle 告诉 apid 这一局开始了（`POST /v1/battle/start`，服务凭据）。`players` 是逗号隔开的
+// 账号（0 = bot），`worn` 和它一一对齐（每个席位戴着的 id 用 : 连，空 = 没戴）。经 `url.Values`
+// 拼，`:` 和 `,` 都转义掉，apid 那边 `Query()` 解回来还是原来的样子。
+func (l *launcher) startBattle(battle, players, worn string) error {
+	q := url.Values{"battle": {battle}, "players": {players}, "worn": {worn}}
+	req, err := http.NewRequest(http.MethodPost, l.api+"/v1/battle/start?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}
@@ -687,9 +730,10 @@ func validatedRules(path, wasm string) ([]byte, error) {
 
 // queue 是 `POST /v1/queue?account=N&sim=V`：一直等到被凑进一局。
 //
-// 回答是四行定长文本（`addr` / `room` / `seat` / `ticket`），不是 JSON：
-// 两个客户端（Go 的 roomcli、Rust 的 roomnet）各自要解它，而四行
-// `key value` 不需要任何一边多一个解析器。
+// 回答是五行定长文本（`addr` / `room` / `seat` / `ticket` / `battle`），不是 JSON：
+// 两个客户端（Go 的 roomcli、Rust 的 roomnet）各自要解它，而几行
+// `key value` 不需要任何一边多一个解析器。`battle` 是对局号，客户端拿它向 apid 换名册
+// （`GET /v1/battle/roster`）；老的撮合器不给这一行，客户端当作没有。
 //
 // `?sim=` 是客户端说的协议版本（OVERVIEW §16.1 "匹配按 sim_version 分桶"）：和这个宿主的不一样
 // 就当场回 426，不排 —— 排到了也只会在房间门口被 `Reject(VersionSkew)`，白等一趟；客户端拿到
@@ -773,8 +817,8 @@ func queue(w http.ResponseWriter, r *http.Request, m *Matcher, dev bool, gate st
 			return
 		}
 		a := res.a
-		fmt.Fprintf(w, "addr %s\nroom %d\nseat %d\nticket %s\n",
-			a.Addr, a.Room, a.Seat, hex.EncodeToString(a.Ticket))
+		fmt.Fprintf(w, "addr %s\nroom %d\nseat %d\nticket %s\nbattle %s\n",
+			a.Addr, a.Room, a.Seat, hex.EncodeToString(a.Ticket), a.Battle)
 	case <-r.Context().Done():
 		m.Leave(wt)
 		logf("queue    account %d left", account)

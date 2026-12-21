@@ -252,6 +252,15 @@ internal static class NetBridgeSmoke
                     Console.WriteLine("client   wearing {0} refused: {1}", toWear, e.Message);
                 }
             }
+            // 名册：排到时拿到的对局号换回来 —— 每个席位坐的是谁、开局那刻戴着什么。
+            if (session.Battle != null)
+            {
+                RosterSeat[] roster = client.Roster(session.Who.Session, session.Battle);
+                Console.WriteLine("client   roster {0} seats", roster.Length);
+                foreach (RosterSeat s in roster)
+                    Console.WriteLine("client   roster   seat {0} player {1} wears {2}", s.Seat, s.Player,
+                        s.Worn.Length == 0 ? "-" : string.Join(",", s.Worn));
+            }
             return 0;
         }
         catch (WireException e)

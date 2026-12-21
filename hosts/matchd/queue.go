@@ -14,6 +14,9 @@ type Assignment struct {
 	Room   uint64
 	Seat   int
 	Ticket []byte
+	// Battle 是这一局的对局号：客户端拿它向 apid 换名册（`GET /v1/battle/roster`，带自己的会话）——
+	// 对手是谁、戴着什么。对局号本来就是录像和结算用的那一个。
+	Battle string
 }
 
 // Seat 是一局里一个席位上的人。`Account == 0` = 这个席位填 bot。

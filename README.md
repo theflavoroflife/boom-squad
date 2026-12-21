@@ -477,7 +477,10 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 `Worn(session)`（`GET /v1/cosmetic/worn`，`string[]`：戴着的一览）、`Wear(session, id)`（`POST /v1/cosmetic/wear?id=…`，
 回戴上之后的一览）；非 200 都是 `GateRefusedException`，apid 的原话在里头。冒烟 `-api` 的最后打 `client   catalog N items`、
 一件一行、`client   bought …`，然后 `client   worn N ids…`（戴上之前）、`client   wearing ids…`（把刚买的那件戴上；
-没买成也没有已有的就打 `client   wearing nothing: nothing is owned`）。
+没买成也没有已有的就打 `client   wearing nothing: nothing is owned`）。名册的那条同日有了
+（`Roster(session, battle)`：`GET /v1/battle/roster?battle=…`，一席一行 `<席位> <账号> <id,id… | ->` 解析成
+`RosterSeat[]`；对局号在排队的回答里，`QueuedSeat.Battle` / `OnlineSession.Battle` 存着；不是自己的局 404 是
+`GateRefusedException`。冒烟在握手之前打 `client   roster N seats`、一席一行 `client   roster   seat 0 player 5 wears hat_party,grave_cross`）。
 
 放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
 终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长 / 帧的 tick 非降序
@@ -520,7 +523,7 @@ CS1061、把 `WormView` 当坐标传 → CS1503，四条红。不挡主线程的
 `TestCSharpAsyncBeginFailureIsReported` 对着一个没人听的 gate 要求几秒内以退出码 2 结束（不是等到 60 秒的
 Idle 兜底）；不起那条线程、吞掉后台线程上的异常两条变异红（`target/hv/mut-csharp.py`）—— 都是 State 停在
 Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpClientListsMatchesAndFetchesAReplay`（apid 的替身，
-只认带会话的 GET，核对四行输出和四条路径的顺序；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
+只认带会话的 GET，核对打出来的每一行和九条路径的顺序；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
 （真 apid + PG + 录像目录，录像的字节数和 battled 落盘的一样；CI 跑不到 —— Windows 列没有库、闸表作业没有 csc ——
 只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。放录像的一条：
 `TestCSharpClientPlaysARecordedReplay` —— C# 客户端在 battled 里打一局（替身 apid 给 battle id，battled 把
@@ -1846,15 +1849,16 @@ battled `/v1/rooms`）。验的是 `shutdown_test.go` 的 `TestMatchdHealthAnswe
 
 ### matchd 向 gated / apid 的请求带超时（2026-12-21 起）
 
-要票（`ticket`）、问会话是谁（`whoami`）、记一行开局（`startBattle`）这三类请求都走 `gateDo`：每一次最多等 5 秒
+要票（`ticket`）、问会话是谁（`whoami`）、记一行开局（`startBattle`）、问每个席位戴了什么（`wornOf`，2026-12-21 起）
+这四类请求都走 `gateDo`：每一次最多等 5 秒
 （`gateTimeout`，测试会把它调短）。原来用的是 `http.DefaultClient` —— 它没有超时，gated 收下请求不答的时候，
 开房的那个 goroutine 会一直卡着：排队的人等自己的超时（`-fill-after` 或者客户端的 deadline）拿到一个错，matchd 里
 却留下一个永远不回来的 goroutine 和一个登记着"正在开"的房间号。现在到点就是一个错，开房失败、排队的人拿到 503。
 `-battle` 那边的请求（`battle.go` 的 `battleClient`）从一开始就带 15 秒 / 探活 3 秒的上限，不在这里。
 
 验的是：`hosts/matchd/gate_test.go` 的 `TestAGateThatNeverAnswersDoesNotHangTheMatcher`（一个收下请求永远不答的
-HTTP 服务；三类请求各在 5 秒内拿到错；本机 0.3 秒）。变异 `target/hv/mut-gate-timeout.py` 一条红（换回
-`http.DefaultClient`：三类请求都"还在等一个不答的 gate"，15 秒）。
+HTTP 服务；四类请求各在 5 秒内回来；本机 0.3 秒）。变异 `target/hv/mut-gate-timeout.py` 一条红（换回
+`http.DefaultClient`：四类请求都"还在等一个不答的 gate"，20 秒）。
 **没验的**：超时之后 gated 其实把票签出来了（两边的状态对不上）没试过；真进程里 gated 卡死时排队的人拿到 503 这一段
 只有单元测试（`ticket` 回错 → `open` 回错 → 排队的人拿错），没有五个真进程的测试。
 
@@ -2246,10 +2250,14 @@ go run ./hosts/apid -db postgres://… -reconcile-every 10m -record-dir … -rec
 404 / 405 / 409 / 500，重复的幂等键回 200 `duplicate`），本机就跑；拆掉凭据比对、让重复开局
 不回 409、让结算出错不回 400、把 tick 或席位顺序报错，它都红。戴上 / 戴着的两条（`POST /v1/cosmetic/wear?id=`、
 `GET /v1/cosmetic/worn`，2026-12-21）也在同一张表里：少了 id 400、没有 / 不卖 404、存储坏了 500，
-玩家和 id 原样交给经济库（`WearCosmetic 5 hat_party` / `Worn 5`）。
+玩家和 id 原样交给经济库（`WearCosmetic 5 hat_party` / `Worn 5`）。名册的两条（2026-12-21）也在同一张表里：
+`POST /v1/battle/start` 多了 `worn=`（一席一项、一项里 id 用 `:` 连；少一项、多一项、id 带空格都是 400），`GET /v1/battle/roster?battle=`
+一席一行 `<席位> <账号> <id,id… | ->`（POST 405、对局号不对 400、不是自己的局 404、存储坏了 500）。变异
+`target/hv/mut-apid-roster.py` 三条全红（不查是不是这一局的人、id 不查格式、`worn` 丢了不交给经济库）。
 
 **对局结算**（OVERVIEW §17.9）：`matchd -api URL` 开局前在 apid 插一行
-`battle_record`（`running`），并把 `-battle-id` / `-settle` 交给房间；房间收场后把
+`battle_record`（`running`，2026-12-21 起连每个席位**开局那刻戴着什么**一起记 —— `worn`，见下面「装饰物」），
+并把 `-battle-id` / `-settle` 交给房间；房间收场后把
 事实（谁赢了、第几 tick、终局哈希）POST 给 apid，失败退避重试。结算事务的第一句是
 `UPDATE battle_record SET status = 'settled' WHERE status = 'running'` —— 只会成功一次，
 所以重试安全；发金币（赢 30、输 / 平 10、bot 不拿）和写流水在同一个事务里。
@@ -2277,6 +2285,11 @@ roomd + bot-seat + roomcli 五个真进程打完一局。`TestMatchSettlesThroug
 的替身当 apid，核对开局之前正好一次 `/v1/battle/start`（`players=<登录的人>,0`）、收场之后
 正好一次 `/v1/battle/settle`（battle id 相同，赢家和 tick 是房间的，终局哈希和客户端独立算
 出来的一样）—— 本机和 CI 都跑，拆掉 roomd 的上报、matchd 的开局记录、或把哈希报错，它都红。
+名册那一段（2026-12-21）是 `hosts/matchd/roster_test.go` 两条：`TestMatchCarriesWhatEachSeatWore`（替身 apid
+记下开局前 matchd 替每个席位问的 `GET /v1/cosmetic/worn` 和 `POST /v1/battle/start?…&worn=hat_party:grave_cross,`，
+排队的回答里带 `battle`，roomcli 打出 `client   roster battle …: 0=<账号>:hat_party,grave_cross 1=0:-`）和
+`TestAMissingWornAnswerDoesNotBlockTheMatch`（替身回 500：matchd 日志里一行 `worn     account N: …`、`worn=` 是空的、
+名册照拿、局照打）。
 `TestSettlementReachesTheDatabase` 换成真的 apid + PostgreSQL（gated 也连这个库），再去库里看
 那一行 'settled'、赢家的金币和一条流水 —— 要 PG（CI，本机 `scripts/pg-local.sh`）。
 `TestBattledSettlementReachesTheDatabase`（2026-12-21）把同一条链路换成 battled（gated + apid +
@@ -2339,7 +2352,10 @@ C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matc
 冒烟接着打 `client   worn 1 hat_party`、把刚买的那件戴上 `client   wearing hat_party grave_cross`，替身 apid 记下
 `GET /v1/cosmetic/worn?` 和 `POST /v1/cosmetic/wear?id=grave_cross`；真 apid 那条是新账号买不起 → `client   worn 0`、
 `client   wearing nothing: nothing is owned`）。变异 `target/hv/mut-csharp-wear.py` 两条全红（戴已有的而不是刚买的、
-`Worn` 回空）。
+`Worn` 回空）。名册的那条（`GateClient.Roster`：冒烟打 `client   roster 2 seats`、`client   roster   seat 0 player N wears hat_party,grave_cross`、
+`seat 1 player 0 wears -`，替身 apid 记下第九条路径 `/v1/battle/roster?battle=b…`；真 apid 那条里 matchd 真的替这个账号问了
+`/v1/cosmetic/worn`、`worn=` 真的进了库、名册真的是 apid 从库里读出来的）变异 `target/hv/mut-csharp-roster.py` 两条全红
+（排队的回答里不读 `battle`、戴着的打成 `-`）。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
 `.wrpl`（`sim-dev --replay`、`roomcli -replay`、C# 的 `ReplayPlayer` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
@@ -2437,6 +2453,7 @@ curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/catalog
 curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127.0.0.1:7960/v1/cosmetic/buy?id=hat_party'
 curl -X POST -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/cosmetic/wear?id=hat_party'  # 戴上，回戴着的一览
 curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetic/worn                       # 一行一个 id
+curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?battle=b1797831654-1-8279bdc0873a'  # 这一局每个席位开局时戴的
 ```
 
 - id 表在 `content/cosmetics.txt`（一行一个），**行号就是 bit 下标**；拥有什么存成
@@ -2456,8 +2473,15 @@ curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetic/worn      
 - 价钱在 `svc/econ/cosmetic.go` 的 `CosmeticPrices`（金币）；表里有、价钱表里没有的 id
   是"不卖"（活动送的）。买的形状和 `Purchase` 一样：幂等闸门第一句、条件 UPDATE 扣金币、
   同一个事务里置位；已经有了就在扣钱**之前**拒（409）
-- 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子 → 戴上**（戴上之后
-  房间里 / 对手眼里还看不见 —— 那是 M6 的 UI）
+- **带进房间**（2026-12-21）：matchd 开局前替每个席位问一次 apid `GET /v1/cosmetic/worn`（带那个席位的会话，
+  5 秒上限；拿不到就记一行日志、当作没戴 —— 不挡开局），`POST /v1/battle/start` 多一个 `worn=`（一席一项、
+  一项里 id 用 `:` 连，席位之间 `,`），存进 `battle_record.worn`（`TEXT[]`，迁移 `009_battle_worn.sql`）——
+  存的是**开局那刻**戴的，局中换了也不变。`GET /v1/battle/roster?battle=ID` 一席一行 `<席位> <账号> <id,id… | ->`，
+  只有打过这一局的人拿得到（和录像同一条规则：不是自己的局 404 `no such battle`）。排队的回答多了第五行
+  `battle <id>`，客户端拿它换名册：roomcli 打 `client   roster battle …: 0=5:hat_party,grave_cross 1=0:-`，
+  `sim-dev --match` 打 `-- seat 0: player 5 wears hat_party, grave_cross`，C# 是 `GateClient.Roster`。bot 的席位
+  账号是 0、戴着 `-`。画在对手身上是 M6 的 UI，还没做
+- 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子 → 戴上 → 下一局里对手看得到**
 
 ### 窗口里看账号（`sim-dev --match --name --api`）
 
@@ -2471,6 +2495,15 @@ curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetic/worn      
 它的测试起一个假的 apid（本机 TCP），验三个接口都读进来、每次都带着会话。
 `dev-match.sh` 里没有 apid，所以用它排队时窗口会打那行"账号服务连不上"；要看账号和
 商城真的工作，起本地 PG（`scripts/pg-local.sh up`）再起 `apid -db … -gate http://127.0.0.1:7900`。
+
+排到之后、进房之前，`sim-dev --match` 还拿排队的回答里的对局号（第五行 `battle`）向 apid 换一次名册
+（`roomnet::roster`：`GET /v1/battle/roster?battle=…`，带会话，5 秒），一席一行 `-- seat 0: player 5 wears hat_party, grave_cross`
+（中文 `-- 席位 0：账号 5 戴着 hat_party、grave_cross`；没戴的席位是 `wears -`，bot 的席位账号是 0）；拿不到就打
+`-- roster b… unavailable: …`，照样进房。`roster` 的测试起一个假的 apid，验路径和会话都带对、一席一行解析成
+`RosterSeat`、404 是带原文的错；`shop::roster` 的测试核对中英文两份文案（`roster_says_who_sits_where_wearing_what`）。
+本机跑过 `target/hv/roster-e2e.sh`（2026-12-21）：真 gated + apid + matchd，戴上 `hat_party` / `grave_cross` 排一局，
+roomcli 打 `client   roster battle …: 0=1:hat_party,grave_cross 1=0:-`，`sim-dev --lang zh --match` 打出上面那两行，
+`curl` 问同一局是 `0 1 hat_party,grave_cross` / `1 0 -`，别人的会话 404、对局号带 `/` 的 400，matchd 日志里没有 `worn` 的错。
 
 ### 开发窗口里看商城、买东西、戴上（`sim-dev --shop` / `--buy ID` / `--wear ID`，2026-12-21）
 

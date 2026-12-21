@@ -27,9 +27,11 @@ type fakeEcon struct {
 	settled   bool  // Settle 没有错时回它
 	starts    []string
 	players   [][]uint64
+	wornOf    [][]string // 每次 StartBattle 收到的每个席位戴着的（和 players 对齐）
 	outcomes  []econ.Outcome
 	matches   []econ.MatchRecord  // Matches 回的战绩
 	seats     map[string][]uint64 // 每一局里坐了谁（BattlePlayers 回的；没有的局 = 不认识）
+	worn      map[string][]string // 每一局每个席位戴着什么（BattleRoster 回的；没有的局 = 每个席位都空）
 	calls     []string            // 其余接口，"Wallet 5" 这样
 	pingDelay time.Duration       // Ping 先把它拖满（探活不许跟着一起等）
 }
@@ -63,9 +65,10 @@ func (f *fakeEcon) GrantIAP(ctx context.Context, player uint64, gems int64, orde
 	return wallet, f.err
 }
 
-func (f *fakeEcon) StartBattle(ctx context.Context, battle string, players []uint64) error {
+func (f *fakeEcon) StartBattle(ctx context.Context, battle string, players []uint64, worn []string) error {
 	f.starts = append(f.starts, battle)
 	f.players = append(f.players, players)
+	f.wornOf = append(f.wornOf, worn)
 	return f.err
 }
 
@@ -110,6 +113,22 @@ func (f *fakeEcon) BattlePlayers(ctx context.Context, battle string) ([]uint64, 
 		return p, nil
 	}
 	return nil, econ.ErrNoSuchBattle
+}
+
+func (f *fakeEcon) BattleRoster(ctx context.Context, battle string) ([]uint64, []string, error) {
+	f.calls = append(f.calls, "BattleRoster "+battle)
+	if f.err != nil {
+		return nil, nil, f.err
+	}
+	p, ok := f.seats[battle]
+	if !ok {
+		return nil, nil, econ.ErrNoSuchBattle
+	}
+	w := append([]string(nil), f.worn[battle]...)
+	for len(w) < len(p) {
+		w = append(w, "")
+	}
+	return p, w, f.err
 }
 
 // 四个会话：玩家 5、被门拒了的、门后面没有应答的、没打过这一局的玩家 7。
@@ -214,7 +233,12 @@ func TestBattleStartAnswers(t *testing.T) {
 		{"a negative id is not an id", "POST", "/v1/battle/start?battle=b1&players=-1", serviceAuth, "", nil, false, 400, "players is a comma-separated list of player ids (0 = bot)"},
 		{"players is required", "POST", "/v1/battle/start?battle=b1", serviceAuth, "", nil, false, 400, "players is a comma-separated list of player ids (0 = bot)"},
 		{"battle is required", "POST", "/v1/battle/start?players=5,0", serviceAuth, "", nil, false, 400, "battle and players are required"},
+		{"worn has more entries than seats", "POST", "/v1/battle/start?battle=b1&players=5,0&worn=hat_party,,x", serviceAuth, "", nil, false, 400,
+			"worn is one entry per seat: cosmetic ids joined by :"},
+		{"a worn entry is not ids", "POST", "/v1/battle/start?battle=b1&players=5,0&worn=hat%20party", serviceAuth, "", nil, false, 400,
+			"worn is one entry per seat: cosmetic ids joined by :"},
 		{"started", "POST", "/v1/battle/start?battle=b1&players=5,0", serviceAuth, "", nil, false, 200, "started"},
+		{"started with what each seat wore", "POST", "/v1/battle/start?battle=b1&players=5,0&worn=hat_party:grave_cross,", serviceAuth, "", nil, false, 200, "started"},
 		{"a second start of the same battle", "POST", "/v1/battle/start?battle=b1&players=5,0", serviceAuth, "", econ.ErrAlreadyStarted, false, 409, "battle already started"},
 		{"storage failure", "POST", "/v1/battle/start?battle=b1&players=5,0", serviceAuth, "", errors.New("boom"), false, 500, "internal error"},
 	}, true, true)
@@ -223,19 +247,26 @@ func TestBattleStartAnswers(t *testing.T) {
 	}, false, true)
 }
 
-// 解析出来的参数原样交给经济库：battle id 和每个席位上的号码（0 = bot）。
+// 解析出来的参数原样交给经济库：battle id、每个席位上的号码（0 = bot）和每个席位戴着什么
+// （`worn=`：一个席位一条、id 用 `+` 连；不给的话每个席位都是空的 —— 老的撮合器）。
 func TestBattleStartHandsThePlayersToEcon(t *testing.T) {
 	f := &fakeEcon{}
 	srv := newAPI(t, f, true, true)
 	if code, body := do(t, srv, "POST", "/v1/battle/start?battle=b1&players=5,0,7", serviceAuth, ""); code != 200 || body != "started" {
 		t.Fatalf("got %d %q", code, body)
 	}
-	if len(f.starts) != 1 || f.starts[0] != "b1" {
-		t.Fatalf("econ was asked to start %v, want [b1]", f.starts)
+	if code, body := do(t, srv, "POST", "/v1/battle/start?battle=b2&players=5,0&worn=hat_party:grave_cross,", serviceAuth, ""); code != 200 || body != "started" {
+		t.Fatalf("with worn: got %d %q", code, body)
 	}
-	want := [][]uint64{{5, 0, 7}}
+	if fmt.Sprint(f.starts) != "[b1 b2]" {
+		t.Fatalf("econ was asked to start %v, want [b1 b2]", f.starts)
+	}
+	want := [][]uint64{{5, 0, 7}, {5, 0}}
 	if fmt.Sprint(f.players) != fmt.Sprint(want) {
 		t.Fatalf("econ got players %v, want %v", f.players, want)
+	}
+	if fmt.Sprint(f.wornOf) != fmt.Sprint([][]string{{"", "", ""}, {"hat_party:grave_cross", ""}}) {
+		t.Fatalf("econ got worn %q, want one empty entry per seat, then the ids given", f.wornOf)
 	}
 	if len(f.calls) != 0 {
 		t.Fatalf("start touched the wallet endpoints: %v", f.calls)
@@ -327,6 +358,11 @@ func TestSessionEndpointsAnswers(t *testing.T) {
 		{"cosmetic: no such cosmetic to wear", "POST", "/v1/cosmetic/wear?id=nope", session, "", econ.ErrNoSuchCosmetic, false, 404, "no such cosmetic"},
 		{"cosmetic: wear storage failure", "POST", "/v1/cosmetic/wear?id=hat_party", session, "", errors.New("boom"), false, 500, "internal error"},
 		{"cosmetic worn", "POST", "/v1/cosmetic/wear?id=hat_party", session, "", nil, false, 200, "hat_party"},
+
+		{"roster is GET only", "POST", "/v1/battle/roster?battle=b1", session, "", nil, false, 405, "GET only"},
+		{"roster: the id must be safe", "GET", "/v1/battle/roster?battle=a%2Fb", session, "", nil, false, 400, "battle must be 1..64 letters, digits, _ or -"},
+		{"roster of a battle that never was", "GET", "/v1/battle/roster?battle=b1", session, "", nil, false, 404, "no such battle"},
+		{"roster storage failure", "GET", "/v1/battle/roster?battle=b1", session, "", errors.New("boom"), false, 500, "internal error"},
 	}, true, true)
 	runRows(t, []row{
 		{"dev iap is off by default", "POST", "/v1/dev/iap?gems=50&order=o1", session, "", nil, false, 403, "dev IAP is off (apid -allow-dev-iap)"},

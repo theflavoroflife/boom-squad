@@ -205,6 +205,7 @@ type resultMsg struct {
 	Room    uint64 `json:"room,omitempty"`
 	Seat    int    `json:"seat,omitempty"`
 	Ticket  string `json:"ticket,omitempty"`
+	Battle  string `json:"battle,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
@@ -228,7 +229,7 @@ func (b *redisMailbox) Send(account uint64, r result) error {
 	if r.err != nil {
 		m.Error = r.err.Error()
 	} else {
-		m.Addr, m.Room, m.Seat, m.Ticket = r.a.Addr, r.a.Room, r.a.Seat, hex.EncodeToString(r.a.Ticket)
+		m.Addr, m.Room, m.Seat, m.Ticket, m.Battle = r.a.Addr, r.a.Room, r.a.Seat, hex.EncodeToString(r.a.Ticket), r.a.Battle
 	}
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -265,7 +266,7 @@ func (b *redisMailbox) Receive() ([]delivery, error) {
 				r.err = errors.New(m.Error)
 			} else {
 				ticket, _ := hex.DecodeString(m.Ticket)
-				r.a = Assignment{Addr: m.Addr, Room: m.Room, Seat: m.Seat, Ticket: ticket}
+				r.a = Assignment{Addr: m.Addr, Room: m.Room, Seat: m.Seat, Ticket: ticket, Battle: m.Battle}
 			}
 			out = append(out, delivery{account: m.Account, r: r})
 		}

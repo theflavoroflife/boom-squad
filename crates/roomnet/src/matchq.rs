@@ -5,7 +5,8 @@
 //! 会把那句话变成假的。
 //!
 //! 它能这么小，是因为它只需要和**一个**服务端说话，而那个服务端的回答
-//! 是四行定长文本（`hosts/matchd` 的 `queue`）。没有 chunked、没有
+//! 是几行定长文本（`hosts/matchd` 的 `queue`：`addr` / `room` / `seat` / `ticket`，
+//! 新的撮合器还多一行 `battle`）。没有 chunked、没有
 //! keep-alive、没有重定向、没有 TLS —— 遇到任何一样都是一次响亮的错误，
 //! 而不是一次猜测。
 
@@ -17,13 +18,23 @@ use sim::golden;
 
 use crate::wire::{NetError, NetResult};
 
-/// 排队排到的东西：去哪、哪个房间、哪个席位、拿什么票。
+/// 排队排到的东西：去哪、哪个房间、哪个席位、拿什么票、哪一局。
 #[derive(Clone, Debug)]
 pub struct Queued {
     pub addr: String,
     pub room: u64,
     pub seat: u8,
     pub ticket: Vec<u8>,
+    /// 对局号：拿它向 apid 换名册（[`roster`]）。老的撮合器不给这一行时是空的。
+    pub battle: String,
+}
+
+/// 一局的名册里的一行（[`roster`]）：哪个席位、坐的是谁（0 = bot）、开局那刻戴着的装饰物。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterSeat {
+    pub seat: u8,
+    pub player: u64,
+    pub worn: Vec<String>,
 }
 
 /// 排队等一局的上限。撮合器等不到人会填 bot（`matchd -fill-after`，默认
@@ -297,6 +308,52 @@ fn id_lines(api: &str, path: &str, status: u16, body: &str) -> NetResult<Vec<Str
         .collect())
 }
 
+/// 拿一局的名册：`GET /v1/battle/roster?battle=<battle>`，带会话 —— 每个席位坐的是谁、开局那刻
+/// 戴着什么（`<席位> <账号> <id,id… 或 ->`，一行一个席位）。不是自己打过的局、或者没有这一局，
+/// apid 回 404 —— 这里是带原文的错。对局号在排队那一次的回答里（[`Queued::battle`]）。
+pub fn roster(api: &str, session: &[u8], battle: &str) -> NetResult<Vec<RosterSeat>> {
+    let path = format!("/v1/battle/roster?battle={battle}");
+    let (status, body) = request(
+        "GET",
+        api,
+        &path,
+        Some(&format!("Session {}", hex(session))),
+        "",
+        Duration::from_secs(5),
+    )?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "{api}{path} answered {status}: {}",
+            body.trim()
+        )));
+    }
+    let bad = |line: &str| NetError::Protocol(format!("the roster has a bad line {line:?}"));
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let mut f = line.split(' ');
+            let (seat, player, worn) = (
+                f.next().ok_or_else(|| bad(line))?,
+                f.next().ok_or_else(|| bad(line))?,
+                f.next().ok_or_else(|| bad(line))?,
+            );
+            Ok(RosterSeat {
+                seat: seat.parse().map_err(|_| bad(line))?,
+                player: player.parse().map_err(|_| bad(line))?,
+                worn: if worn == "-" {
+                    Vec::new()
+                } else {
+                    worn.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                },
+            })
+        })
+        .collect()
+}
+
 /// 拿一局的录像：`GET /v1/replay?battle=<battle>`，`.wrpl` 的字节原样（二进制，不走文本）。
 /// 不是自己打过的局、或者没有这一局，apid 回 404 —— 这里是带原文的错。
 pub fn fetch_replay(api: &str, session: &[u8], battle: &str) -> NetResult<Vec<u8>> {
@@ -388,12 +445,14 @@ fn hex(b: &[u8]) -> String {
 fn parse(body: &str) -> NetResult<Queued> {
     let bad = |what: &str| NetError::Protocol(format!("the queue answer has a bad {what}"));
     let (mut addr, mut room, mut seat, mut ticket) = (None, None, None, None);
+    let mut battle = String::new();
     for line in body.lines() {
         match line.split_once(' ') {
             Some(("addr", v)) => addr = Some(v.to_string()),
             Some(("room", v)) => room = Some(v.parse().map_err(|_| bad("room"))?),
             Some(("seat", v)) => seat = Some(v.parse().map_err(|_| bad("seat"))?),
             Some(("ticket", v)) => ticket = Some(unhex(v).ok_or_else(|| bad("ticket"))?),
+            Some(("battle", v)) => battle = v.trim().to_string(),
             _ => {}
         }
     }
@@ -402,6 +461,7 @@ fn parse(body: &str) -> NetResult<Queued> {
         room: room.ok_or_else(|| bad("room (missing)"))?,
         seat: seat.ok_or_else(|| bad("seat (missing)"))?,
         ticket: ticket.ok_or_else(|| bad("ticket (missing)"))?,
+        battle,
     })
 }
 
@@ -421,10 +481,99 @@ mod tests {
 
     #[test]
     fn a_full_answer_parses() {
-        let q = parse("addr 127.0.0.1:7841\nroom 3\nseat 1\nticket 00ff10\n").unwrap();
+        let q =
+            parse("addr 127.0.0.1:7841\nroom 3\nseat 1\nticket 00ff10\nbattle b1-3-abc\n").unwrap();
         assert_eq!(q.addr, "127.0.0.1:7841");
         assert_eq!((q.room, q.seat), (3, 1));
         assert_eq!(q.ticket, vec![0x00, 0xff, 0x10]);
+        assert_eq!(q.battle, "b1-3-abc");
+    }
+
+    /// 老的撮合器不带 `battle` 行：照样排得到，只是没有对局号（不换名册）。
+    #[test]
+    fn an_answer_without_a_battle_still_parses() {
+        assert_eq!(
+            parse("addr a\nroom 1\nseat 0\nticket 00\n").unwrap().battle,
+            ""
+        );
+    }
+
+    /// `roster` 是 `GET /v1/battle/roster?battle=…`，带会话：一行一个席位 `<席位> <账号> <id,id… 或 ->`，
+    /// `-` 读成什么都没戴；不是自己打过的局（404）是带原文的错。
+    #[test]
+    fn roster_reads_each_seat_or_the_refusal() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in [
+                (
+                    "200 OK",
+                    "0 5 hat_party,grave_cross\n1 0 -\n2 9 skin_gold\n",
+                ),
+                ("404 Not Found", "no such battle\n"),
+            ] {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                seen.push(first.trim().to_string());
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.starts_with("Authorization:") {
+                        seen.push(h.trim().to_string());
+                    }
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    c,
+                    "HTTP/1.0 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let base = format!("http://{addr}");
+        assert_eq!(
+            roster(&base, &[0xab, 0x01], "b-1").unwrap(),
+            vec![
+                RosterSeat {
+                    seat: 0,
+                    player: 5,
+                    worn: vec!["hat_party".into(), "grave_cross".into()],
+                },
+                RosterSeat {
+                    seat: 1,
+                    player: 0,
+                    worn: Vec::new(),
+                },
+                RosterSeat {
+                    seat: 2,
+                    player: 9,
+                    worn: vec!["skin_gold".into()],
+                },
+            ]
+        );
+        let err = roster(&base, &[0xab, 0x01], "b-2").unwrap_err();
+        assert!(
+            matches!(&err, NetError::Protocol(m) if m.contains("/v1/battle/roster?battle=b-2") && m.contains("404") && m.contains("no such battle")),
+            "{err:?}"
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "GET /v1/battle/roster?battle=b-1 HTTP/1.0",
+                "Authorization: Session ab01",
+                "GET /v1/battle/roster?battle=b-2 HTTP/1.0",
+                "Authorization: Session ab01",
+            ]
+        );
     }
 
     /// 排队的请求带上自己的协议版本（`?sim=`）：撮合器拿它和宿主的版本比，不一样当场回 426，

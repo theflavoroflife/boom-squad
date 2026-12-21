@@ -11,13 +11,23 @@ namespace BoomSquad
         public byte[] Session;
     }
 
-    // 排队拿到的四样：和 `-addr / -room / -seat / -ticket` 一一对应，后面的一切只知道这四样。
+    // 排队拿到的四样：和 `-addr / -room / -seat / -ticket` 一一对应，后面的一切只知道这四样；外加对局号。
     public struct QueuedSeat
     {
         public string Addr;
         public ulong Room;
         public byte Seat;
         public byte[] Ticket;
+        // 对局号：拿它向 apid 换名册（`Roster`）。老的撮合器不给这一行时是 null。
+        public string Battle;
+    }
+
+    // 一局的名册里的一席（`Roster`）：哪个席位、坐的是谁（0 = bot）、开局那刻戴着什么。
+    public struct RosterSeat
+    {
+        public byte Seat;
+        public ulong Player;
+        public string[] Worn;   // 没戴是空的
     }
 
     // gated / matchd / apid 回了非 200：登录被拒、重复排队、房间没开起来、要的录像不是自己的。这是"这个客户端
@@ -111,7 +121,7 @@ namespace BoomSquad
             return s;
         }
 
-        // 带会话排队，一直等到被凑进一局：`POST {match}/v1/queue`，回 "addr/room/seat/ticket" 四行。
+        // 带会话排队，一直等到被凑进一局：`POST {match}/v1/queue`，回 "addr/room/seat/ticket/battle" 几行（老的撮合器没有 battle）。
         public QueuedSeat Queue(byte[] session)
         {
             // ?sim= 是客户端说的协议版本：matchd 发现和自己的不一样当场回 426（该去更新），不排到房间门口才被拒。
@@ -139,6 +149,9 @@ namespace BoomSquad
                     case "ticket":
                         q.Ticket = Wire.Unhex(kv[1]);
                         haveTicket = true;
+                        break;
+                    case "battle":
+                        q.Battle = kv[1];
                         break;
                 }
             }
@@ -207,6 +220,31 @@ namespace BoomSquad
         {
             NeedApi();
             return Get(api + "/v1/replay?battle=" + Uri.EscapeDataString(battle), Session(session), TimeSpan.FromSeconds(60));
+        }
+
+        // 一局的名册：`GET {api}/v1/battle/roster?battle=ID`，带会话，一席一行 `<席位> <账号> <id,id… | ->`。只有打过
+        // 这一局的人拿得到：不是自己的局（或者没有这一局）apid 回 404，这里是 GateRefusedException、正文原样带上。
+        // 对局号在排队的回答里（`QueuedSeat.Battle`）。排到之后、握手之前问它，对手戴的帽子就有得画。
+        public RosterSeat[] Roster(byte[] session, string battle)
+        {
+            NeedApi();
+            string body = Text(Get(api + "/v1/battle/roster?battle=" + Uri.EscapeDataString(battle), Session(session), TimeSpan.FromSeconds(30)));
+            var list = new System.Collections.Generic.List<RosterSeat>();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string raw in body.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+                string[] f = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                byte seat;
+                ulong player;
+                if (f.Length != 3 || !byte.TryParse(f[0], System.Globalization.NumberStyles.Integer, inv, out seat) ||
+                    !ulong.TryParse(f[1], System.Globalization.NumberStyles.Integer, inv, out player))
+                    throw new WireException("a roster line does not parse: \"" + line + "\"");
+                list.Add(new RosterSeat { Seat = seat, Player = player, Worn = f[2] == "-" ? new string[0] : f[2].Split(',') });
+            }
+            return list.ToArray();
         }
 
         // 商城目录：`GET {api}/v1/catalog`，带会话，一行一件 `id price owned`（服务端按 id 排好）。行解析不了是 WireException。
@@ -297,7 +335,7 @@ namespace BoomSquad
         void NeedApi()
         {
             if (api == null)
-                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay / catalog / buy / worn / wear need it");
+                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay / catalog / buy / worn / wear / roster need it");
         }
 
         // 一条空正文的 POST。非 200 回 GateRefusedException，正文原样带上。

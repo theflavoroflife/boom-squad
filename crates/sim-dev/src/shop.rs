@@ -1,4 +1,5 @@
-//! 商城：看目录（`--shop`）、买一件（`--buy ID`）、戴上一件已有的（`--wear ID`）。
+//! 商城：看目录（`--shop`）、买一件（`--buy ID`）、戴上一件已有的（`--wear ID`）；
+//! 还有排到一局之后打出来的名册（[`roster`]）。
 //!
 //! 开发窗口里**能看能买**，但不是商店界面：minifb 的软画布没有字体，目录打在
 //! 控制台上，一件一行。三个都不开窗口、都不打局 —— 登录之后问经济服务
@@ -82,13 +83,37 @@ fn list(lang: Lang, api: &str, items: &[roomnet::ShopItem], coins: i64, worn: &[
     out
 }
 
-/// 戴着的一览：一行，按语言用逗号 / 顿号隔开。
-fn wearing(lang: Lang, ids: &[String]) -> String {
+/// 名册：一席一行 —— 席位号、坐的是谁（0 = bot）、开局那刻戴着的（按语言用逗号 / 顿号隔开，没戴是 `-`）。
+/// 排到之后 [`roomnet::roster`] 拿来的，打在控制台上：对手戴着什么，这里是唯一看得见的地方。
+pub fn roster(lang: Lang, seats: &[roomnet::RosterSeat]) -> String {
+    let mut out = String::new();
+    for s in seats {
+        let worn = if s.worn.is_empty() {
+            "-".to_string()
+        } else {
+            joined(lang, &s.worn)
+        };
+        out.push_str(&fmtn(
+            Msg::DevRosterSeat.get(lang),
+            &[&s.seat.to_string(), &s.player.to_string(), &worn],
+        ));
+        out.push('\n');
+    }
+    out
+}
+
+/// 几个 id 按语言拼成一行：英文逗号、中文顿号。
+fn joined(lang: Lang, ids: &[String]) -> String {
     let sep = match lang {
         Lang::En => ", ",
         Lang::Zh => "、",
     };
-    fmt1(Msg::DevWearing.get(lang), &ids.join(sep))
+    ids.join(sep)
+}
+
+/// 戴着的一览：一行，按语言用逗号 / 顿号隔开。
+fn wearing(lang: Lang, ids: &[String]) -> String {
+    fmt1(Msg::DevWearing.get(lang), &joined(lang, ids))
 }
 
 fn bought(lang: Lang, id: &str, w: &roomnet::Wallet) -> String {
@@ -155,6 +180,31 @@ mod tests {
         let ids = ["hat_party".to_string(), "grave_cross".to_string()];
         assert_eq!(wearing(Lang::En, &ids), "-- wearing hat_party, grave_cross");
         assert_eq!(wearing(Lang::Zh, &ids), "-- 戴着 hat_party、grave_cross");
+    }
+
+    /// 排到之后打出的名册：一席一行，没戴的席位是 `-`，bot 的席位账号是 0。
+    #[test]
+    fn roster_says_who_sits_where_wearing_what() {
+        let seats = [
+            roomnet::RosterSeat {
+                seat: 0,
+                player: 5,
+                worn: vec!["hat_party".into(), "grave_cross".into()],
+            },
+            roomnet::RosterSeat {
+                seat: 1,
+                player: 0,
+                worn: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            roster(Lang::En, &seats),
+            "-- seat 0: player 5 wears hat_party, grave_cross\n-- seat 1: player 0 wears -\n"
+        );
+        assert_eq!(
+            roster(Lang::Zh, &seats),
+            "-- 席位 0：账号 5 戴着 hat_party、grave_cross\n-- 席位 1：账号 0 戴着 -\n"
+        );
     }
 
     /// 买完打出的是买完之后的钱包。

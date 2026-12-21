@@ -263,7 +263,8 @@ struct Args {
     /// `--islands`：热座用岛屿地图（有水）。
     islands: bool,
     /// `--api`：经济服务（`apid`）。`--match --name` 时登录之后问它钱包和等级分，
-    /// 一局打完再问一次，打出差值。连不上就不看，照样打。
+    /// 排到之后再拿这一局的名册（每个席位坐的是谁、戴着什么），一局打完再问一次
+    /// 钱包和等级分、打出差值。连不上就不看，照样打。
     api: String,
     /// `--shop`：登录之后打出商城目录（不打局）。
     shop: bool,
@@ -493,7 +494,23 @@ fn main() -> ExitCode {
         };
         println!("{}", fmt1(Msg::DevQueueing.get(a.lang), url));
         return match roomnet::queue(url, &who) {
-            Ok(q) => online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket), acct),
+            Ok(q) => {
+                // 排到了：拿对局号换名册（对手是谁、戴着什么）。换不到不挡打局。
+                if let (roomnet::Who::Session(session), false) = (&who, q.battle.is_empty()) {
+                    match roomnet::roster(&a.api, session, &q.battle) {
+                        Ok(seats) => print!("{}", shop::roster(a.lang, &seats)),
+                        Err(e) => println!(
+                            "{}",
+                            fmt2(
+                                Msg::DevRosterUnavailable.get(a.lang),
+                                &q.battle,
+                                &e.to_string()
+                            )
+                        ),
+                    }
+                }
+                online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket), acct)
+            }
             Err(e) => {
                 eprintln!("sim-dev: {e}");
                 ExitCode::from(2)

@@ -36,6 +36,8 @@ namespace BoomSquad
         public SignIn Who { get; private set; }
         // 自己坐的席位（= 队伍）。
         public byte Seat { get; private set; }
+        // 这一局的对局号：拿它向 apid 换名册（`GateClient.Roster`）—— 对手是谁、戴着什么。
+        public string Battle { get; private set; }
         // Failed 的原因；Running / Finished 时是 null。
         public Exception Error { get; private set; }
         // 这一局打完了，而且这个客户端自己的每条断言都成立（服务端的 TurnHash 全比过、剧本全发出、没被拒）。
@@ -92,8 +94,10 @@ namespace BoomSquad
             Who = who;
             QueuedSeat seat = client.Queue(who.Session);
             if (log != null)
-                log("queued as player " + who.Player + ": room " + seat.Room + " seat " + seat.Seat + " at " + seat.Addr);
+                log("queued as player " + who.Player + ": room " + seat.Room + " seat " + seat.Seat + " at " + seat.Addr +
+                    (seat.Battle == null ? "" : " battle " + seat.Battle));
             Seat = seat.Seat;
+            Battle = seat.Battle;
 
             Room = new RoomClient(seat.Room, seat.Seat, seat.Ticket, log);
             Room.Connect(seat.Addr);

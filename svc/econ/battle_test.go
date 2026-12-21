@@ -36,7 +36,7 @@ func TestBattlePlayersNamesTheSeats(t *testing.T) {
 	ctx := context.Background()
 	a, b := newPlayer(0), newPlayer(0)
 	id := battleName(t, "seats")
-	if err := e.StartBattle(ctx, id, []uint64{a, 0, b}); err != nil {
+	if err := e.StartBattle(ctx, id, []uint64{a, 0, b}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.BattlePlayers(ctx, id)
@@ -53,6 +53,39 @@ func TestBattlePlayersNamesTheSeats(t *testing.T) {
 	}
 }
 
+// TestBattleRosterKeepsWhatEachSeatWore 是 `GET /v1/battle/roster` 的后一半：开局那刻每个席位戴着什么
+// （`StartBattle` 收的 `worn[i]`，和 `players` 对齐；bot 的席位是空的），和坐的是谁一起读回来。
+// 不给 `worn` 的（老的撮合器）每个席位都是空的；给了就得一个席位一条。没开过的局回 ErrNoSuchBattle。
+func TestBattleRosterKeepsWhatEachSeatWore(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b := newPlayer(0), newPlayer(0)
+	id := battleName(t, "roster")
+	if err := e.StartBattle(ctx, id, []uint64{a, 0, b}, []string{"hat_party:grave_cross", "", "skin_gold"}); err != nil {
+		t.Fatal(err)
+	}
+	players, worn, err := e.BattleRoster(ctx, id)
+	if err != nil || len(players) != 3 || players[0] != a || players[1] != 0 || players[2] != b {
+		t.Fatalf("BattleRoster(%q) players = %v, %v; want [%d 0 %d]", id, players, err, a, b)
+	}
+	if len(worn) != 3 || worn[0] != "hat_party:grave_cross" || worn[1] != "" || worn[2] != "skin_gold" {
+		t.Fatalf("BattleRoster(%q) worn = %q; want [hat_party:grave_cross \"\" skin_gold]", id, worn)
+	}
+	plain := battleName(t, "plain")
+	if err := e.StartBattle(ctx, plain, []uint64{a, 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, worn, err := e.BattleRoster(ctx, plain); err != nil || len(worn) != 2 || worn[0] != "" || worn[1] != "" {
+		t.Fatalf("a battle started without worn: %q, %v; want one empty entry per seat", worn, err)
+	}
+	if err := e.StartBattle(ctx, battleName(t, "skew"), []uint64{a}, []string{"hat_party", "skin_gold"}); !errors.Is(err, ErrWornPerSeat) {
+		t.Fatalf("StartBattle with two worn entries for one seat: %v, want ErrWornPerSeat", err)
+	}
+	if _, _, err := e.BattleRoster(ctx, battleName(t, "never-started")); !errors.Is(err, ErrNoSuchBattle) {
+		t.Fatalf("a battle that was never started: %v, want ErrNoSuchBattle", err)
+	}
+}
+
 // TestRunningBattles 是 §17.9 第 6 步的第一半：开了、过了 `olderThan` 还停在 'running' 的对局。
 // 刚开的还在打，不算；结掉了的不算；按开局时间从早到晚。CI 里几个包共用一个库，别的测试
 // 可能也留着 'running' 的行，所以判的是"在不在列表里"，不是列表的长度。
@@ -62,7 +95,7 @@ func TestRunningBattles(t *testing.T) {
 	a, b := newPlayer(0), newPlayer(0)
 	old, fresh, done := battleName(t, "old"), battleName(t, "fresh"), battleName(t, "done")
 	for id, players := range map[string][]uint64{old: {a, 0}, fresh: {b, 0}, done: {a, b}} {
-		if err := e.StartBattle(ctx, id, players); err != nil {
+		if err := e.StartBattle(ctx, id, players, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +172,7 @@ func TestReconciledBattleSettlesOnce(t *testing.T) {
 	ctx := context.Background()
 	a := newPlayer(0)
 	battle := fmt.Sprintf("%s-%d", t.Name(), a)
-	if err := e.StartBattle(ctx, battle, []uint64{a, 0}); err != nil {
+	if err := e.StartBattle(ctx, battle, []uint64{a, 0}, nil); err != nil {
 		t.Fatal(err)
 	}
 	o := Outcome{BattleID: battle, WinnerSeat: 0, EndTick: 4321, FinalHash: "0xabc"}
@@ -172,7 +205,7 @@ func TestAbortedBattlePaysNothing(t *testing.T) {
 	a, b, c, d := newPlayer(0), newPlayer(0), newPlayer(0), newPlayer(0)
 	aborted, done := battleName(t, "aborted"), battleName(t, "done")
 	for id, players := range map[string][]uint64{aborted: {a, b}, done: {c, d}} {
-		if err := e.StartBattle(ctx, id, players); err != nil {
+		if err := e.StartBattle(ctx, id, players, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,7 +264,7 @@ func TestMatchesListsAPlayersBattles(t *testing.T) {
 	a, b := newPlayer(0), newPlayer(0)
 	first, second, aborted, other := battleName(t, "first"), battleName(t, "second"), battleName(t, "aborted"), battleName(t, "other")
 	for id, players := range map[string][]uint64{first: {a, b}, second: {a, 0}, aborted: {b, a}, other: {b, 0}} {
-		if err := e.StartBattle(ctx, id, players); err != nil {
+		if err := e.StartBattle(ctx, id, players, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

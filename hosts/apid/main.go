@@ -11,10 +11,11 @@
 //	POST /v1/cosmetic/buy?id=hat_party Idempotency-Key 必填，金币付
 //	POST /v1/cosmetic/wear?id=hat_party Authorization: Session <hex>：戴上一件已有的（每种一件，再戴即换），回戴着的一览
 //	GET  /v1/cosmetic/worn              同上：戴着的一览，一行一个 id
-//	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
+//	POST /v1/battle/start?battle=ID&players=1,2,0&worn=hat_party:grave_cross,  Authorization: Service（matchd）；worn 一个席位一条
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
 //	GET  /v1/health                                      不查凭据：活着、库连得上、起了多久（探活 / 探就绪）
 //	GET  /v1/replay?battle=ID                            Authorization: Session <hex>：自己打过的那一局的录像（<battle>.wrpl）
+//	GET  /v1/battle/roster?battle=ID                     同上：那一局每个席位坐的是谁、戴着什么（`<席位> <账号> <id,id… | ->`）
 //	apid -reconcile [-record-dir D] [-reconcile-age 1h] [-reconcile-abort]
 //	    对账一次：钱包和流水不符的、开了很久还停在 'running' 的对局，打印出来、退 1；
 //	    带 -record-dir 时，卡住的对局有录像（<battle>.wrpl）就从录像里算出赢家、tick、
@@ -45,6 +46,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,7 +76,8 @@ type economy interface {
 	Profile(ctx context.Context, player uint64) (econ.Profile, error)
 	Matches(ctx context.Context, player uint64, limit int) ([]econ.MatchRecord, error)
 	BattlePlayers(ctx context.Context, battleID string) ([]uint64, error) // 没开过的局回 econ.ErrNoSuchBattle
-	StartBattle(ctx context.Context, battleID string, players []uint64) error
+	StartBattle(ctx context.Context, battleID string, players []uint64, worn []string) error
+	BattleRoster(ctx context.Context, battleID string) (players []uint64, worn []string, err error) // 没开过的局回 econ.ErrNoSuchBattle
 	Settle(ctx context.Context, o econ.Outcome) (settled bool, err error)
 	// Ping 是"库还连得上吗"（`GET /v1/health` 问它）。
 	Ping(ctx context.Context) error
@@ -334,6 +337,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/replay", s.replay)
 	mux.HandleFunc("/v1/cosmetic/buy", s.buyCosmetic)
 	mux.HandleFunc("/v1/battle/start", s.battleStart)
+	mux.HandleFunc("/v1/battle/roster", s.battleRoster)
 	mux.HandleFunc("/v1/battle/settle", s.battleSettle)
 	mux.HandleFunc("/v1/health", s.health)
 }
@@ -569,7 +573,11 @@ func (s *server) battleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "battle and players are required", http.StatusBadRequest)
 		return
 	}
-	switch err := s.econ.StartBattle(r.Context(), id, players); {
+	worn, ok := parseWorn(w, q.Get("worn"), len(players))
+	if !ok {
+		return
+	}
+	switch err := s.econ.StartBattle(r.Context(), id, players, worn); {
 	case errors.Is(err, econ.ErrAlreadyStarted):
 		http.Error(w, "battle already started", http.StatusConflict)
 	case err != nil:
@@ -578,6 +586,36 @@ func (s *server) battleStart(w http.ResponseWriter, r *http.Request) {
 		logf("battle   %s started, players %v", id, players)
 		fmt.Fprintln(w, "started")
 	}
+}
+
+// wornID 是 `worn=` 里一个装饰物 id 的样子：撮合器转的是 `GET /v1/cosmetic/worn` 的原话，而那个接口
+// 只会回 `content/cosmetics.txt` 里的行 —— 这里的检查只为不让奇怪的东西进库。
+var wornID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// parseWorn 读 `worn=`：一个席位一条（席位 i 在第 i 条），每条是那个席位戴着的 id 用 `+` 连起来的，
+// 空 = 没戴 / bot。不给（老的撮合器）= 每个席位都空。条数比席位多、或者 id 的样子不对，回 400。
+// 少的补空（`worn=hat_party` 配三个席位 = 后两个没戴）。
+func parseWorn(w http.ResponseWriter, param string, seats int) ([]string, bool) {
+	var worn []string
+	if param != "" {
+		worn = strings.Split(param, ",")
+		if len(worn) > seats {
+			http.Error(w, "worn is one entry per seat: cosmetic ids joined by :", http.StatusBadRequest)
+			return nil, false
+		}
+		for _, entry := range worn {
+			for id := range strings.SplitSeq(entry, ":") {
+				if id != "" && !wornID.MatchString(id) {
+					http.Error(w, "worn is one entry per seat: cosmetic ids joined by :", http.StatusBadRequest)
+					return nil, false
+				}
+			}
+		}
+	}
+	for len(worn) < seats {
+		worn = append(worn, "")
+	}
+	return worn, true
 }
 
 func (s *server) battleSettle(w http.ResponseWriter, r *http.Request) {

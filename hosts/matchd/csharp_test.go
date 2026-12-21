@@ -226,6 +226,8 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 			fmt.Fprint(w, "coins 140\ngems 20\n")
 		case "/v1/cosmetic/worn":
 			fmt.Fprint(w, "hat_party\n")
+		case "/v1/battle/roster":
+			fmt.Fprintf(w, "0 %s hat_party,grave_cross\n1 0 -\n", player)
 		case "/v1/cosmetic/wear":
 			id := r.URL.Query().Get("id")
 			if id != "grave_cross" && id != "hat_party" {
@@ -253,18 +255,21 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 		"client   replay b-new 7 bytes", "client   replay b-old refused: 404",
 		"client   catalog 2 items", "client   catalog   grave_cross 150 -", "client   catalog   hat_party 200 owned",
 		"client   bought grave_cross coins=140 gems=20",
-		"client   worn 1 hat_party", "client   wearing hat_party grave_cross"} {
+		"client   worn 1 hat_party", "client   wearing hat_party grave_cross",
+		"client   roster 2 seats", "client   roster   seat 0 player " + player + " wears hat_party,grave_cross",
+		"client   roster   seat 1 player 0 wears -"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s", want, out)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 8 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
+	if len(asked) != 9 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
 		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" ||
 		asked[4] != "/v1/catalog?" || asked[5] != "POST /v1/cosmetic/buy?id=grave_cross" ||
-		asked[6] != "/v1/cosmetic/worn?" || asked[7] != "POST /v1/cosmetic/wear?id=grave_cross" {
-		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross, worn, wear grave_cross", asked)
+		asked[6] != "/v1/cosmetic/worn?" || asked[7] != "POST /v1/cosmetic/wear?id=grave_cross" ||
+		!strings.HasPrefix(asked[8], "/v1/battle/roster?battle=b") {
+		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross, worn, wear grave_cross, roster", asked)
 	}
 }
 
@@ -316,7 +321,9 @@ func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"client   matches 1 first=" + battle + " settled ",
-		fmt.Sprintf("client   replay %s %d bytes", battle, len(file))} {
+		fmt.Sprintf("client   replay %s %d bytes", battle, len(file)),
+		// 名册：真 apid 从库里读回这一局的席位（开局那刻什么都没戴：商城是打完之后才逛的）。
+		"client   roster 2 seats", "client   roster   seat 1 player 0 wears -"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s\n--- battled:\n%s", want, out, c.log("battled"))
 		}

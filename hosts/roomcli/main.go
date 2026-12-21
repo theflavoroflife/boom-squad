@@ -210,7 +210,7 @@ func main() {
 		os.Exit(saveReplay(*apiURL, session, *fetchReplay, *replayOut))
 	}
 
-	// 排队拿到的就是 -addr / -room / -seat / -ticket 这四样，所以它在一切
+	// 排队拿到的就是 -addr / -room / -seat / -ticket 这四样（和对局号），所以它在一切
 	// 之前做完，后面的代码不知道这个客户端是排队来的还是被直接指过去的。
 	var queued []byte
 	if *matchURL != "" {
@@ -239,8 +239,16 @@ func main() {
 			os.Exit(code)
 		}
 		*addr, *room, *seat, queued = a.addr, a.room, a.seat, a.ticket
-		fmt.Printf("client   queued as account %d: room %d seat %d at %s\n",
-			who, a.room, a.seat, a.addr)
+		fmt.Printf("client   queued as account %d: room %d seat %d at %s battle %s\n",
+			who, a.room, a.seat, a.addr, a.battle)
+		// 排到了就拿对局号换名册：对手是谁、戴着什么。换不到（没登录、apid 不在）不挡打局。
+		if a.battle != "" && session != nil {
+			if seats, err := rosterAt(*apiURL, session, a.battle); err != nil {
+				fmt.Printf("client   roster %s unavailable: %v\n", a.battle, err)
+			} else {
+				fmt.Printf("client   roster battle %s: %s\n", a.battle, strings.Join(seats, " "))
+			}
+		}
 	}
 
 	ctx := context.Background()
@@ -352,6 +360,7 @@ type queuedSeat struct {
 	room   uint64
 	seat   int
 	ticket []byte
+	battle string // 对局号：拿它向 apid 换名册
 }
 
 // queueAt 在 matchd 排队，一直等到被凑进一局。第二个返回值是退出码：
@@ -404,6 +413,8 @@ func queueAt(base string, account uint64, session []byte, sim uint32) (queuedSea
 			q.seat, err = strconv.Atoi(v)
 		case "ticket":
 			th = v
+		case "battle":
+			q.battle = v
 		}
 		if err != nil {
 			die("the queue answer has a bad %s line: %q", k, line)
@@ -413,6 +424,35 @@ func queueAt(base string, account uint64, session []byte, sim uint32) (queuedSea
 		die("the queue answer is incomplete: %q", body)
 	}
 	return q, 0
+}
+
+// rosterAt 向 apid 要一局的名册（`GET /v1/battle/roster?battle=`，带自己的会话）：每个席位一行
+// `<席位> <账号> <id,id… 或 ->`，这里改成 `<席位>=<账号>:<…>` 印出来。
+func rosterAt(api string, session []byte, battle string) ([]string, error) {
+	req, err := http.NewRequest(http.MethodGet, api+"/v1/battle/roster?battle="+url.QueryEscape(battle), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Session "+hex.EncodeToString(session))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s  %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	var seats []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+		seat, rest, _ := strings.Cut(line, " ")
+		who, look, _ := strings.Cut(rest, " ")
+		if seat == "" || who == "" || look == "" {
+			return nil, fmt.Errorf("the roster does not parse: %q", line)
+		}
+		seats = append(seats, seat+"="+who+":"+look)
+	}
+	return seats, nil
 }
 
 // signIn 在 gated 以 `dev` 平台登录，返回 player id 和会话。被拒是退出码 2。

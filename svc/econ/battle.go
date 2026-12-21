@@ -22,6 +22,9 @@ const (
 // ErrAlreadyStarted 是同一个 battle_id 开第二次。
 var ErrAlreadyStarted = errors.New("econ: battle already recorded")
 
+// ErrWornPerSeat 是 `StartBattle` 收到的 `worn` 和 `players` 对不上（一个席位一条才存得下标 = 席位）。
+var ErrWornPerSeat = errors.New("econ: worn needs one entry per seat")
+
 // ErrNoSuchBattle 是库里从来没有开过的 battle_id（录像接口靠它把"没有这一局"和"库连不上"分开）。
 var ErrNoSuchBattle = errors.New("econ: no such battle")
 
@@ -43,16 +46,48 @@ func (e *Econ) BattlePlayers(ctx context.Context, battleID string) ([]uint64, er
 	return players, nil
 }
 
+// BattleRoster 是一局的席位表：每个席位坐的是谁（同 `BattlePlayers`）和开局那刻戴着什么
+// （`worn[i]`，id 用 `:` 连起来；"" = 没戴 / bot）。老的行（加这一列之前开的局）存的是空的，
+// 读出来按每个席位补齐。没开过的局回 ErrNoSuchBattle。
+func (e *Econ) BattleRoster(ctx context.Context, battleID string) (players []uint64, worn []string, err error) {
+	var ids []int64
+	err = e.pool.QueryRow(ctx, `SELECT player_ids, worn FROM battle_record WHERE battle_id = $1`, battleID).
+		Scan(&ids, &worn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, ErrNoSuchBattle
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	players = make([]uint64, len(ids))
+	for i, id := range ids {
+		players[i] = uint64(id)
+	}
+	for len(worn) < len(players) {
+		worn = append(worn, "")
+	}
+	return players, worn, nil
+}
+
 // StartBattle 是 §17.9 第 2 步：开局之前插一行 'running'。`players[i]` 是席位 i
-// 上的人，0 = bot。由撮合器（经 apid）调用，不是房间。
-func (e *Econ) StartBattle(ctx context.Context, battleID string, players []uint64) error {
+// 上的人，0 = bot。`worn[i]` 是席位 i 那一刻戴着的装饰物（id 用 `:` 连起来；"" = 没戴 / bot），
+// 由撮合器开局前带着每个人的会话问来的（`GET /v1/cosmetic/worn`）—— 房间里和对手眼里
+// 显示的就是这一份，之后换了的算下一局。不给 `worn`（老的撮合器）每个席位都是空的；给了就要
+// 一个席位一条（`ErrWornPerSeat`）。由撮合器（经 apid）调用，不是房间。
+func (e *Econ) StartBattle(ctx context.Context, battleID string, players []uint64, worn []string) error {
+	if len(worn) > 0 && len(worn) != len(players) {
+		return ErrWornPerSeat
+	}
+	if worn == nil {
+		worn = make([]string, len(players))
+	}
 	ids := make([]int64, len(players))
 	for i, p := range players {
 		ids[i] = int64(p)
 	}
 	tag, err := e.pool.Exec(ctx,
-		`INSERT INTO battle_record (battle_id, status, player_ids) VALUES ($1, 'running', $2)
-		 ON CONFLICT (battle_id) DO NOTHING`, battleID, ids)
+		`INSERT INTO battle_record (battle_id, status, player_ids, worn) VALUES ($1, 'running', $2, $3)
+		 ON CONFLICT (battle_id) DO NOTHING`, battleID, ids, worn)
 	if err != nil {
 		return err
 	}

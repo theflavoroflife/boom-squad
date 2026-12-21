@@ -201,6 +201,10 @@ pub enum Msg {
     DevShopWorn,
     /// `{0}` = 戴着的一览（已经按语言拼好）
     DevWearing,
+    /// `{0}` = 席位，`{1}` = 账号，`{2}` = 开局那刻戴着的一览（已经按语言拼好；没戴是 `-`）
+    DevRosterSeat,
+    /// `{0}` = 对局号，`{1}` = 原因
+    DevRosterUnavailable,
     /// `{0}` = id，`{1}` = 金币，`{2}` = 钻石
     DevBought,
     /// `{0}` = 文件，`{1}` = 字节数
@@ -263,6 +267,8 @@ impl Msg {
                  and is handed a room, a seat and a ticket; if nobody else queues, a\n\
                  bot takes the other seat. (--account N instead of --name is for a\n\
                  matchd running -dev.)\n\
+                 Once queued it asks the economy service (--api) for the roster:
+                 who sits where and what they wear.\n\
                  \n\
                  With --shop it signs in the same way and prints what the economy\n\
                  service (--api, default http://127.0.0.1:7960) sells: one line per\n\
@@ -295,7 +301,9 @@ impl Msg {
                  带 --match 就先以这个名字在 gate（--gate，默认\n\
                  http://127.0.0.1:7900）登录，再带着会话在 matchd 排队，拿到\n\
                  房间、席位和票；没有别人来排队的话，另一个席位由 bot 来坐。\n\
-                 （用 --account N 代替 --name，是给跑着 -dev 的 matchd 用的。）\n\
+                 （用 --account N 代替 --name，是给跑着 -dev 的 matchd 用的。）
+                 排到之后向经济服务（--api）拿这一局的名册：每个席位坐的是谁、
+                 戴着什么。\n\
                  \n\
                  带 --shop 就同样登录，再打出经济服务（--api，默认\n\
                  http://127.0.0.1:7960）卖的东西：一件一行，是价格（金币）和\n\
@@ -532,6 +540,14 @@ impl Msg {
             Msg::DevShopOwned => ["owned", "已拥有"],
             Msg::DevShopWorn => ["worn", "戴着"],
             Msg::DevWearing => ["-- wearing {0}", "-- 戴着 {0}"],
+            Msg::DevRosterSeat => [
+                "-- seat {0}: player {1} wears {2}",
+                "-- 席位 {0}：账号 {1} 戴着 {2}",
+            ],
+            Msg::DevRosterUnavailable => [
+                "-- roster {0} unavailable: {1}",
+                "-- 名册 {0} 拿不到：{1}",
+            ],
             Msg::DevBought => [
                 "-- bought {0}; now {1} coins, {2} gems",
                 "-- 已购买 {0}；现在 {1} 金币、{2} 钻石",
@@ -659,6 +675,8 @@ mod tests {
             Msg::DevReplayBadId,
             Msg::DevShopWorn,
             Msg::DevWearing,
+            Msg::DevRosterSeat,
+            Msg::DevRosterUnavailable,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {
