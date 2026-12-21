@@ -67,6 +67,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
@@ -401,6 +402,8 @@ func main() {
 		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map")
 	rules := flag.String("rules", "", "a rules and weapon settings file checked at startup and applied to every room")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
+	recordKeep := flag.Duration("record-keep", 0,
+		"with -record-dir: delete .wrpl files older than this (swept at startup, then once per this interval; 0 = keep everything)")
 	dev := flag.Bool("dev", false,
 		"trust ?account=N from whoever queues (gated must be -dev too). Without it, "+
 			"queueing needs a session and bot tickets need -service-token")
@@ -484,6 +487,11 @@ func main() {
 		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work, battles: refs, dev: *dev}
 	if l.recordDir != "" {
 		logf("record  saving completed rooms to %s", l.recordDir)
+		if *recordKeep > 0 {
+			// 录像目录的留量：起来扫一遍，之后每个 keep 一次。删的和写的是同一台机器上的同一个目录，
+			// 正在写的那一份修改时间是现在，不会被当成老的。
+			go roomutil.KeepReplays(context.Background(), logf, l.recordDir, *recordKeep, *recordKeep)
+		}
 	}
 	if len(l.battles) > 0 {
 		logf("battle   opening rooms on %s", *battle)

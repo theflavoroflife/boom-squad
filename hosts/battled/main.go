@@ -151,6 +151,8 @@ func main() {
 		"also serve the control plane over gRPC on this address (host:port): the formal StartBattle (proto/battle/v1); empty = HTTP only")
 	pubFile := flag.String("ticket-key", "", "the gate's public key file (hex, from `gated -genkey`)")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
+	recordKeep := flag.Duration("record-keep", 0,
+		"with -record-dir: delete .wrpl files older than this (swept at startup, then once per this interval; 0 = keep everything)")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary rooms launch their bots with")
 	botQueue := flag.String("bot-queue", "",
 		"instead of -bot-seat: push bot tasks onto this Redis Stream (redis://host:port) for hosts/botworker to run")
@@ -223,6 +225,11 @@ func main() {
 	if *recordDir != "" {
 		if s.record, err = roomutil.PrepareDir(*recordDir); err != nil {
 			die("-record-dir %s: %v", *recordDir, err)
+		}
+		if *recordKeep > 0 {
+			// 录像目录的留量（和 matchd 同一段）：起来扫一遍，之后每个 keep 一次。正在写的那一份
+			// 修改时间是现在，不会被当成老的 —— 不管写的是这个进程还是别的。
+			go roomutil.KeepReplays(context.Background(), logf, s.record, *recordKeep, *recordKeep)
 		}
 	}
 	if s.work, err = os.MkdirTemp("", "battled-"); err != nil {
