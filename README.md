@@ -602,7 +602,7 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 **收场**（同一天起）：`Hud.Over`（= `IsOver`）、`Hud.Winner`（收场之后还有虫子活着的那一队，同归于尽和没收场都是 `Nobody`）；
 `Describe()` 行末多一段 `over=队号`（没收场 / 平局 `over=-`），`Lines()` 收场之后多一行 `game over   team 0 wins`（平局 `game over   draw`）。
 冒烟收场之后把 `Lines()` 逐行打成 `client   hudlines  …`；`TestCSharpHudNamesTheWinner` 核开局 `over=-`、收场那行的 `over=` 等于冒烟
-`winner=` 的那个数、`game over` 那一行。
+`winner=` 的那个数、`game over` 那一行（两处变异各红一次：赢的那队报错一队、收场之后还是 `Nobody`）。
 
 **准星线**（2026-12-21 起）：`AimGuide.Read(SimMatch)` —— 轮到的那只虫子的炮口到线尾那一段（整格）：`From` 是炮口（`SimMatch.Muzzle()` =
 `sim_muzzle`：身体中心沿瞄准方向 10 格）、`To` = 炮口 + 方向 × 长（方向 `SimMatch.LaunchDirection(Turn.Aim)` = 新的 FFI 导出 `sim_dir`，
@@ -723,8 +723,9 @@ C# 把内容块从"戴着什么"前面切出来、用同一份内容开局，放
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
-放录像这边：版本 2（只有内容块、没有"戴着什么"）的录像没造过一份来放（现在放的是版本 3 带内容块的那份，切法一样、
-只是少一块）；四条拒收只验了退出码和那一句话（每条一种坏法，没有穷举）。场景里
+放录像这边：~~版本 2（只有内容块、没有"戴着什么"）的录像没造过一份来放~~（✅ 2026-12-21：`TestCSharpClientPlaysARecordedReplay`
+把版本 3 那份切掉末尾、头部改成 2 放了一遍 —— `content=N`、`verified=True`、没有 `seat … wears` 那几行；变异：C# 不认版本 2 → 红，
+`target/hv/mut-debt.py`）；四条拒收只验了退出码和那一句话（每条一种坏法，没有穷举）。场景里
 "看录像"的入口（`replayFile`，2026-12-21）只编过：按真实时间攒 tick 那几行（480 Hz 下一帧 8 步、卡过之后不追）
 没跑过，放出来的画面没看过。场景里的装饰物（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的
 颜色好不好看，都没看过。场景里的准星线（`WormDrawer` 那串小方块，2026-12-21）只编过：两端是对的（冒烟核过），小方块的疏密、

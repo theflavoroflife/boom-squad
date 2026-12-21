@@ -1150,6 +1150,28 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
 		}
 	}
+	// 版本 2 的录像（帧后有内容块、没有"戴着什么"那一块 —— 装饰物之前落的那些局）：把版本 3 那份的末尾切掉、头部说成 2，
+	// 也要放得出来：内容块照样切出来（content=N）、谁都不戴（没有 `seat … wears` 那几行）、终局哈希照样对得上。
+	v2 := append([]byte(nil), file[:len(file)-wornLen]...)
+	binary.LittleEndian.PutUint16(v2[simhost.ReplayFormatOffset:], simhost.ReplayFormatWithContent)
+	v2Path := filepath.Join(c.dir, "version2.wrpl")
+	if err := os.WriteFile(v2Path, v2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel2()
+	out2, err2 := exec.CommandContext(ctx2, exe, "-play-replay", v2Path).CombinedOutput()
+	if err2 != nil {
+		t.Fatalf("NetBridgeSmoke -play-replay (version 2): %v\n%s", err2, out2)
+	}
+	for _, want := range []string{"content=" + strconv.FormatUint(uint64(mod.Sizes().Content), 10) + " ", "verified=True"} {
+		if !strings.Contains(string(out2), want) {
+			t.Fatalf("the C# client did not print %q while playing the version-2 recording:\n%s", want, out2)
+		}
+	}
+	if strings.Contains(string(out2), "client   replay   seat ") {
+		t.Fatalf("the C# client named what seats wear while playing a version-2 recording (it has no worn block):\n%s", out2)
+	}
 	// 放一份放不出原样的录像要红：把头部记的终局哈希改掉。
 	bad := append([]byte(nil), file...)
 	bad[48] ^= 1
