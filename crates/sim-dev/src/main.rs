@@ -269,6 +269,8 @@ struct Args {
     shop: bool,
     /// `--buy ID`：登录之后买这一件，打出钱包（不打局）。
     buy: Option<String>,
+    /// `--wear ID`：登录之后戴上这一件已有的，打着的一览（不打局）。
+    wear: Option<String>,
     /// `--fetch-replay BATTLE`：登录之后向 apid 拿这一局的 `.wrpl`，存成文件再打开看。
     fetch_replay: Option<String>,
     /// `-o FILE`：`--fetch-replay` 落到哪（默认 `<battle>.wrpl`）。
@@ -317,6 +319,7 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
         api: "http://127.0.0.1:7960".to_string(),
         shop: false,
         buy: None,
+        wear: None,
         fetch_replay: None,
         out: None,
     };
@@ -339,6 +342,7 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
                 | "replay"
                 | "rules"
                 | "buy"
+                | "wear"
                 | "fetch-replay"
                 | "o"
         ) {
@@ -362,6 +366,7 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
             "api" => a.api = value,
             "shop" => a.shop = true,
             "buy" => a.buy = Some(value),
+            "wear" => a.wear = Some(value),
             "fetch-replay" => a.fetch_replay = Some(value),
             "o" => a.out = Some(value),
             "h" | "help" => {
@@ -383,15 +388,19 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
         // 一个名字（登录拿会话），要么是一个号码（`-dev` 的撮合器），只能是一个。
         return Err(Msg::DevUsage.get(lang).to_string());
     }
-    let shop = a.shop || a.buy.is_some();
+    let shop = a.shop || a.buy.is_some() || a.wear.is_some();
     let plays = a.connect.is_some()
         || a.matchq.is_some()
         || a.replay.is_some()
         || a.rules.is_some()
         || a.islands;
-    if (a.shop && a.buy.is_some()) || (shop && (a.name.is_none() || plays)) {
-        // 看目录和买东西都要登录（要名字），只能挑一个，而且和开窗口、排队、
-        // 看录像互斥。
+    let picked = [a.shop, a.buy.is_some(), a.wear.is_some()]
+        .iter()
+        .filter(|p| **p)
+        .count();
+    if picked > 1 || (shop && (a.name.is_none() || plays || a.wear.as_deref() == Some(""))) {
+        // 看目录、买东西、戴上都要登录（要名字），只能挑一个，而且和开窗口、排队、
+        // 看录像互斥；`--wear` 要一个 id。
         return Err(Msg::DevUsage.get(lang).to_string());
     }
     if let Some(battle) = &a.fetch_replay {
@@ -440,13 +449,14 @@ fn complaint(lang: Lang, msg: &str) -> String {
 
 fn main() -> ExitCode {
     let a = parse_args();
-    if a.shop || a.buy.is_some() {
+    if a.shop || a.buy.is_some() || a.wear.is_some() {
         return shop::run(
             a.lang,
             &a.gate,
             &a.api,
             a.name.as_deref().unwrap_or_default(),
             a.buy.as_deref(),
+            a.wear.as_deref(),
         );
     }
     if let Some(battle) = &a.fetch_replay {
@@ -735,9 +745,17 @@ mod tests {
         let a = parse_rest(Lang::En, words(&["--buy", "hat_party", "--name", "alice"])).unwrap();
         assert_eq!(a.buy.as_deref(), Some("hat_party"));
         assert!(!a.shop);
+        // `--wear ID` 是这一家子的第三个：戴上已有的那件；和 `--shop` / `--buy` 二选一。
+        let a = parse_rest(Lang::En, words(&["--wear", "hat_party", "--name", "alice"])).unwrap();
+        assert_eq!(a.wear.as_deref(), Some("hat_party"));
+        assert!(!a.shop && a.buy.is_none());
         for bad in [
             words(&["--shop"]),
             words(&["--buy", "hat_party"]),
+            words(&["--wear", "hat_party"]),
+            words(&["--wear", "", "--name", "a"]),
+            words(&["--wear", "hat_party", "--name", "a", "--shop"]),
+            words(&["--wear", "hat_party", "--name", "a", "--buy", "hat_crown"]),
             words(&["--shop", "--name", "a", "--match", "http://127.0.0.1:1"]),
             words(&["--shop", "--name", "a", "--connect", "127.0.0.1:1"]),
             words(&["--buy", "hat_party", "--name", "a", "--replay", "f.wrpl"]),

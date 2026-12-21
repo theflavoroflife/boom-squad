@@ -63,8 +63,8 @@ namespace BoomSquad
     }
 
     // 登录和排队：两条 HTTP（hosts/roomcli/main.go 的 signIn / queueAt）。带了 apid 的地址还能问战绩、拿录像、看商城、
-    // 买东西（profile / matches / fetchReplay / catalog / buy，和 roomcli 的 `-fetch-replay`、sim-dev 的 `--shop` / `--buy`
-    // 同几条 HTTP）。
+    // 买东西、换装饰物（profile / matches / fetchReplay / catalog / buy / worn / wear，和 roomcli 的 `-fetch-replay`、
+    // sim-dev 的 `--shop` / `--buy` / `--wear` 同几条 HTTP）。
     //
     // 用 `HttpWebRequest` 而不是 `HttpClient`：前者在 Unity 的每个脚本运行时里都有。
     public sealed class GateClient
@@ -258,6 +258,36 @@ namespace BoomSquad
             return w;
         }
 
+        // 戴着哪些装饰物：`GET {api}/v1/cosmetic/worn`，带会话，一行一个 id（没戴的是空正文）。
+        public string[] Worn(byte[] session)
+        {
+            NeedApi();
+            return Ids(Text(Get(api + "/v1/cosmetic/worn", Session(session), TimeSpan.FromSeconds(30))));
+        }
+
+        // 戴上一件已有的：`POST {api}/v1/cosmetic/wear?id=ID`，带会话，回戴上之后的一览（一行一个 id）。同一种
+        // （帽子 / 墓碑 / 皮肤）只戴一件，戴另一件就是换下来。被拒（404 没有 / 不卖）是 GateRefusedException，正文原样带上。
+        public string[] Wear(byte[] session, string id)
+        {
+            NeedApi();
+            if (string.IsNullOrEmpty(id))
+                throw new ArgumentException("a cosmetic id is required", "id");
+            return Ids(Post(api + "/v1/cosmetic/wear?id=" + Uri.EscapeDataString(id), Session(session), TimeSpan.FromSeconds(30)));
+        }
+
+        // 一行一个 id 的正文 → 一览：两头去掉，空行跳过。
+        static string[] Ids(string body)
+        {
+            var list = new System.Collections.Generic.List<string>();
+            foreach (string raw in body.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length > 0)
+                    list.Add(line);
+            }
+            return list.ToArray();
+        }
+
         static string Session(byte[] session)
         {
             return "Session " + Wire.Hex(session);
@@ -267,7 +297,7 @@ namespace BoomSquad
         void NeedApi()
         {
             if (api == null)
-                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay / catalog / buy need it");
+                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay / catalog / buy / worn / wear need it");
         }
 
         // 一条空正文的 POST。非 200 回 GateRefusedException，正文原样带上。

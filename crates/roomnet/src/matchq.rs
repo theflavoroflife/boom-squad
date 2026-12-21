@@ -252,6 +252,51 @@ pub fn buy(api: &str, session: &[u8], id: &str, idem_key: &str) -> NetResult<Wal
     Ok(w)
 }
 
+/// 戴上一件**已经拥有**的装饰物：`POST /v1/cosmetic/wear?id=<id>`，带会话（不扣钱，不要幂等键）。
+/// 回戴上的一览（一行一个 id；同一种只戴一件，再戴一件就是换下来）。没买过的（404 not owned）
+/// 是带原文的错。
+pub fn wear(api: &str, session: &[u8], id: &str) -> NetResult<Vec<String>> {
+    let path = format!("/v1/cosmetic/wear?id={id}");
+    let (status, body) = request(
+        "POST",
+        api,
+        &path,
+        Some(&format!("Session {}", hex(session))),
+        "",
+        Duration::from_secs(5),
+    )?;
+    id_lines(api, &path, status, &body)
+}
+
+/// 戴着的一览：`GET /v1/cosmetic/worn`，一行一个 id；什么都没戴是空的。
+pub fn worn(api: &str, session: &[u8]) -> NetResult<Vec<String>> {
+    let (status, body) = request(
+        "GET",
+        api,
+        "/v1/cosmetic/worn",
+        Some(&format!("Session {}", hex(session))),
+        "",
+        Duration::from_secs(5),
+    )?;
+    id_lines(api, "/v1/cosmetic/worn", status, &body)
+}
+
+/// 一行一个 id 的回答：200 读成列表（空行不算），别的状态码是带原文的错。
+fn id_lines(api: &str, path: &str, status: u16, body: &str) -> NetResult<Vec<String>> {
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "{api}{path} answered {status}: {}",
+            body.trim()
+        )));
+    }
+    Ok(body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// 拿一局的录像：`GET /v1/replay?battle=<battle>`，`.wrpl` 的字节原样（二进制，不走文本）。
 /// 不是自己打过的局、或者没有这一局，apid 回 404 —— 这里是带原文的错。
 pub fn fetch_replay(api: &str, session: &[u8], battle: &str) -> NetResult<Vec<u8>> {
@@ -608,6 +653,75 @@ mod tests {
                 "POST /v1/cosmetic/buy?id=hat_crown HTTP/1.0",
                 "Authorization: Session ab01",
                 "Idempotency-Key: k2",
+            ]
+        );
+    }
+
+    /// `wear` 是 `POST /v1/cosmetic/wear?id=…`、`worn` 是 `GET /v1/cosmetic/worn`：都带会话，回答一行一个
+    /// id；什么都没戴是空的；戴一件没有的（404 not owned）是带原文的错。
+    #[test]
+    fn wear_and_worn_are_one_id_per_line_or_the_refusal() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in [
+                ("200 OK", "hat_party\ngrave_cross\n"),
+                ("200 OK", "hat_party\ngrave_cross\n"),
+                ("404 Not Found", "not owned\n"),
+                ("200 OK", ""),
+            ] {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                seen.push(first.trim().to_string());
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.starts_with("Authorization:") {
+                        seen.push(h.trim().to_string());
+                    }
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    c,
+                    "HTTP/1.0 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let base = format!("http://{addr}");
+        let s = [0xab, 0x01];
+        assert_eq!(
+            wear(&base, &s, "hat_party").unwrap(),
+            ["hat_party", "grave_cross"]
+        );
+        assert_eq!(worn(&base, &s).unwrap(), ["hat_party", "grave_cross"]);
+        let err = wear(&base, &s, "skin_gold").unwrap_err();
+        assert!(
+            matches!(&err, NetError::Protocol(m) if m.contains("/v1/cosmetic/wear?id=skin_gold") && m.contains("404") && m.contains("not owned")),
+            "{err:?}"
+        );
+        assert_eq!(worn(&base, &s).unwrap(), Vec::<String>::new());
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "POST /v1/cosmetic/wear?id=hat_party HTTP/1.0",
+                "Authorization: Session ab01",
+                "GET /v1/cosmetic/worn HTTP/1.0",
+                "Authorization: Session ab01",
+                "POST /v1/cosmetic/wear?id=skin_gold HTTP/1.0",
+                "Authorization: Session ab01",
+                "GET /v1/cosmetic/worn HTTP/1.0",
+                "Authorization: Session ab01",
             ]
         );
     }

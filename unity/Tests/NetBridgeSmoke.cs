@@ -18,7 +18,8 @@ using BoomSquad;
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
 // 也试着拿一次 —— 没有录像的局 apid 回 404，要打印成"被拒"而不是失败。结算和落盘在收场之后一会儿才到，问到
 // settled / 拿到为止（最多 10 秒）。最后看商城（`GET /v1/catalog`，一件一行）并买第一件还没有的（带 `Idempotency-Key`
-// 的 `POST /v1/cosmetic/buy`）：钱不够（402）也是"被拒"。
+// 的 `POST /v1/cosmetic/buy`）：钱不够（402）也是"被拒"。再把刚买的那件（没买成就戴目录里第一件已有的）戴上
+// （`GET /v1/cosmetic/worn` 看戴着什么、`POST /v1/cosmetic/wear`），打戴着的一览。
 //
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
@@ -201,6 +202,7 @@ internal static class NetBridgeSmoke
             Console.WriteLine("client   catalog {0} items", items.Length);
             CatalogItem first = new CatalogItem();
             bool haveFirst = false;
+            string owned = null;
             foreach (CatalogItem it in items)
             {
                 Console.WriteLine("client   catalog   {0} {1} {2}", it.Id, it.Price, it.Owned ? "owned" : "-");
@@ -209,20 +211,46 @@ internal static class NetBridgeSmoke
                     first = it;
                     haveFirst = true;
                 }
+                if (it.Owned && owned == null)
+                    owned = it.Id;
             }
+            string bought = null;
             if (!haveFirst)
             {
                 Console.WriteLine("client   bought nothing: everything is owned");
-                return 0;
             }
-            try
+            else
             {
-                Wallet w = client.Buy(session.Who.Session, first.Id, "smoke-" + session.Who.Player + "-" + DateTime.UtcNow.Ticks);
-                Console.WriteLine("client   bought {0} coins={1} gems={2}", first.Id, w.Coins, w.Gems);
+                try
+                {
+                    Wallet w = client.Buy(session.Who.Session, first.Id, "smoke-" + session.Who.Player + "-" + DateTime.UtcNow.Ticks);
+                    Console.WriteLine("client   bought {0} coins={1} gems={2}", first.Id, w.Coins, w.Gems);
+                    bought = first.Id;
+                }
+                catch (GateRefusedException e)
+                {
+                    Console.WriteLine("client   bought {0} refused: {1}", first.Id, e.Message);
+                }
             }
-            catch (GateRefusedException e)
+            // 戴上：先看戴着什么，再把刚买的那件（没买成就戴目录里第一件已有的）戴上。没买成也没有已有的就没什么可戴。
+            string[] worn = client.Worn(session.Who.Session);
+            Console.WriteLine("client   worn {0}{1}", worn.Length, worn.Length == 0 ? "" : " " + string.Join(" ", worn));
+            string toWear = bought ?? owned;
+            if (toWear == null)
             {
-                Console.WriteLine("client   bought {0} refused: {1}", first.Id, e.Message);
+                Console.WriteLine("client   wearing nothing: nothing is owned");
+            }
+            else
+            {
+                try
+                {
+                    string[] now = client.Wear(session.Who.Session, toWear);
+                    Console.WriteLine("client   wearing {0}", string.Join(" ", now));
+                }
+                catch (GateRefusedException e)
+                {
+                    Console.WriteLine("client   wearing {0} refused: {1}", toWear, e.Message);
+                }
             }
             return 0;
         }

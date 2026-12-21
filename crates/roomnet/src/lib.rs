@@ -36,7 +36,8 @@ pub mod wire;
 
 pub use client::{read_ticket, Client, Config, Notice};
 pub use matchq::{
-    account, buy, catalog, fetch_replay, queue, signin, Account, Queued, ShopItem, Wallet, Who,
+    account, buy, catalog, fetch_replay, queue, signin, wear, worn, Account, Queued, ShopItem,
+    Wallet, Who,
 };
 pub use wire::{
     Bye, Confirm, Frame, HashReport, Hello, Link, MsgType, NetError, NetResult, RejectReason,

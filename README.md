@@ -472,9 +472,12 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 `GateClient.ForApi(api)` 给只问 apid 的客户端，`OnlineSession.Who` 是登录成的账号 + 会话。冒烟多一个
 `-api http://127.0.0.1:7960`：收场之后问一遍，每个答案一行 `client   profile … / matches … / replay …`。
 **先等到这一局 settled（`Matches` 问到第一行不再是 running，最多 10 秒）再读 `Profile`** —— 局数数的是结算过的局，
-先问会赶在结算入库之前。看商城、买东西也同日有了：`Catalog`（`GET /v1/catalog`，`CatalogItem[]`：id、金币价、有没有）、
-`Buy(session, id, idempotencyKey)`（带 `Idempotency-Key` 的 `POST /v1/cosmetic/buy?id=…`，回 `Wallet`；402 / 409 / 404
-是 `GateRefusedException`，apid 的原话在里头）；冒烟 `-api` 的最后打 `client   catalog N items`、一件一行、`client   bought …`。
+先问会赶在结算入库之前。看商城、买东西、戴上（2026-12-21）也同日有了：`Catalog`（`GET /v1/catalog`，`CatalogItem[]`：id、金币价、有没有）、
+`Buy(session, id, idempotencyKey)`（带 `Idempotency-Key` 的 `POST /v1/cosmetic/buy?id=…`，回 `Wallet`）、
+`Worn(session)`（`GET /v1/cosmetic/worn`，`string[]`：戴着的一览）、`Wear(session, id)`（`POST /v1/cosmetic/wear?id=…`，
+回戴上之后的一览）；非 200 都是 `GateRefusedException`，apid 的原话在里头。冒烟 `-api` 的最后打 `client   catalog N items`、
+一件一行、`client   bought …`，然后 `client   worn N ids…`（戴上之前）、`client   wearing ids…`（把刚买的那件戴上；
+没买成也没有已有的就打 `client   wearing nothing: nothing is owned`）。
 
 放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
 终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长 / 帧的 tick 非降序
@@ -2241,7 +2244,9 @@ go run ./hosts/apid -db postgres://… -reconcile-every 10m -record-dir … -rec
 2026-12-18）：`server` 只依赖一个 `economy` 接口（钱包、购买、收据、装饰物、战绩、开局、结算），
 测试换成假的 —— 每个接口的参数怎么解析、经济库的每一种结果回什么码（401 / 400 / 402 /
 404 / 405 / 409 / 500，重复的幂等键回 200 `duplicate`），本机就跑；拆掉凭据比对、让重复开局
-不回 409、让结算出错不回 400、把 tick 或席位顺序报错，它都红。
+不回 409、让结算出错不回 400、把 tick 或席位顺序报错，它都红。戴上 / 戴着的两条（`POST /v1/cosmetic/wear?id=`、
+`GET /v1/cosmetic/worn`，2026-12-21）也在同一张表里：少了 id 400、没有 / 不卖 404、存储坏了 500，
+玩家和 id 原样交给经济库（`WearCosmetic 5 hat_party` / `Worn 5`）。
 
 **对局结算**（OVERVIEW §17.9）：`matchd -api URL` 开局前在 apid 插一行
 `battle_record`（`running`），并把 `-battle-id` / `-settle` 交给房间；房间收场后把
@@ -2330,7 +2335,11 @@ C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matc
 打目录、买第一件还没有的 —— 新账号 40 金币买不起，所以那一行是 `client   bought grave_cross refused: 402 …`，
 对着替身 apid 是 `coins=140 gems=20`）。变异 `target/hv/mut-csharp-shop.py` 五条全红（键的头改名、目录读错接口、
 `owned` 永远 false、冒烟把 owned 打成 `-`、钱包两栏对调）；没盖的：回答里没有钱包行的 400 / `duplicate` 那条
-（`WireException`）没有 C# 测试。
+（`WireException`）没有 C# 测试。戴上的两条也同日有了（`GateClient.Worn / Wear`：一行一个 id 解析成 `string[]`；
+冒烟接着打 `client   worn 1 hat_party`、把刚买的那件戴上 `client   wearing hat_party grave_cross`，替身 apid 记下
+`GET /v1/cosmetic/worn?` 和 `POST /v1/cosmetic/wear?id=grave_cross`；真 apid 那条是新账号买不起 → `client   worn 0`、
+`client   wearing nothing: nothing is owned`）。变异 `target/hv/mut-csharp-wear.py` 两条全红（戴已有的而不是刚买的、
+`Worn` 回空）。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
 `.wrpl`（`sim-dev --replay`、`roomcli -replay`、C# 的 `ReplayPlayer` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
@@ -2417,7 +2426,7 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
 - [x] ~~迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）~~（✅ CI 的闸表作业每次都经过它：第 70 / 72 / 73 / 75 次运行 43 条全过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
-- [ ] 装饰物：`TestBuyCosmetic` 要 PG（CI 和本机都跑）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
+- [ ] 装饰物：`TestBuyCosmetic` / `TestWearCosmetic` 要 PG（CI 和本机都跑）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
       之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过
 
 ### 装饰物（§20.6）
@@ -2426,6 +2435,8 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
 curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetics
 curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/catalog
 curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127.0.0.1:7960/v1/cosmetic/buy?id=hat_party'
+curl -X POST -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/cosmetic/wear?id=hat_party'  # 戴上，回戴着的一览
+curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetic/worn                       # 一行一个 id
 ```
 
 - id 表在 `content/cosmetics.txt`（一行一个），**行号就是 bit 下标**；拥有什么存成
@@ -2433,12 +2444,20 @@ curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127
 - **目录** `GET /v1/catalog`（2026-12-21）：一行一件 `id price owned`，按 id 排序，`owned` 是
   `0` / `1` —— 价钱表里有的都在，这个玩家有没有跟在后面。开发窗口用它看商城
   （`sim-dev --shop`，下面）；Unity 的商店界面也读它
+- **戴上** `POST /v1/cosmetic/wear?id=ID`、**戴着什么** `GET /v1/cosmetic/worn`（2026-12-21）：
+  戴的存成第二个 bitset `player_cosmetic.worn`（迁移 `008_cosmetic_worn.sql`），只能戴**已有的**
+  （`econ.ErrNotOwned` → 404 `not owned`；id 不在表里 → 404 `no such cosmetic`；少了 `id` → 400）。
+  一个 id 的**种类**是第一个 `_` 前面那截（`hat` / `grave` / `skin`），每种只戴一件：再戴同种的
+  一件就是把原先那件换下来，别种的不动。`econ.WearCosmetic` 在一个事务里 `FOR UPDATE` 锁这一行、
+  清掉同种的位、置上这一位；两个接口都回戴着的一览，一行一个 id（`econ.Worn`）。戴上不动
+  `owned`（`TestWearCosmetic`：买三件、戴、换、`Cosmetics` 还是三件）
 - 那张表**永久只许追加**：`scripts/append-only.sh` 拿这次推送之前的那个提交来比，
   旧的 id 序列不是新的前缀就红。重排一次的后果不是报错，是有人的帽子变成了别人的墓碑
 - 价钱在 `svc/econ/cosmetic.go` 的 `CosmeticPrices`（金币）；表里有、价钱表里没有的 id
   是"不卖"（活动送的）。买的形状和 `Purchase` 一样：幂等闸门第一句、条件 UPDATE 扣金币、
   同一个事务里置位；已经有了就在扣钱**之前**拒（409）
-- 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子**
+- 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子 → 戴上**（戴上之后
+  房间里 / 对手眼里还看不见 —— 那是 M6 的 UI）
 
 ### 窗口里看账号（`sim-dev --match --name --api`）
 
@@ -2453,30 +2472,39 @@ curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127
 `dev-match.sh` 里没有 apid，所以用它排队时窗口会打那行"账号服务连不上"；要看账号和
 商城真的工作，起本地 PG（`scripts/pg-local.sh up`）再起 `apid -db … -gate http://127.0.0.1:7900`。
 
-### 开发窗口里看商城、买东西（`sim-dev --shop` / `--buy ID`，2026-12-21）
+### 开发窗口里看商城、买东西、戴上（`sim-dev --shop` / `--buy ID` / `--wear ID`，2026-12-21）
 
 ```bash
-cargo run --release -p sim-dev -- --shop --name alice            # 目录：一件一行
+cargo run --release -p sim-dev -- --shop --name alice            # 目录：一件一行，正戴着的标 worn
 cargo run --release -p sim-dev -- --buy hat_party --name alice   # 买一件，打买完的钱包
+cargo run --release -p sim-dev -- --wear hat_party --name alice  # 戴上一件已有的，打戴着的一览
 ```
 
 不开窗口、不打局：以 `--name` 在 gate 登录（和 `--match` 同一个登录），然后问 `apid`
 （`--api`，默认 `http://127.0.0.1:7960`）。`--shop` 打一行抬头（地址、几件、手上有多少金币）
-和目录 —— `grave_cross  150 coins  -` / `hat_party  200 coins  owned`；`--buy ID` 发
+和目录 —— `grave_cross  150 coins  -` / `hat_party  200 coins  worn` / `hat_crown  500 coins  owned`
+（正戴着的标 `worn`，有但没戴的标 `owned`）；`--buy ID` 发
 `POST /v1/cosmetic/buy?id=ID`，带一个每次运行都新的 `Idempotency-Key`，成功打
-`-- bought hat_party; now 140 coins, 20 gems`。被拒原样打出来、退出码 2：402 钱不够、
-409 已经有了、404 不卖；同一个键重发服务端回的 `duplicate` 也不算钱包。两个旗子都要
-`--name`，和 `--match` / `--connect` / `--replay` / `--rules` 互斥（`shop_flags_need_a_name_and_exclude_the_play_flags`）。
+`-- bought hat_party; now 140 coins, 20 gems`；`--wear ID` 发 `POST /v1/cosmetic/wear?id=ID`，成功打
+`-- wearing hat_crown, grave_cross`（中文 `-- 戴着 hat_crown、grave_cross`；同一种再戴一件就是换，
+见上面「装饰物」）。被拒原样打出来、退出码 2：402 钱不够、409 已经有了、404 不卖 / 没有这件
+（`not owned` / `no such cosmetic`）；同一个键重发服务端回的 `duplicate` 也不算钱包。三个旗子都要
+`--name`，和 `--match` / `--connect` / `--replay` / `--rules` 互斥，彼此也互斥
+（`shop_flags_need_a_name_and_exclude_the_play_flags`）。
 
-`roomnet::catalog` / `roomnet::buy` 和 `account` 一样只用 std，`request()` 多了一个"再加几行
-请求头"的参数（`Idempotency-Key` 从这里走）；三条测试各起一个假的 apid：目录三列、
-会话和键都带过去、被拒和 `duplicate` 是带原文的错。
+`roomnet::catalog` / `roomnet::buy` / `roomnet::wear` / `roomnet::worn` 和 `account` 一样只用 std，
+`request()` 多了一个"再加几行请求头"的参数（`Idempotency-Key` 从这里走）；四条测试各起一个假的 apid：
+目录三列、会话和键都带过去、被拒和 `duplicate` 是带原文的错、戴上 / 戴着的一行一个 id（空正文是空一览）。
 
 新账号只有 40 金币，目录里最便宜的 150 —— 本机要试买成的那条路，先走开发用的内购
 （`apid -allow-dev-iap`：`POST /v1/dev/iap?gems=50&order=…`，再 `POST /v1/purchase?sku=coins_100`
 三次，10 钻石换 100 金币）。`target/hv/shop-e2e-buy.sh` 就是这一套，2026-12-21 本机跑过：
 340 金币 → 买 `hat_party` → 140 金币 20 钻石 → 再买 409 → 买 `grave_cross` 402 → 中文目录里
-`hat_party  200 金币  已拥有`。窗口里的商店界面、买了之后**戴上**（装备）是 M6 的 UI，还没做。
+`hat_party  200 金币  已拥有`。戴上那一路是 `target/hv/wear-e2e.sh`（同一天）：买 `hat_party` /
+`hat_crown` / `grave_cross` 三件，`--wear skin_gold` 404 `not owned`、`--wear nope` 404 `no such cosmetic`，
+`--wear hat_party` → `-- wearing hat_party`，再 `--wear grave_cross` → `-- wearing hat_party, grave_cross`，
+再 `--wear hat_crown` → `-- wearing hat_crown, grave_cross`（帽子换掉了），`--shop` 里 `hat_party  … owned`、
+另两件 `worn`；`GET /v1/cosmetics` 还是三件。窗口里的商店界面、换了装饰物在场景里看得见，是 M6 的 UI，还没做。
 
 ### 开发窗口里拿一局的录像回来看（`sim-dev --fetch-replay BATTLE [-o FILE]`，2026-12-21）
 

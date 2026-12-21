@@ -161,7 +161,8 @@ func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
 // 替身只认带会话的 GET，回两行战绩和一份录像；第二局没有录像（404），客户端要把它说成"被拒"而不是失败。
 // 顺序也是玩家会做的顺序：先等这一局结算（matches 问到不是 running），再读战绩（局数要算上刚打的这一局），再拿录像。
 // 最后看一眼商城（`GateClient.Catalog`，`GET /v1/catalog`）并买目录里第一件还没有的（`GateClient.Buy`，带
-// `Idempotency-Key` 的 POST），打目录每一行和买完的钱包。
+// `Idempotency-Key` 的 POST），打目录每一行和买完的钱包；再把刚买的那件戴上（`GateClient.Worn` / `Wear`，
+// `GET /v1/cosmetic/worn`、`POST /v1/cosmetic/wear?id=`），打戴着的一览。
 //
 // 替身而不是真 apid：CI 的 Windows 列有 csc 没有 PostgreSQL，闸表作业反过来 —— 真库的那一条在下面，只在本机跑。
 func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
@@ -183,7 +184,8 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 	var asked []string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		buy := r.Method == http.MethodPost && r.URL.Path == "/v1/cosmetic/buy"
-		if (r.Method != http.MethodGet && !buy) || len(r.Header.Get("Authorization")) < 8+32 ||
+		wear := r.Method == http.MethodPost && r.URL.Path == "/v1/cosmetic/wear"
+		if (r.Method != http.MethodGet && !buy && !wear) || len(r.Header.Get("Authorization")) < 8+32 ||
 			!strings.HasPrefix(r.Header.Get("Authorization"), "Session ") {
 			http.Error(w, "a session is required", http.StatusUnauthorized)
 			return
@@ -194,6 +196,9 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 				http.Error(w, "Idempotency-Key header is required", http.StatusBadRequest)
 				return
 			}
+			how = "POST "
+		}
+		if wear {
 			how = "POST "
 		}
 		mu.Lock()
@@ -219,6 +224,19 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, "coins 140\ngems 20\n")
+		case "/v1/cosmetic/worn":
+			fmt.Fprint(w, "hat_party\n")
+		case "/v1/cosmetic/wear":
+			id := r.URL.Query().Get("id")
+			if id != "grave_cross" && id != "hat_party" {
+				http.Error(w, "not owned", http.StatusNotFound)
+				return
+			}
+			// 同一种只戴一件：戴上 grave_cross 之后，原先戴着的 hat_party 还在（另一种）。
+			fmt.Fprint(w, "hat_party\n")
+			if id != "hat_party" {
+				fmt.Fprintln(w, id)
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -234,17 +252,19 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 	for _, want := range []string{"client   profile mmr=1000 games=2 wins=1", "client   matches 2 first=b-new settled win",
 		"client   replay b-new 7 bytes", "client   replay b-old refused: 404",
 		"client   catalog 2 items", "client   catalog   grave_cross 150 -", "client   catalog   hat_party 200 owned",
-		"client   bought grave_cross coins=140 gems=20"} {
+		"client   bought grave_cross coins=140 gems=20",
+		"client   worn 1 hat_party", "client   wearing hat_party grave_cross"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s", want, out)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 6 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
+	if len(asked) != 8 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
 		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" ||
-		asked[4] != "/v1/catalog?" || asked[5] != "POST /v1/cosmetic/buy?id=grave_cross" {
-		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross", asked)
+		asked[4] != "/v1/catalog?" || asked[5] != "POST /v1/cosmetic/buy?id=grave_cross" ||
+		asked[6] != "/v1/cosmetic/worn?" || asked[7] != "POST /v1/cosmetic/wear?id=grave_cross" {
+		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross, worn, wear grave_cross", asked)
 	}
 }
 
@@ -304,8 +324,10 @@ func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
 	if !strings.Contains(string(out), "client   profile mmr=1000 games=1 ") {
 		t.Fatalf("a match against a bot must not move the MMR; the profile line is off:\n%s", out)
 	}
-	// 商城：真 apid 的目录是五件；新账号只有 40 金币，最便宜的 150 —— 买第一件要是"被拒 402"，不是失败。
-	for _, want := range []string{"client   catalog 5 items", "client   bought grave_cross refused: 402"} {
+	// 商城：真 apid 的目录是五件；新账号只有 40 金币，最便宜的 150 —— 买第一件要是"被拒 402"，不是失败；
+	// 什么都没买成，所以戴着的一览是空的、没有可戴的。
+	for _, want := range []string{"client   catalog 5 items", "client   bought grave_cross refused: 402",
+		"client   worn 0", "client   wearing nothing: nothing is owned"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s", want, out)
 		}

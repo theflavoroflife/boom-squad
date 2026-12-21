@@ -185,6 +185,16 @@ func TestBitset(t *testing.T) {
 	if hasBit(nil, 0) || hasBit(b, 999) {
 		t.Error("bits past the end must read as not owned")
 	}
+	cleared := clearBit(b, 7)
+	for i := range 24 {
+		want := i == 0 || i == 8 || i == 21
+		if hasBit(cleared, i) != want {
+			t.Errorf("after clearing bit 7, bit %d = %v, want %v", i, hasBit(cleared, i), want)
+		}
+	}
+	if !hasBit(b, 7) {
+		t.Error("clearBit must not touch the slice it was given")
+	}
 }
 
 // TestBuyCosmetic：用对局奖励的金币买一顶帽子；再买一次被拒且不扣钱；对账为 0。
@@ -212,6 +222,55 @@ func TestBuyCosmetic(t *testing.T) {
 	owned, err := e.Cosmetics(ctx, p)
 	if err != nil || len(owned) != 1 || owned[0] != "hat_party" {
 		t.Fatalf("owned = %v (%v), want [hat_party]", owned, err)
+	}
+	if bad, err := e.Reconcile(ctx); err != nil || len(bad) != 0 {
+		t.Fatalf("reconcile: %v %+v", err, bad)
+	}
+}
+
+// TestWearCosmetic：只能戴拥有的；同一种（id 的前缀：hat / grave / skin）只戴一件，再戴一件就换下来；
+// 不存在的 id、没买过的都是错，而且什么都没改；没戴过的玩家回空；戴不改变拥有。
+func TestWearCosmetic(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	p := newPlayer(50)
+	for i := range 5 {
+		if _, err := e.Purchase(ctx, p, "coins_100", fmt.Sprintf("gems-to-coins-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, key := range map[string]string{"hat_party": "h1", "grave_cross": "g1", "grave_rock": "g2"} {
+		if _, err := e.BuyCosmetic(ctx, p, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if worn, err := e.Worn(ctx, p); err != nil || len(worn) != 0 {
+		t.Fatalf("a fresh player wears %v (%v), want nothing", worn, err)
+	}
+	if _, err := e.WearCosmetic(ctx, p, "skin_gold"); !errors.Is(err, ErrNotOwned) {
+		t.Fatalf("wearing an unowned skin gave %v, want ErrNotOwned", err)
+	}
+	if _, err := e.WearCosmetic(ctx, p, "hat_nothing"); !errors.Is(err, ErrNoSuchCosmetic) {
+		t.Fatalf("wearing an id that does not exist gave %v, want ErrNoSuchCosmetic", err)
+	}
+	if worn, err := e.Worn(ctx, p); err != nil || len(worn) != 0 {
+		t.Fatalf("a refused wear changed what is worn: %v (%v)", worn, err)
+	}
+	worn, err := e.WearCosmetic(ctx, p, "hat_party")
+	if err != nil || fmt.Sprint(worn) != "[hat_party]" {
+		t.Fatalf("after wearing hat_party: %v (%v), want [hat_party]", worn, err)
+	}
+	if worn, err = e.WearCosmetic(ctx, p, "grave_cross"); err != nil || fmt.Sprint(worn) != "[hat_party grave_cross]" {
+		t.Fatalf("after also wearing grave_cross: %v (%v), want [hat_party grave_cross]", worn, err)
+	}
+	if worn, err = e.WearCosmetic(ctx, p, "grave_rock"); err != nil || fmt.Sprint(worn) != "[hat_party grave_rock]" {
+		t.Fatalf("wearing another grave must replace the first: %v (%v), want [hat_party grave_rock]", worn, err)
+	}
+	if again, err := e.Worn(ctx, p); err != nil || fmt.Sprint(again) != "[hat_party grave_rock]" {
+		t.Fatalf("Worn: %v (%v), want [hat_party grave_rock]", again, err)
+	}
+	if owned, err := e.Cosmetics(ctx, p); err != nil || fmt.Sprint(owned) != "[hat_party grave_cross grave_rock]" {
+		t.Fatalf("wearing changed what is owned: %v (%v)", owned, err)
 	}
 	if bad, err := e.Reconcile(ctx); err != nil || len(bad) != 0 {
 		t.Fatalf("reconcile: %v %+v", err, bad)

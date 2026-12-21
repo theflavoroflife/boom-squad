@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -107,17 +108,99 @@ func (e *Econ) Cosmetics(ctx context.Context, player uint64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return idsIn(owned), nil
+}
+
+var (
+	// ErrNoSuchCosmetic 是这个 id 不在 content/cosmetics.txt 里。
+	ErrNoSuchCosmetic = errors.New("econ: no such cosmetic")
+	// ErrNotOwned 是有了这一件、但玩家还没买（或没被送）。
+	ErrNotOwned = errors.New("econ: not owned")
+)
+
+// cosmeticKind 是一件装饰物的种类：id 的第一个 `_` 前面（`hat_party` → `hat`）。
+// 同一种只能戴一件 —— 再戴一件就是换下来。
+func cosmeticKind(id string) string {
+	kind, _, _ := strings.Cut(id, "_")
+	return kind
+}
+
+// WearCosmetic 戴上一件**已经拥有**的装饰物；同一种（`hat_` / `grave_` / `skin_`）只戴一件，
+// 戴另一件就把原来那件换下来。回戴上的一览（按 bit 下标）。不扣钱、不幂等：
+// 戴是最后写入的那次说了算，重复戴同一件什么都不变。
+func (e *Econ) WearCosmetic(ctx context.Context, player uint64, id string) ([]string, error) {
+	bit := content.CosmeticBit(id)
+	if bit < 0 {
+		return nil, ErrNoSuchCosmetic
+	}
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO player_cosmetic (player_id) VALUES ($1) ON CONFLICT (player_id) DO NOTHING`, int64(player)); err != nil {
+		return nil, err
+	}
+	var owned, worn []byte
+	if err := tx.QueryRow(ctx,
+		`SELECT owned, worn FROM player_cosmetic WHERE player_id = $1 FOR UPDATE`, int64(player)).Scan(&owned, &worn); err != nil {
+		return nil, err
+	}
+	if !hasBit(owned, bit) {
+		return nil, ErrNotOwned
+	}
+	kind := cosmeticKind(id)
+	for i, other := range content.Cosmetics {
+		if i != bit && cosmeticKind(other) == kind {
+			worn = clearBit(worn, i)
+		}
+	}
+	worn = setBit(worn, bit)
+	if _, err := tx.Exec(ctx,
+		`UPDATE player_cosmetic SET worn = $2, updated_at = now() WHERE player_id = $1`,
+		int64(player), worn); err != nil {
+		return nil, err
+	}
+	return idsIn(worn), tx.Commit(ctx)
+}
+
+// Worn 是一个玩家戴着的一览（按 bit 下标）。没戴过的玩家回空。
+func (e *Econ) Worn(ctx context.Context, player uint64) ([]string, error) {
+	var worn []byte
+	err := e.pool.QueryRow(ctx,
+		`SELECT worn FROM player_cosmetic WHERE player_id = $1`, int64(player)).Scan(&worn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return idsIn(worn), nil
+}
+
+// idsIn 把一个 bitset 变成 id（按 bit 下标）。
+func idsIn(b []byte) []string {
 	var out []string
 	for i, id := range content.Cosmetics {
-		if hasBit(owned, i) {
+		if hasBit(b, i) {
 			out = append(out, id)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func hasBit(b []byte, i int) bool {
 	return i/8 < len(b) && b[i/8]&(1<<(i%8)) != 0
+}
+
+// clearBit 返回清了第 i 位的**新**切片。
+func clearBit(b []byte, i int) []byte {
+	out := append([]byte(nil), b...)
+	if i/8 < len(out) {
+		out[i/8] &^= 1 << (i % 8)
+	}
+	return out
 }
 
 // setBit 返回置了第 i 位的**新**切片（需要时加长）。

@@ -9,6 +9,8 @@
 //	GET  /v1/cosmetics                 Authorization: Session <hex>：已有的装饰物，一行一个 id
 //	GET  /v1/catalog                   同上：商城里卖的每一件 `id price owned`（商店界面）
 //	POST /v1/cosmetic/buy?id=hat_party Idempotency-Key 必填，金币付
+//	POST /v1/cosmetic/wear?id=hat_party Authorization: Session <hex>：戴上一件已有的（每种一件，再戴即换），回戴着的一览
+//	GET  /v1/cosmetic/worn              同上：戴着的一览，一行一个 id
 //	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
 //	GET  /v1/health                                      不查凭据：活着、库连得上、起了多久（探活 / 探就绪）
@@ -67,6 +69,8 @@ type economy interface {
 	GrantIAP(ctx context.Context, player uint64, gems int64, platformOrderID string) (econ.Wallet, error)
 	Cosmetics(ctx context.Context, player uint64) ([]string, error)
 	BuyCosmetic(ctx context.Context, player uint64, id, idemKey string) (econ.Wallet, error)
+	WearCosmetic(ctx context.Context, player uint64, id string) ([]string, error) // 没有的回 econ.ErrNotOwned / ErrNoSuchCosmetic
+	Worn(ctx context.Context, player uint64) ([]string, error)
 	Profile(ctx context.Context, player uint64) (econ.Profile, error)
 	Matches(ctx context.Context, player uint64, limit int) ([]econ.MatchRecord, error)
 	BattlePlayers(ctx context.Context, battleID string) ([]uint64, error) // 没开过的局回 econ.ErrNoSuchBattle
@@ -322,6 +326,8 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/purchase", s.purchase)
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
 	mux.HandleFunc("/v1/cosmetics", s.cosmetics)
+	mux.HandleFunc("/v1/cosmetic/worn", s.worn)
+	mux.HandleFunc("/v1/cosmetic/wear", s.wearCosmetic)
 	mux.HandleFunc("/v1/catalog", s.catalog)
 	mux.HandleFunc("/v1/profile", s.profile)
 	mux.HandleFunc("/v1/matches", s.matches)
@@ -477,6 +483,54 @@ func (s *server) buyCosmetic(w http.ResponseWriter, r *http.Request) {
 	default:
 		logf("cosmetic player=%d id=%s", p, id)
 		fmt.Fprintf(w, "coins %d\ngems %d\n", wal.Coins, wal.Gems)
+	}
+}
+
+// worn 是 `GET /v1/cosmetic/worn`：戴着的一览，一行一个 id（每种最多一件）。
+func (s *server) worn(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	ids, err := s.econ.Worn(r.Context(), p)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for _, id := range ids {
+		fmt.Fprintln(w, id)
+	}
+}
+
+// wearCosmetic 是 `POST /v1/cosmetic/wear?id=hat_party`：戴上一件**已经拥有**的装饰物（同一种只戴一件，
+// 戴另一件就是换下来），回戴上的一览，一行一个 id。不扣钱，所以不要幂等键。
+func (s *server) wearCosmetic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		http.Error(w, "id is required", http.StatusBadRequest)
+		return
+	}
+	ids, err := s.econ.WearCosmetic(r.Context(), p, id)
+	switch {
+	case errors.Is(err, econ.ErrNotOwned):
+		http.Error(w, "not owned", http.StatusNotFound)
+	case errors.Is(err, econ.ErrNoSuchCosmetic):
+		http.Error(w, "no such cosmetic", http.StatusNotFound)
+	case err != nil:
+		fail(w, err)
+	default:
+		logf("cosmetic player=%d wear=%s", p, id)
+		for _, id := range ids {
+			fmt.Fprintln(w, id)
+		}
 	}
 }
 

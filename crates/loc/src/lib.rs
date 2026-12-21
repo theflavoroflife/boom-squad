@@ -194,9 +194,13 @@ pub enum Msg {
     DevAccountUnavailable,
     /// `{0}` = 经济服务地址，`{1}` = 件数，`{2}` = 金币
     DevShopHeader,
-    /// `{0}` = id，`{1}` = 价格，`{2}` = 拥有标记（`-` 或 [`Msg::DevShopOwned`]）
+    /// `{0}` = id，`{1}` = 价格，`{2}` = 拥有标记（`-`、[`Msg::DevShopOwned`] 或 [`Msg::DevShopWorn`]）
     DevShopLine,
     DevShopOwned,
+    /// 目录里正戴着的那一件
+    DevShopWorn,
+    /// `{0}` = 戴着的一览（已经按语言拼好）
+    DevWearing,
     /// `{0}` = id，`{1}` = 金币，`{2}` = 钻石
     DevBought,
     /// `{0}` = 文件，`{1}` = 字节数
@@ -247,6 +251,7 @@ impl Msg {
                  \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --shop --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --buy ID --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20      sim-dev --wear ID --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --fetch-replay BATTLE --name NAME [-o FILE] [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --replay FILE.wrpl [--lang en|zh]\n\
                  \n\
@@ -261,9 +266,12 @@ impl Msg {
                  \n\
                  With --shop it signs in the same way and prints what the economy\n\
                  service (--api, default http://127.0.0.1:7960) sells: one line per\n\
-                 cosmetic, its price in coins and whether you own it. --buy ID buys\n\
-                 one and prints the wallet afterwards. Neither opens a window or\n\
-                 plays a match. With --fetch-replay BATTLE it signs in, downloads\n\
+                 cosmetic, its price in coins and whether you own it (or are\n\
+                 wearing it). --buy ID buys one and prints the wallet afterwards;\n\
+                 --wear ID puts on one you own (one per kind: hat / grave /\n\
+                 skin; wearing another swaps it) and prints what you wear. None\n\
+                 of them opens a window or plays a match. With --fetch-replay\n\
+                 BATTLE it signs in, downloads\n\
                  that battle's .wrpl from the economy service into <battle>.wrpl (or\n\
                  -o FILE) and opens it like --replay would.\n\
                  \n\
@@ -277,6 +285,7 @@ impl Msg {
                  \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --shop --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --buy ID --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20     sim-dev --wear ID --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --fetch-replay 对局号 --name 名字 [-o 文件] [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --replay 文件.wrpl [--lang en|zh]\n\
                  \n\
@@ -290,8 +299,9 @@ impl Msg {
                  \n\
                  带 --shop 就同样登录，再打出经济服务（--api，默认\n\
                  http://127.0.0.1:7960）卖的东西：一件一行，是价格（金币）和\n\
-                 你有没有。--buy ID 买一件，打买完的钱包。两个都不开窗口、\n\
-                 都不打局。带 --fetch-replay 对局号 就同样登录，把那一局的 .wrpl 从经济服务\n\
+                 你有没有（或者正戴着）。--buy ID 买一件，打买完的钱包；--wear ID\n\
+                 戴上一件已有的（每种一件：帽子 / 墓碑 / 皮肤，再戴一件就是换下来），\n\
+                 打戴着的一览。它们都不开窗口、都不打局。带 --fetch-replay 对局号 就同样登录，把那一局的 .wrpl 从经济服务\n\
                  拿下来存成 <对局号>.wrpl（或 -o 文件），再像 --replay 那样打开。\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
@@ -520,6 +530,8 @@ impl Msg {
                 "{0}  {1} 金币  {2}",
             ],
             Msg::DevShopOwned => ["owned", "已拥有"],
+            Msg::DevShopWorn => ["worn", "戴着"],
+            Msg::DevWearing => ["-- wearing {0}", "-- 戴着 {0}"],
             Msg::DevBought => [
                 "-- bought {0}; now {1} coins, {2} gems",
                 "-- 已购买 {0}；现在 {1} 金币、{2} 钻石",
@@ -645,6 +657,8 @@ mod tests {
             Msg::DevBought,
             Msg::DevReplaySaved,
             Msg::DevReplayBadId,
+            Msg::DevShopWorn,
+            Msg::DevWearing,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {

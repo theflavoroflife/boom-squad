@@ -84,6 +84,16 @@ func (f *fakeEcon) BuyCosmetic(ctx context.Context, player uint64, id, key strin
 	return wallet, f.err
 }
 
+func (f *fakeEcon) WearCosmetic(ctx context.Context, player uint64, id string) ([]string, error) {
+	f.calls = append(f.calls, fmt.Sprintf("WearCosmetic %d %s", player, id))
+	return []string{"hat_party"}, f.err
+}
+
+func (f *fakeEcon) Worn(ctx context.Context, player uint64) ([]string, error) {
+	f.calls = append(f.calls, fmt.Sprintf("Worn %d", player))
+	return []string{"hat_party"}, f.err
+}
+
 func (f *fakeEcon) Profile(ctx context.Context, player uint64) (econ.Profile, error) {
 	f.calls = append(f.calls, fmt.Sprintf("Profile %d", player))
 	return econ.Profile{MMR: 1000, Games: 3, Wins: 2}, f.err
@@ -308,6 +318,15 @@ func TestSessionEndpointsAnswers(t *testing.T) {
 		{"cosmetic: not for sale", "POST", "/v1/cosmetic/buy?id=nope", session, "h1", econ.ErrNotForSale, false, 404, "not for sale"},
 		{"cosmetic: insufficient", "POST", "/v1/cosmetic/buy?id=hat_party", session, "h1", econ.ErrInsufficient, false, 402, "insufficient balance"},
 		{"cosmetic bought", "POST", "/v1/cosmetic/buy?id=hat_party", session, "h1", nil, false, 200, "coins 30\ngems 2"},
+
+		{"worn", "GET", "/v1/cosmetic/worn", session, "", nil, false, 200, "hat_party"},
+		{"worn storage failure", "GET", "/v1/cosmetic/worn", session, "", errors.New("boom"), false, 500, "internal error"},
+		{"cosmetic wear is POST only", "GET", "/v1/cosmetic/wear?id=hat_party", session, "", nil, false, 405, "POST only"},
+		{"cosmetic wear needs an id", "POST", "/v1/cosmetic/wear", session, "", nil, false, 400, "id is required"},
+		{"cosmetic: not owned", "POST", "/v1/cosmetic/wear?id=skin_gold", session, "", econ.ErrNotOwned, false, 404, "not owned"},
+		{"cosmetic: no such cosmetic to wear", "POST", "/v1/cosmetic/wear?id=nope", session, "", econ.ErrNoSuchCosmetic, false, 404, "no such cosmetic"},
+		{"cosmetic: wear storage failure", "POST", "/v1/cosmetic/wear?id=hat_party", session, "", errors.New("boom"), false, 500, "internal error"},
+		{"cosmetic worn", "POST", "/v1/cosmetic/wear?id=hat_party", session, "", nil, false, 200, "hat_party"},
 	}, true, true)
 	runRows(t, []row{
 		{"dev iap is off by default", "POST", "/v1/dev/iap?gems=50&order=o1", session, "", nil, false, 403, "dev IAP is off (apid -allow-dev-iap)"},
@@ -325,6 +344,8 @@ func TestSessionEndpointsHandThePlayerToEcon(t *testing.T) {
 		{"POST", "/v1/purchase?sku=coins_100", "k1"},
 		{"POST", "/v1/dev/iap?gems=50&order=o1", ""},
 		{"POST", "/v1/cosmetic/buy?id=hat_party", "h1"},
+		{"GET", "/v1/cosmetic/worn", ""},
+		{"POST", "/v1/cosmetic/wear?id=hat_party", ""},
 	} {
 		if code, _ := do(t, srv, r.method, r.path, session, r.key); code != 200 {
 			t.Fatalf("%s %s: got %d", r.method, r.path, code)
@@ -333,7 +354,8 @@ func TestSessionEndpointsHandThePlayerToEcon(t *testing.T) {
 	// 没有会话的请求不该碰到经济库。
 	do(t, srv, "GET", "/v1/wallet", "", "")
 	do(t, srv, "GET", "/v1/wallet", banned, "")
-	want := []string{"Wallet 5", "Profile 5", "Cosmetics 5", "Purchase 5 coins_100 k1", "GrantIAP 5 50 o1", "BuyCosmetic 5 hat_party h1"}
+	want := []string{"Wallet 5", "Profile 5", "Cosmetics 5", "Purchase 5 coins_100 k1", "GrantIAP 5 50 o1", "BuyCosmetic 5 hat_party h1",
+		"Worn 5", "WearCosmetic 5 hat_party"}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("econ was called:\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
 	}
