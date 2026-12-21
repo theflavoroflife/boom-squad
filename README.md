@@ -472,7 +472,9 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 `GateClient.ForApi(api)` 给只问 apid 的客户端，`OnlineSession.Who` 是登录成的账号 + 会话。冒烟多一个
 `-api http://127.0.0.1:7960`：收场之后问一遍，每个答案一行 `client   profile … / matches … / replay …`。
 **先等到这一局 settled（`Matches` 问到第一行不再是 running，最多 10 秒）再读 `Profile`** —— 局数数的是结算过的局，
-先问会赶在结算入库之前。
+先问会赶在结算入库之前。看商城、买东西也同日有了：`Catalog`（`GET /v1/catalog`，`CatalogItem[]`：id、金币价、有没有）、
+`Buy(session, id, idempotencyKey)`（带 `Idempotency-Key` 的 `POST /v1/cosmetic/buy?id=…`，回 `Wallet`；402 / 409 / 404
+是 `GateRefusedException`，apid 的原话在里头）；冒烟 `-api` 的最后打 `client   catalog N items`、一件一行、`client   bought …`。
 
 放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
 终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长 / 帧的 tick 非降序
@@ -2323,7 +2325,12 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 `target/hv/mut-matches.py` 六条全红（胜负算反、不看 limit、顺序倒了、默认 limit 错、SQL 排序反、按玩家找的条件错）。
 C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matches / FetchReplay`，冒烟 `NetBridgeSmoke -api`
 打完之后问一遍；见上面「Unity 场景里的壳」），放录像的也有了（`ReplayPlayer`，冒烟 `NetBridgeSmoke -play-replay`，
-放完比终局哈希），场景里显示战绩、局数、录像的个人页还没画。
+放完比终局哈希），场景里显示战绩、局数、录像的个人页还没画。商城的两条同日也有了（`GateClient.Catalog / Buy`：目录
+一行一件解析成 `CatalogItem`，买是带 `Idempotency-Key` 的 POST，被拒是 `GateRefusedException`；冒烟 `-api` 打完之后
+打目录、买第一件还没有的 —— 新账号 40 金币买不起，所以那一行是 `client   bought grave_cross refused: 402 …`，
+对着替身 apid 是 `coins=140 gems=20`）。变异 `target/hv/mut-csharp-shop.py` 五条全红（键的头改名、目录读错接口、
+`owned` 永远 false、冒烟把 owned 打成 `-`、钱包两栏对调）；没盖的：回答里没有钱包行的 400 / `duplicate` 那条
+（`WireException`）没有 C# 测试。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
 `.wrpl`（`sim-dev --replay`、`roomcli -replay`、C# 的 `ReplayPlayer` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。

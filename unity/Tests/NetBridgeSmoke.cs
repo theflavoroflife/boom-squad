@@ -17,7 +17,8 @@ using BoomSquad;
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
 // 也试着拿一次 —— 没有录像的局 apid 回 404，要打印成"被拒"而不是失败。结算和落盘在收场之后一会儿才到，问到
-// settled / 拿到为止（最多 10 秒）。
+// settled / 拿到为止（最多 10 秒）。最后看商城（`GET /v1/catalog`，一件一行）并买第一件还没有的（带 `Idempotency-Key`
+// 的 `POST /v1/cosmetic/buy`）：钱不够（402）也是"被拒"。
 //
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
@@ -194,6 +195,34 @@ internal static class NetBridgeSmoke
                 {
                     Console.WriteLine("client   replay {0} refused: {1}", ms[1].Battle, e.Message);
                 }
+            }
+            // 商城：目录一件一行，然后买第一件还没有的。新账号的钱往往不够 —— 被拒（402）是"被拒"，不是失败。
+            CatalogItem[] items = client.Catalog(session.Who.Session);
+            Console.WriteLine("client   catalog {0} items", items.Length);
+            CatalogItem first = new CatalogItem();
+            bool haveFirst = false;
+            foreach (CatalogItem it in items)
+            {
+                Console.WriteLine("client   catalog   {0} {1} {2}", it.Id, it.Price, it.Owned ? "owned" : "-");
+                if (!it.Owned && !haveFirst)
+                {
+                    first = it;
+                    haveFirst = true;
+                }
+            }
+            if (!haveFirst)
+            {
+                Console.WriteLine("client   bought nothing: everything is owned");
+                return 0;
+            }
+            try
+            {
+                Wallet w = client.Buy(session.Who.Session, first.Id, "smoke-" + session.Who.Player + "-" + DateTime.UtcNow.Ticks);
+                Console.WriteLine("client   bought {0} coins={1} gems={2}", first.Id, w.Coins, w.Gems);
+            }
+            catch (GateRefusedException e)
+            {
+                Console.WriteLine("client   bought {0} refused: {1}", first.Id, e.Message);
             }
             return 0;
         }

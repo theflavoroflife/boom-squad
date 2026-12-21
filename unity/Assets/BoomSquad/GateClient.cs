@@ -48,8 +48,23 @@ namespace BoomSquad
         public string Started, Ended, EndTick;
     }
 
-    // 登录和排队：两条 HTTP（hosts/roomcli/main.go 的 signIn / queueAt）。带了 apid 的地址还能问战绩、拿录像
-    // （profile / matches / fetchReplay，和 roomcli 的 `-fetch-replay` 同三条 GET）。
+    // 商城里的一件（`GET /v1/catalog` 的一行 `id price owned`）：价钱是金币，`Owned` 是这个人有没有。
+    public struct CatalogItem
+    {
+        public string Id;
+        public int Price;
+        public bool Owned;
+    }
+
+    // 一个钱包（`POST /v1/cosmetic/buy` 回的两行）。
+    public struct Wallet
+    {
+        public long Coins, Gems;
+    }
+
+    // 登录和排队：两条 HTTP（hosts/roomcli/main.go 的 signIn / queueAt）。带了 apid 的地址还能问战绩、拿录像、看商城、
+    // 买东西（profile / matches / fetchReplay / catalog / buy，和 roomcli 的 `-fetch-replay`、sim-dev 的 `--shop` / `--buy`
+    // 同几条 HTTP）。
     //
     // 用 `HttpWebRequest` 而不是 `HttpClient`：前者在 Unity 的每个脚本运行时里都有。
     public sealed class GateClient
@@ -194,6 +209,55 @@ namespace BoomSquad
             return Get(api + "/v1/replay?battle=" + Uri.EscapeDataString(battle), Session(session), TimeSpan.FromSeconds(60));
         }
 
+        // 商城目录：`GET {api}/v1/catalog`，带会话，一行一件 `id price owned`（服务端按 id 排好）。行解析不了是 WireException。
+        public CatalogItem[] Catalog(byte[] session)
+        {
+            NeedApi();
+            string body = Text(Get(api + "/v1/catalog", Session(session), TimeSpan.FromSeconds(30)));
+            var list = new System.Collections.Generic.List<CatalogItem>();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string raw in body.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+                string[] f = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                int price;
+                if (f.Length != 3 || !int.TryParse(f[1], System.Globalization.NumberStyles.Integer, inv, out price) ||
+                    (f[2] != "0" && f[2] != "1"))
+                    throw new WireException("a catalog line does not parse: \"" + line + "\"");
+                list.Add(new CatalogItem { Id = f[0], Price = price, Owned = f[2] == "1" });
+            }
+            return list.ToArray();
+        }
+
+        // 买一件装饰物：`POST {api}/v1/cosmetic/buy?id=ID`，带会话和 `Idempotency-Key`（同一次购买重发要带同一个键），
+        // 回买完的钱包 "coins N\ngems M"。被拒（402 钱不够 / 409 已经有了 / 404 不卖）是 GateRefusedException，正文原样带上。
+        public Wallet Buy(byte[] session, string id, string idempotencyKey)
+        {
+            NeedApi();
+            if (string.IsNullOrEmpty(idempotencyKey))
+                throw new ArgumentException("a purchase needs an idempotency key", "idempotencyKey");
+            string body = Post(api + "/v1/cosmetic/buy?id=" + Uri.EscapeDataString(id), Session(session), idempotencyKey, TimeSpan.FromSeconds(30));
+            var w = new Wallet();
+            bool haveCoins = false, haveGems = false;
+            foreach (string raw in body.Split('\n'))
+            {
+                string[] kv = raw.Trim().Split(new[] { ' ' }, 2);
+                if (kv.Length != 2)
+                    continue;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                switch (kv[0])
+                {
+                    case "coins": w.Coins = long.Parse(kv[1], inv); haveCoins = true; break;
+                    case "gems": w.Gems = long.Parse(kv[1], inv); haveGems = true; break;
+                }
+            }
+            if (!haveCoins || !haveGems)
+                throw new WireException("the buy answer does not parse: \"" + body + "\"");
+            return w;
+        }
+
         static string Session(byte[] session)
         {
             return "Session " + Wire.Hex(session);
@@ -203,11 +267,17 @@ namespace BoomSquad
         void NeedApi()
         {
             if (api == null)
-                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay need it");
+                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay / catalog / buy need it");
         }
 
         // 一条空正文的 POST。非 200 回 GateRefusedException，正文原样带上。
         static string Post(string url, string authorization, TimeSpan timeout)
+        {
+            return Post(url, authorization, null, timeout);
+        }
+
+        // 同上，`idempotencyKey` 不为空时多带一行 `Idempotency-Key`。
+        static string Post(string url, string authorization, string idempotencyKey, TimeSpan timeout)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
@@ -215,6 +285,8 @@ namespace BoomSquad
             req.Timeout = req.ReadWriteTimeout = (int)timeout.TotalMilliseconds;
             if (authorization != null)
                 req.Headers.Set(HttpRequestHeader.Authorization, authorization);
+            if (!string.IsNullOrEmpty(idempotencyKey))
+                req.Headers.Set("Idempotency-Key", idempotencyKey);
             try
             {
                 return ReadAll(req);

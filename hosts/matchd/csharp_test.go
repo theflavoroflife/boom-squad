@@ -160,6 +160,8 @@ func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
 // 打完一局之后，C# 客户端自己问战绩和录像（`GateClient.Profile / Matches / FetchReplay`，apid 的三条 GET）：apid 的
 // 替身只认带会话的 GET，回两行战绩和一份录像；第二局没有录像（404），客户端要把它说成"被拒"而不是失败。
 // 顺序也是玩家会做的顺序：先等这一局结算（matches 问到不是 running），再读战绩（局数要算上刚打的这一局），再拿录像。
+// 最后看一眼商城（`GateClient.Catalog`，`GET /v1/catalog`）并买目录里第一件还没有的（`GateClient.Buy`，带
+// `Idempotency-Key` 的 POST），打目录每一行和买完的钱包。
 //
 // 替身而不是真 apid：CI 的 Windows 列有 csc 没有 PostgreSQL，闸表作业反过来 —— 真库的那一条在下面，只在本机跑。
 func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
@@ -180,13 +182,22 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || len(r.Header.Get("Authorization")) < 8+32 ||
+		buy := r.Method == http.MethodPost && r.URL.Path == "/v1/cosmetic/buy"
+		if (r.Method != http.MethodGet && !buy) || len(r.Header.Get("Authorization")) < 8+32 ||
 			!strings.HasPrefix(r.Header.Get("Authorization"), "Session ") {
 			http.Error(w, "a session is required", http.StatusUnauthorized)
 			return
 		}
+		how := ""
+		if buy {
+			if r.Header.Get("Idempotency-Key") == "" {
+				http.Error(w, "Idempotency-Key header is required", http.StatusBadRequest)
+				return
+			}
+			how = "POST "
+		}
 		mu.Lock()
-		asked = append(asked, r.URL.Path+"?"+r.URL.RawQuery)
+		asked = append(asked, how+r.URL.Path+"?"+r.URL.RawQuery)
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/profile":
@@ -200,6 +211,14 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte("WRPL\x00\x01\x02"))
+		case "/v1/catalog":
+			fmt.Fprint(w, "grave_cross 150 0\nhat_party 200 1\n")
+		case "/v1/cosmetic/buy":
+			if r.URL.Query().Get("id") != "grave_cross" {
+				http.Error(w, "already owned", http.StatusConflict)
+				return
+			}
+			fmt.Fprint(w, "coins 140\ngems 20\n")
 		default:
 			http.NotFound(w, r)
 		}
@@ -213,16 +232,19 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 		t.Fatalf("NetBridgeSmoke: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", err, out, c.log("matchd"), c.log("battled"))
 	}
 	for _, want := range []string{"client   profile mmr=1000 games=2 wins=1", "client   matches 2 first=b-new settled win",
-		"client   replay b-new 7 bytes", "client   replay b-old refused: 404"} {
+		"client   replay b-new 7 bytes", "client   replay b-old refused: 404",
+		"client   catalog 2 items", "client   catalog   grave_cross 150 -", "client   catalog   hat_party 200 owned",
+		"client   bought grave_cross coins=140 gems=20"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("the C# client did not print %q:\n%s", want, out)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 4 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
-		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" {
-		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old", asked)
+	if len(asked) != 6 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
+		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" ||
+		asked[4] != "/v1/catalog?" || asked[5] != "POST /v1/cosmetic/buy?id=grave_cross" {
+		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old, catalog, buy grave_cross", asked)
 	}
 }
 
@@ -281,6 +303,12 @@ func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "client   profile mmr=1000 games=1 ") {
 		t.Fatalf("a match against a bot must not move the MMR; the profile line is off:\n%s", out)
+	}
+	// 商城：真 apid 的目录是五件；新账号只有 40 金币，最便宜的 150 —— 买第一件要是"被拒 402"，不是失败。
+	for _, want := range []string{"client   catalog 5 items", "client   bought grave_cross refused: 402"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# client did not print %q:\n%s", want, out)
+		}
 	}
 }
 
