@@ -92,6 +92,12 @@ namespace BoomSquad
         ProfilePanel page;
         int pageSeen = -1;
 
+        // 此刻在打 / 在放的那一局（放录像、热座、联机三路各有一个）；哪一路都没开就是 null。
+        SimMatch Current
+        {
+            get { return Player != null ? Player.Match : Local != null ? Local : Session != null ? Session.Match : null; }
+        }
+
         // 编辑器里看一眼用的：Phase / tick / 席位 / 收场那一行。
         public string Status
         {
@@ -437,6 +443,14 @@ namespace BoomSquad
         void OnGUI()
         {
             GUI.Box(new Rect(10, 10, 1100, 90), Status);
+            // 状态框右边：HUD，一队一行（血、活着的虫子、轮到谁）—— 三路（放录像 / 热座 / 联机）都画，哪一局在手上就读哪一局。
+            SimMatch now = Current;
+            if (now != null)
+            {
+                string[] lines = Hud.Read(now).Lines();
+                for (int i = 0; i < lines.Length; i++)
+                    GUI.Label(new Rect(760, 36 + 22 * i, 340, 20), lines[i]);
+            }
             if (Player != null)
             {
                 float want = GUI.HorizontalSlider(new Rect(20, 96, 700, 16), Player.Tick, 0f, Player.Replay.Ticks);

@@ -585,12 +585,20 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 一局一行 `client   profile-page    battle <局号> settled win`、`client   profile-page  replay no-such-battle refused: 404`、
 `client   profile-page  replay <局号> ticks=N winner=W verified=True carved=C`（放到底、终局哈希对上、挖过的块和联机那一遍一样多）。
 
+**HUD**（2026-12-21 起）：`Hud`（不碰 UnityEngine）`Read(SimMatch)`：每队活着的虫子几只、血加起来多少（死了的不算）、轮到哪一队
+（`AcceptsInput(team)`，没人能输入是 `Nobody`）；`Describe()` 是 `0=400/4 1=400/4 2=0/0 3=0/0 on=0`（四队的场地，只用两队时后两队是
+`0/0`），`Lines()` 是 OnGUI 一队一行 `team 0   400 hp   4 worms   < on turn`。Unity 壳里画在状态框右边，放录像 / 热座 / 联机三路都画
+（哪一局在手上就读哪一局）。冒烟 `-hotseat-bot 7` 在第 1 tick、第一次轮到队 1、收场各打一行 `client   botseat  tick T  hud …`
+（seed 7：`0=400/4 1=400/4 … on=0` → `1=114/2 … on=1` → `0=227/3 1=0/0 … on=-`），`TestCSharpHudCountsTheLiving` 核开局两队一样多、
+`on=1` 那一行、收场 `on=-` 和输的那队 `0/0`。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
 - `BoomSquadRunner`：`Start` → `BeginAsync()`（登录和排队两次 HTTP 在后台线程上，不挡开始那一帧；
   `State` 还是 Idle 的时候 `Update` 什么都不画），`Update` → `Frame()`，然后让画画的同步一下，
-  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行。`[SerializeField]`：gate / match / api / playerName
+  `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行，框的右边是 HUD（上面「HUD」，一队一行）。
+  `[SerializeField]`：gate / match / api / playerName
   （默认 `127.0.0.1:7900` / `:7950` / `:7960`，就是 `scripts/dev-match.sh` 起的那两个口加 apid；`api` 留空就不问名册），两个画画的组件可以不挂。
   **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
   控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick

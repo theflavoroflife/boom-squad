@@ -375,6 +375,47 @@ func TestCSharpShopPanelOpensBuysAndWears(t *testing.T) {
 	}
 }
 
+// HUD（`Hud.Read`：Unity 壳里状态框右边画的那几行，不碰 UnityEngine）：每队活着的虫子几只、血加起来多少、轮到哪一队。冒烟
+// `-hotseat-bot 7` 在第 1 tick、第一次轮到队 1、收场各打一行 `client   botseat  tick T  hud 0=hp/alive 1=hp/alive 2=0/0 3=0/0 on=team`（四队的
+// 场地，这一局只用两队；seed 7：第 1 tick `0=400/4 1=400/4 on=0`，队 1 的回合 `1=114/2 on=1`，收场 `0=227/3 1=0/0 on=-`）：开局两队
+// 一样多、轮到队 0；轮到队 1 的那行是 `on=1`；收场没有人能输入（`on=-`）、输的那队（收场一行 `winner=` 的对面）`0/0`。
+func TestCSharpHudCountsTheLiving(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7: %v\n%s", err, out)
+	}
+	hud := regexp.MustCompile(`client\s+botseat\s+tick (\d+)\s+hud 0=(\d+)/(\d+) 1=(\d+)/(\d+)(?: \d+=\d+/\d+)* on=(\S+)`).FindAllStringSubmatch(string(out), -1)
+	if len(hud) < 3 {
+		t.Fatalf("the C# bot-seat smoke printed %d hud lines, want at least 3 (start, team 1's turn, end):\n%s", len(hud), out)
+	}
+	if hud[0][1] != "1" || hud[0][2] == "0" || hud[0][3] == "0" || hud[0][2] != hud[0][4] || hud[0][3] != hud[0][5] || hud[0][6] != "0" {
+		t.Fatalf("the hud at tick 1 is %q, want equal hp and worms on both teams and team 0 on turn", hud[0][0])
+	}
+	if hud[1][6] != "1" {
+		t.Fatalf("the second hud line is %q, want team 1 on turn", hud[1][0])
+	}
+	last := hud[len(hud)-1]
+	done := regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=(\d+) frames=\d+ hash=0x[0-9a-f]{16} turns=\d+ winner=(-?\d+)`).
+		FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# bot-seat smoke did not finish:\n%s", out)
+	}
+	if last[1] != done[1] || last[6] != "-" {
+		t.Fatalf("the last hud line is %q, want tick %s and on=- (nobody can act after the game):\n%s", last[0], done[1], out)
+	}
+	loser := "1"
+	if done[2] == "1" {
+		loser = "0"
+	}
+	if !strings.Contains(last[0], " "+loser+"=0/0 ") {
+		t.Fatalf("the hud at the end (%s) must show the losing team %s with 0 hp / 0 worms (winner %s):\n%s", last[0], loser, done[2], out)
+	}
+}
+
 // 装饰物 id → 场景里画成什么（`Hats.Of`）：形状看前缀、颜色看字节和，和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据；
 // 名册 → 一席一段的表（`Hats.Table`）按席位号放（一队一格，四队就是四格）、席位号超出队数的丢掉、没出现的席位是空的。冒烟 `-hats` 不联机，只算这几行
 // （Unity 那半 —— `WormDrawer` 按这张表给每队的球加几何体 —— 只有 `TestUnityShellCompiles` 编一遍）。
@@ -1121,6 +1162,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Assets/BoomSquad/GatePanel.cs",
+	"unity/Assets/BoomSquad/Hud.cs",
 	"unity/Assets/BoomSquad/ProfilePanel.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
