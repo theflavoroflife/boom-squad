@@ -16,7 +16,8 @@
    变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`），第二批八条（热座键盘 / 替对手结束回合 / 两个人共用键盘 / 线程上想 / 个人页 / 商城两条 /
    装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5），第三批四条（HUD 数活虫 / "戴着什么"那一块 / `Seek` 两条）全红
    （`mut-debt3.py`），第四批四条（`GateClient` 的局数列表 / 录像字节 / 真 apid 那条的录像和战绩）全红（`mut-debt4.py`，2026-12-22）；"联机打着的时候不给点"
-的判断抽成 `ProfilePanel.WatchBlocked` 之后有了测试和变异（同一天稍后）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+的判断抽成 `ProfilePanel.WatchBlocked` 之后有了测试和变异（同一天稍后）；收场的平局那一支有了定死的点（`Hud.WinnerOf` / `GameOverLine`，
+`mut-winner.py` 两条红）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
    对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
    冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
    编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
@@ -82,7 +83,8 @@
    矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
    macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）；和 §6 第 24 条同一种（runner 紧张、排队到点
    被取消）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的 macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）
-   排到了、绿了，矩阵也绿了。CI 第 136 次（`f9d6900`，准星线那刀的代码）**又红在 macOS 那一格**（16:40:17 → 16:55:19Z，正好 15 分钟、
+   排到了、绿了，矩阵也绿了。CI 第 140 次（`76f78b0`，只改文档）**又红在 macOS 那一格**（15 分 02 秒排队被取消，同 §6 第 24 条；没重跑），
+   第 141–143 次写这段时还在排队。CI 第 136 次（`f9d6900`，准星线那刀的代码）**又红在 macOS 那一格**（16:40:17 → 16:55:19Z，正好 15 分钟、
    空 runner、矩阵 skipped；同 §6 第 24 条；没重跑），同一份代码的第 137 次（`f320100`，那刀的交接）全绿；第 138 次（`2bf00f0`）/
    第 139 次（`3722956`）全绿；第 140 次（`76f78b0`，只改 HANDOFF.md）写这段时还在排队。CI 第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）**又红在 macOS 那一格**（同样排队 15 分钟没排到、被取消；
    这两个提交只改 HANDOFF.md / README.md；没重跑），中间的第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（macOS 各排了 5 分钟；134 的闸表
@@ -253,7 +255,8 @@
 （排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）、第 130 次（`fa61c33`）/ 第 131 次（`3ad91db`）全绿
 （macOS 那一格排了 10 / 5 分钟才排到）、第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）红在 macOS 那一格（同 128 / 129，排队到点被取消；
 没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）、第 136 次（`f9d6900`）红在 macOS 那一格（同上，没重跑）、
-   第 137 次（`f320100`）/ 第 138 次（`2bf00f0`）/ 第 139 次（`3722956`）全绿。2026-12-21，见 §5）。
+   第 137 次（`f320100`）/ 第 138 次（`2bf00f0`）/ 第 139 次（`3722956`）全绿、第 140 次（`76f78b0`）红在 macOS 那一格（同上，没重跑）。
+   2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -724,7 +727,8 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   （`f9d6900` 只改 Rust 的一个只读导出 + C#，macOS 那一列不编 C#）；没重跑。同一份代码的 137 全绿：macOS 16:41:22 → 16:43:15Z（排到就跑，
   1 分 53 秒），闸表 16:41:26→16:55:28Z（14 分 02 秒），Windows 3 分 51 秒，Linux 2 分 21 秒，wasm 46 秒，lint 23 秒。138 / 139（只改文档）
   全绿（138 的 macOS 排了 5 分钟：16:46:18 → 16:51:19Z 开跑；闸表 14 分 40 秒 / 13 分 36 秒）。第 140 次（`76f78b0`，只改 HANDOFF.md）
-  写这段时还在排队。
+  **又红在 macOS 那一格**（16:55:07 → 17:10:09Z，15 分 02 秒、空 runner、矩阵 skipped；同 §6 第 24 条；没重跑；其余五列绿）。第 141 次
+  （`4002f3a`）/ 第 142 次（`59ab42e`）/ 第 143 次（`73b0011` 的交接 `88a6d5f`）写这段时还在排队（17:08Z 起）。
 - **2026-12-21（UTC），`10df812` / `8da8082`（交接：回合计时）/ `7632901`（交接：收场）/ `8b32cb3`（交接：文档）在 GitHub Actions 上：
   第 132 / 135 次红在 macOS 那一格，第 133 / 134 次全绿**（run id 50843844528 / 50843954313 / 50844672608 / 50844959844）：132 的
   `aarch64-apple-darwin`（`macos-latest`）16:16:16 排队 → 16:31:18Z 被取消（15 分 02 秒，`runner` 空、没有日志），135 的 16:21:46 →
@@ -3247,7 +3251,10 @@ HUD 的第三块。`Hud.Over` = `IsOver`，`Hud.Winner` = 收场之后还有虫�
 `Nobody`，开局那行成了 `over=0`，测试抓到（"the game is still on"）。验了的：`TestCSharpHudNamesTheWinner` 先红在 0 行带 `over=`
 的 hud，绿时核开局 `over=-`、收场那行的 `over=` 等于冒烟 `winner=` 的那个数、`game over   team N wins` 那一行；三条 HUD 测试 +
 `TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟再多六行）+ `TestUnityShellCompiles` 绿。
-跳过的：没在编辑器里看过（本机没 Unity）；平局那条（`game over   draw`）没有冒烟走到过。变异脚本 2026-12-21 补上（`target/hv/mut-debt.py`：
+跳过的：没在编辑器里看过（本机没 Unity）；~~平局那条（`game over   draw`）没有冒烟走到过~~（2026-12-22：找赢家和那一行抽成
+`Hud.WinnerOf(Team[])` / `Hud.GameOverLine(winner)` 两个纯函数，冒烟开头五个定死的点盖着平局那一支 —— `hudwinner alive=0,0 over=-` /
+`alive=3,0 over=0` / `alive=0,2 over=1`、`hudover winner=- game over   draw` / `winner=0 … team 0 wins`；`target/hv/mut-winner.py`：同归于尽
+报成队 0 → 红、平局那一行永远不出现 → 红）。变异脚本 2026-12-21 补上（`target/hv/mut-debt.py`：
 赢的那队报错一队 → 红在 `over=1` 想要 `over=0`；`Over` 永远 false → 红在 `over=-`）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
