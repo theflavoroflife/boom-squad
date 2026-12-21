@@ -58,6 +58,8 @@ namespace BoomSquad
         [Header("商城面板")]
         [Tooltip("按一下开 / 关商城面板（登录 `playerName`，看 `api` 的目录、钱包，买、戴）。")]
         [SerializeField] KeyCode shopKey = KeyCode.Tab;
+        [Tooltip("按一下开 / 关个人页（登录 `playerName`，看 `api` 的战绩、最近几局；点一局看它的录像）。")]
+        [SerializeField] KeyCode profileKey = KeyCode.P;
 
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
@@ -86,6 +88,9 @@ namespace BoomSquad
         // 商城面板（按 `shopKey` 才开；关了就 Dispose）。`shopSeen` 是上一次看过的 `Revision`：变了就往控制台打一行。
         ShopPanel shop;
         int shopSeen = -1;
+        // 个人页（按 `profileKey` 才开）。它点开的录像交给 `Player`（放像的那一路），面板自己不管放。
+        ProfilePanel page;
+        int pageSeen = -1;
 
         // 编辑器里看一眼用的：Phase / tick / 席位 / 收场那一行。
         public string Status
@@ -169,6 +174,24 @@ namespace BoomSquad
         {
             if (Input.GetKeyDown(shopKey))
                 ToggleShop();
+            if (Input.GetKeyDown(profileKey))
+                ToggleProfile();
+            if (page != null && page.Revision != pageSeen)
+            {
+                pageSeen = page.Revision;
+                Debug.Log("profile  " + PageStatus());
+            }
+            // 个人页里点开了一局：录像交给放像的那一路（`Player`，和 `replayFile` 填了的是同一条路），之后面板不再管它。
+            if (page != null && page.Replay != null)
+            {
+                if (Player != null)
+                    Player.Dispose();
+                Player = page.TakeReplay();
+                replayPaused = false;
+                replayStep = false;
+                replayWant = -1;
+                carry = 0;
+            }
             if (shop != null && shop.Revision != shopSeen)
             {
                 shopSeen = shop.Revision;
@@ -354,12 +377,40 @@ namespace BoomSquad
             }
         }
 
+        // 开 / 关个人页：开 = 登录 + 战绩 + 最近几局（`ProfilePanel.OpenAsync`）；关 = 等在飞的那一次落地、放掉手里的录像。
+        public void ToggleProfile()
+        {
+            if (page == null)
+            {
+                page = new ProfilePanel();
+                pageSeen = -1;
+                page.OpenAsync(gate, api, playerName);
+            }
+            else
+            {
+                page.Dispose();
+                page = null;
+            }
+        }
+
+        // 个人页此刻的一行（控制台用）：战绩、几局、点开的录像、最近一次被拒的话。
+        string PageStatus()
+        {
+            if (page.State == GatePanel.Phase.Failed)
+                return "failed " + page.Error;
+            if (page.State != GatePanel.Phase.Ready)
+                return "loading";
+            return "mmr=" + page.Profile.MMR + " games=" + page.Profile.Games + " wins=" + page.Profile.Wins + " matches=" + page.Matches.Length +
+                (page.Replay != null ? "  replay " + page.ReplayOf + " ticks=" + page.Replay.Replay.Ticks : "") +
+                (page.Error != null ? "  " + page.Error : "");
+        }
+
         // 面板此刻的一行（控制台用）：开到哪一步、几件、多少钱、戴着什么、最近一次被拒的话。
         string ShopStatus()
         {
-            if (shop.State == ShopPanel.Phase.Failed)
+            if (shop.State == GatePanel.Phase.Failed)
                 return "failed " + shop.Error;
-            if (shop.State != ShopPanel.Phase.Ready)
+            if (shop.State != GatePanel.Phase.Ready)
                 return "loading";
             return "items=" + shop.Items.Length + " coins=" + shop.Money.Coins + " gems=" + shop.Money.Gems +
                 " worn=" + (shop.Worn.Length == 0 ? "-" : string.Join(",", shop.Worn)) + (shop.Error != null ? "  " + shop.Error : "");
@@ -369,6 +420,8 @@ namespace BoomSquad
         {
             if (shop != null)
                 shop.Dispose();
+            if (page != null)
+                page.Dispose();
             if (Session != null)
                 Session.Dispose();
             if (Local != null)
@@ -396,6 +449,39 @@ namespace BoomSquad
             }
             if (shop != null)
                 DrawShop();
+            if (page != null)
+                DrawProfile();
+        }
+
+        // 左边、状态框下面一块：个人页。战绩一行、一局一行（局号、状态、结果、看录像的按钮 —— 联机打着的时候不给点：放像和
+        // 打局都占着 `Player` / `Session`，不能同时），被拒的话在最下面一行。点开的录像由 `Update` 交给 `Player`。
+        void DrawProfile()
+        {
+            GUI.Box(new Rect(10, 130, 560, 300), "profile");
+            if (page.State == GatePanel.Phase.Failed)
+            {
+                GUI.Label(new Rect(20, 160, 540, 60), "failed: " + page.Error);
+                return;
+            }
+            if (page.State != GatePanel.Phase.Ready)
+            {
+                GUI.Label(new Rect(20, 160, 540, 20), "loading…");
+                return;
+            }
+            GUI.Label(new Rect(20, 156, 540, 20), "mmr " + page.Profile.MMR + "  games " + page.Profile.Games + "  wins " + page.Profile.Wins);
+            bool watching = Session != null && Session.State == OnlineSession.Phase.Running;
+            float y = 184;
+            foreach (MatchRecord m in page.Matches)
+            {
+                GUI.Label(new Rect(20, y, 400, 20), m.Battle + "  " + m.Status + "  " + m.Result);
+                if (watching)
+                    GUI.Label(new Rect(470, y, 90, 20), "in a match");
+                else if (!page.Busy && GUI.Button(new Rect(470, y - 2, 90, 20), "watch"))
+                    page.LoadReplayAsync(m.Battle);
+                y += 24;
+            }
+            if (page.Error != null)
+                GUI.Label(new Rect(20, y + 4, 540, 40), page.Error);
         }
 
         // 右上角一块：商城面板。每帧照属性现画（列表不长）；买 / 戴点一下发一次，在路上时按钮不响应；被拒的话（钱不够、
@@ -403,12 +489,12 @@ namespace BoomSquad
         void DrawShop()
         {
             GUI.Box(new Rect(1130, 10, 360, 440), "shop");
-            if (shop.State == ShopPanel.Phase.Failed)
+            if (shop.State == GatePanel.Phase.Failed)
             {
                 GUI.Label(new Rect(1140, 40, 340, 60), "failed: " + shop.Error);
                 return;
             }
-            if (shop.State != ShopPanel.Phase.Ready)
+            if (shop.State != GatePanel.Phase.Ready)
             {
                 GUI.Label(new Rect(1140, 40, 340, 20), "loading…");
                 return;

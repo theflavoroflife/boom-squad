@@ -15,6 +15,7 @@ using BoomSquad;
 //      NetBridgeSmoke -play-replay recording.wrpl
 //      NetBridgeSmoke -hotseat 7 [-autopass 60] [-opponent bot]
 //      NetBridgeSmoke -shop 1 -gate http://127.0.0.1:7900 -api http://127.0.0.1:7960 -name shopper   只开商城面板（不排队、不打）
+//      NetBridgeSmoke -profile 1 -gate http://127.0.0.1:7900 -api http://127.0.0.1:7960 -name csharp  只开个人页（不排队、不打），点开一局放到底
 //      NetBridgeSmoke -hotseat-bot 7 [-threaded 1]   两个席位都由原生库里的 bot 打（BotSeat），打到 GameOver；
 //                                                 -threaded 1：想的那几步交给线程（BeginThink / Poll，想时 sim 不走），局要和同步的一模一样
 //
@@ -30,6 +31,10 @@ using BoomSquad;
 // 还没有的那件 → 把它戴上。每一步一行 `client   shop  …`。面板等不到（15 秒）是 `client   FAIL` 退出 1；打不开（apid 不在家、
 // 登录不上）是 `client   shop  failed …` 退出 2。
 //
+// `-profile 1`：只开个人页（`ProfilePanel`）：登录、战绩三行、最近几局（一局一行），先点一局没有录像的（404 —— 面板上的一句话，
+// 面板还开着），再点第一局：把录像拿来、一个 tick 一个 tick放到底，`client   profile-page  replay <局号> ticks=… winner=… verified=True carved=…`。
+// 等不到（15 秒）是 `client   FAIL` 退出 1；打不开是 `client   profile-page  failed …` 退出 2。
+//
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
 //
@@ -42,7 +47,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null, profile = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -64,6 +69,7 @@ internal static class NetBridgeSmoke
                 case "-two-humans": twoHumans = args[i + 1]; break;
                 case "-threaded": threaded = args[i + 1]; break;
                 case "-shop": shop = args[i + 1]; break;
+                case "-profile": profile = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -106,6 +112,20 @@ internal static class NetBridgeSmoke
                 return 2;
             }
             return ShopRun(gate, api, name);
+        }
+        if (profile != null)
+        {
+            if (profile != "1")
+            {
+                Console.Error.WriteLine("netsmoke: -profile wants 1, got \"" + profile + "\"");
+                return 2;
+            }
+            if (gate == null || api == null || name == null)
+            {
+                Console.Error.WriteLine("netsmoke: -profile 1 wants -gate, -api and -name");
+                return 2;
+            }
+            return ProfileRun(gate, api, name);
         }
         if (playReplay != null)
         {
@@ -164,7 +184,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot | -two-humans 1]] [-hotseat-bot SEED [-threaded 1]] [-seek-check 1] [-shop 1 -gate … -api … -name …]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot | -two-humans 1]] [-hotseat-bot SEED [-threaded 1]] [-seek-check 1] [-shop 1 -gate … -api … -name …] [-profile 1 -gate … -api … -name …]");
             return 2;
         }
 
@@ -253,12 +273,12 @@ internal static class NetBridgeSmoke
         using (var shop = new ShopPanel())
         {
             shop.OpenAsync(gate, api, name);
-            if (!WaitShop(shop))
+            if (!WaitPanel(shop))
             {
                 Console.WriteLine("client   FAIL  the shop did not open within 15 s");
                 return 1;
             }
-            if (shop.State == ShopPanel.Phase.Failed)
+            if (shop.State == GatePanel.Phase.Failed)
             {
                 Console.WriteLine("client   shop  failed " + shop.Error);
                 return 2;
@@ -282,14 +302,14 @@ internal static class NetBridgeSmoke
             if (priciest != null && priciest.Value.Id != cheapest.Value.Id)
             {
                 shop.BuyAsync(priciest.Value.Id);
-                if (!WaitShop(shop))
+                if (!WaitPanel(shop))
                 {
                     Console.WriteLine("client   FAIL  buying {0} did not land within 15 s", priciest.Value.Id);
                     return 1;
                 }
                 Console.WriteLine("client   shop  buy {0} {1}", priciest.Value.Id,
                     shop.Error != null ? "refused: " + shop.Error : "coins=" + shop.Money.Coins + " gems=" + shop.Money.Gems);
-                if (shop.State != ShopPanel.Phase.Ready)
+                if (shop.State != GatePanel.Phase.Ready)
                 {
                     Console.WriteLine("client   FAIL  a refused purchase must not close the panel (State=" + shop.State + ")");
                     return 1;
@@ -302,7 +322,7 @@ internal static class NetBridgeSmoke
                 return 1;
             }
             shop.BuyAsync(cheapest.Value.Id);
-            if (!WaitShop(shop))
+            if (!WaitPanel(shop))
             {
                 Console.WriteLine("client   FAIL  buying {0} did not land within 15 s", cheapest.Value.Id);
                 return 1;
@@ -318,7 +338,7 @@ internal static class NetBridgeSmoke
             Console.WriteLine("client   shop  buy {0} coins={1} gems={2} owned={3}", cheapest.Value.Id, shop.Money.Coins, shop.Money.Gems, ownedNow);
             // 戴上刚买的。
             shop.WearAsync(cheapest.Value.Id);
-            if (!WaitShop(shop))
+            if (!WaitPanel(shop))
             {
                 Console.WriteLine("client   FAIL  wearing {0} did not land within 15 s", cheapest.Value.Id);
                 return 1;
@@ -333,10 +353,80 @@ internal static class NetBridgeSmoke
         }
     }
 
-    // 等面板上在飞的那一次落地（主线程每一毫秒看一眼 `Busy`）。
-    static bool WaitShop(ShopPanel shop)
+    // `-profile 1`：只开个人页（`ProfilePanel`）。
+    static int ProfileRun(string gate, string api, string name)
     {
-        for (var wait = System.Diagnostics.Stopwatch.StartNew(); shop.Busy; Thread.Sleep(1))
+        using (var page = new ProfilePanel())
+        {
+            page.OpenAsync(gate, api, name);
+            if (!WaitPanel(page))
+            {
+                Console.WriteLine("client   FAIL  the profile page did not open within 15 s");
+                return 1;
+            }
+            if (page.State == GatePanel.Phase.Failed)
+            {
+                Console.WriteLine("client   profile-page  failed " + page.Error);
+                return 2;
+            }
+            Console.WriteLine("client   profile-page  open mmr={0} games={1} wins={2}", page.Profile.MMR, page.Profile.Games, page.Profile.Wins);
+            foreach (MatchRecord m in page.Matches)
+                Console.WriteLine("client   profile-page    battle {0} {1} {2}", m.Battle, m.Status, m.Result);
+            // 没有录像的一局：404 留在面板上，面板还是 Ready、手里没有录像。
+            page.LoadReplayAsync("no-such-battle");
+            if (!WaitPanel(page))
+            {
+                Console.WriteLine("client   FAIL  asking for a replay that does not exist did not land within 15 s");
+                return 1;
+            }
+            Console.WriteLine("client   profile-page  replay no-such-battle {0}", page.Error != null ? "refused: " + page.Error : "loaded?!");
+            if (page.Error == null || page.Replay != null || page.State != GatePanel.Phase.Ready)
+            {
+                Console.WriteLine("client   FAIL  a missing replay must stay on the page as a refusal (State=" + page.State + ")");
+                return 1;
+            }
+            // 第一局：拿来、放到底。
+            if (page.Matches.Length == 0)
+            {
+                Console.WriteLine("client   FAIL  the profile page lists no match; the smoke wants one to watch");
+                return 1;
+            }
+            string battle = page.Matches[0].Battle;
+            page.LoadReplayAsync(battle);
+            if (!WaitPanel(page))
+            {
+                Console.WriteLine("client   FAIL  loading the replay of {0} did not land within 15 s", battle);
+                return 1;
+            }
+            if (page.Error != null || page.Replay == null)
+            {
+                Console.WriteLine("client   FAIL  loading the replay of {0}: \"{1}\"", battle, page.Error);
+                return 1;
+            }
+            ReplayPlayer player = page.Replay;
+            if (player.Tick != 0)
+            {
+                Console.WriteLine("client   FAIL  a freshly loaded replay must start at tick 0, not {0}", player.Tick);
+                return 1;
+            }
+            while (player.Step())
+            {
+            }
+            Console.WriteLine("client   profile-page  replay {0} ticks={1} winner={2} verified={3} carved={4}", battle, player.Tick, player.Winner,
+                player.Verified, player.CarvedTotal);
+            if (!player.Done || !player.Verified)
+            {
+                Console.WriteLine("client   FAIL  the replay of {0} did not verify (Done={1} Verified={2})", battle, player.Done, player.Verified);
+                return 1;
+            }
+            return 0;
+        }
+    }
+
+    // 等面板上在飞的那一次落地（主线程每一毫秒看一眼 `Busy`）。
+    static bool WaitPanel(GatePanel panel)
+    {
+        for (var wait = System.Diagnostics.Stopwatch.StartNew(); panel.Busy; Thread.Sleep(1))
         {
             if (wait.ElapsedMilliseconds > 15000)
                 return false;

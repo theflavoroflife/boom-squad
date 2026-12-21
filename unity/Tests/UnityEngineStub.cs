@@ -118,6 +118,7 @@ namespace UnityEngine
         Alpha1, Alpha2, Alpha3, Alpha4, Alpha5, Alpha6, Alpha7, Alpha8, Alpha9,
         Period, Comma,   // 放录像：`.` 前进一个 tick，`,` 退一个 tick
         Tab,             // 商城面板开 / 关
+        P,               // 个人页开 / 关
     }
 
     public static class Input

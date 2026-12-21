@@ -16,6 +16,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -890,6 +892,54 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	if n := strings.Count(seek, "client   FAIL"); n != 0 {
 		t.Fatalf("the C# client reported %d failure(s) while seeking in %s:\n%s", n, recording, seek)
 	}
+	// 个人页（`ProfilePanel`，Unity 壳里按 P 开的那一块；冒烟 `-profile 1`，不排队、不打）：登录、战绩三行、最近几局；点开一局 =
+	// 把它的录像从 apid 拿来（`GET /v1/replay`）、放到底 —— tick 数、赢家都和 battled 收场时说的一样，终局哈希和头部记的一样
+	// （Verified），挖过的块和联机那一遍一样多。点一局没有录像的是面板上的一句话（面板还开着）。替身 apid 没有这三条 GET
+	// （战绩 / 局数 / 录像）：前面再挂一层，这三条自己答（录像就是落盘的那份），别的转给替身。
+	// 局数那一行的"玩家"一栏是账号（客户端把它拆成数字）：同一个名字再登录一次拿到的是同一个账号（`-db memory` 的 gated）。
+	resp, err := http.Post(gate+"/v1/signin?platform=dev&id=csharp", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	who := regexp.MustCompile(`player (\d+)`).FindStringSubmatch(string(body))
+	if resp.StatusCode != http.StatusOK || who == nil {
+		t.Fatalf("signing in as csharp: %s %q", resp.Status, body)
+	}
+	toFake, _ := url.Parse(c.api)
+	proxy := httputil.NewSingleHostReverseProxy(toFake)
+	pageAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/profile":
+			fmt.Fprint(w, "mmr 1000\ngames 1\nwins 1\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/matches":
+			fmt.Fprintf(w, "battle %s settled win 0 %s,0 2026-12-21T00:00:00Z 2026-12-21T00:00:41Z %d\n", battle, who[1], ticks)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/replay":
+			if r.URL.Query().Get("battle") != battle {
+				http.Error(w, "no such battle", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(file)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	defer pageAPI.Close()
+	page := play("-profile", "1", "-api", pageAPI.URL)
+	for _, want := range []string{"client   profile-page  open mmr=1000 games=1 wins=1",
+		"client   profile-page    battle " + battle + " settled win",
+		// 没有录像的一局：被拒留在面板上，面板还是开着的。
+		"client   profile-page  replay no-such-battle refused: 404",
+		"client   profile-page  replay " + battle + " ticks=" + strconv.FormatUint(uint64(ticks), 10) + " winner=" + ended[1] +
+			" verified=True carved=" + carved[1]} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the C# client did not print %q on its profile page:\n%s", want, page)
+		}
+	}
+	if strings.Contains(page, "client   FAIL") {
+		t.Fatalf("the C# client reported a failure on its profile page:\n%s", page)
+	}
 	// 头部记的格式是 3，末尾那一块说的就是开局那刻每个席位戴的（人两件、bot 没戴）。
 	if format := binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]); format != simhost.ReplayFormatWithWorn {
 		t.Fatalf("%s says container format %d, want %d", recording, format, simhost.ReplayFormatWithWorn)
@@ -1070,6 +1120,8 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/HotSeat.cs",
 	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Assets/BoomSquad/ShopPanel.cs",
+	"unity/Assets/BoomSquad/GatePanel.cs",
+	"unity/Assets/BoomSquad/ProfilePanel.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
 

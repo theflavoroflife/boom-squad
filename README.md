@@ -577,6 +577,14 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 `client   shop  wear grave_cross worn=hat_party grave_cross`，替身记下的顺序是钱包、目录、戴着的一览、买 crown、买 grave_cross、
 目录、戴；apid 不在家那一遍是 `client   shop  failed …` 退出 2。
 
+**个人页**（2026-12-21 起）：`ProfilePanel`（和商城面板共用 `GatePanel`：登录、线程上的请求、`Busy` / `State` / `Error` / `Revision`）：
+`OpenAsync(gate, api, name)` = 登录 + 战绩三行（`GateClient.Profile`）+ 最近 10 局（`GateClient.Matches`）；点开一局 `LoadReplayAsync(battle)`
+= `GateClient.FetchReplay` → 新开一份 `ReplayPlayer`（停在 tick 0），Unity 那边 `Update` 看到 `Replay != null` 就 `TakeReplay()` 交给
+`Player`（和 `replayFile` 填了的是同一条路：进度条、暂停、单步都在）；没有录像的一局是 404 —— 面板上的一句话，面板还开着、手里
+没有录像。冒烟 `-profile 1 -gate … -api … -name csharp`（不排队、不打；对着录过一局的替身 apid）：`client   profile-page  open mmr=1000 games=1 wins=1`、
+一局一行 `client   profile-page    battle <局号> settled win`、`client   profile-page  replay no-such-battle refused: 404`、
+`client   profile-page  replay <局号> ticks=N winner=W verified=True carved=C`（放到底、终局哈希对上、挖过的块和联机那一遍一样多）。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -604,7 +612,9 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
   状态框是 `(opponent's turn, player 2 has the keys)`。**商城面板**（上面「商城面板」）：按 `shopKey`（默认 Tab）开 / 关
   `ToggleShop()` —— 开是 `ShopPanel.OpenAsync(gate, api, playerName)`，右上角一块 OnGUI：`coins N  gems M  wearing …`，一件一行
   （名字、价钱、已有的 `wear` / 没有的 `buy` 按钮，请求在路上时按钮不响应），被拒的话写在最下面一行；`Revision` 变了控制台记一行
-  `shop     items=3 coins=1000 gems=20 worn=hat_party`，关面板 / 卸场景时等在飞的那一次落地。
+  `shop     items=3 coins=1000 gems=20 worn=hat_party`，关面板 / 卸场景时等在飞的那一次落地。**个人页**：按 `profileKey`
+  （默认 P）`ToggleProfile()`，左边、状态框下面一块 OnGUI（mmr / 局数 / 胜场，一局一行 + `watch`；联机打着的时候不给点），点开的
+  录像 `Update` 里交给 `Player`；`Revision` 变了控制台记一行 `profile  mmr=… games=… wins=… matches=…`。
 - `TerrainPainter`：地形画成一张 `Texture2D`（一个格子一个像素，亮度 = 密度，`>= Match.SolidThreshold`
   是实心），铺在一个 Quad 上。第一帧整张画（`Match.ReadTerrain(MapBounds)`），每一帧只重画
   `Room.CarvedThisFrame` 里的那几块，`Room.TerrainDirty` 置上了就整张重画。sim 的 y 朝下、Unity 的朝上，
@@ -2523,7 +2533,7 @@ C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matc
 `seat 1 player 0 wears -`，替身 apid 记下第九条路径 `/v1/battle/roster?battle=b…`；真 apid 那条里 matchd 真的替这个账号问了
 `/v1/cosmetic/worn`、`worn=` 真的进了库、名册真的是 apid 从库里读出来的）变异 `target/hv/mut-csharp-roster.py` 两条全红
 （排队的回答里不读 `battle`、戴着的打成 `-`）。场景里的那一块 2026-12-21 起有了：Unity 壳的商城面板（`ShopPanel`，钱包 +
-目录 + 买 + 戴，被拒留在面板上；见上面「Unity 场景里的壳」的「商城面板」）；个人页（战绩、局数、录像列表）还没画。
+目录 + 买 + 戴，被拒留在面板上）和个人页（战绩、局数、最近几局，点一局看它的录像）2026-12-21 起有了（见上面「Unity 场景里的壳」）。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
 `.wrpl`（`sim-dev --replay`、`roomcli -replay`、C# 的 `ReplayPlayer` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
