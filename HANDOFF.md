@@ -6,7 +6,9 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**HUD**（`b745e10`）：`Hud.Read(SimMatch)` 每队活着的虫子几只、血加起来多少、轮到哪一队；Unity 壳里画在状态框
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**回合计时**（`3a360d6`）：HUD 多一行 —— 第几回合、武器槽、瞄准相位还剩几秒（本地 1,800 tick 一回合、
+   60 tick 一秒、向上取整）、瞄准角、力度；冒烟 `-hotseat-bot 7` 多三行 `turn` + 六行定死的 `hudclock`，`TestCSharpHudCountsDownTheTurn`
+   先红后绿、两处变异各红一次。编辑器里没看过（本机没 Unity）。再前面是 **HUD**（`b745e10`）：`Hud.Read(SimMatch)` 每队活着的虫子几只、血加起来多少、轮到哪一队；Unity 壳里画在状态框
    右边、放录像 / 热座 / 联机三路都画；冒烟 `-hotseat-bot 7` 第 1 tick / 队 1 的回合 / 收场各一行 `hud`（seed 7：`0=400/4 1=400/4 … on=0` →
    `1=114/2 … on=1` → `0=227/3 1=0/0 … on=-`），`TestCSharpHudCountsTheLiving` 先红后绿。编辑器里没看过（本机没 Unity）。
    再前面是 **Unity 壳里的个人页**（`8e2012b`）：`ProfilePanel`（和商城面板共用抽出来的 `GatePanel`）= 登录 + 战绩三行 +
