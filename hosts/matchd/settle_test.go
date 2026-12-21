@@ -250,6 +250,23 @@ func (c *chain) start(t *testing.T, name, bin string, args ...string) {
 	})
 }
 
+// signIn 以 `c.name` 再登录一次，回新会话的 hex（roomcli 那个会话没有留在 chain 里）：玩家打完一局之后
+// 自己问战绩、要录像，用的就是这样的会话。
+func (c *chain) signIn(t *testing.T) string {
+	t.Helper()
+	resp, err := http.Post(c.gated+"/v1/signin?platform=dev&id="+url.QueryEscape(c.name), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	m := regexp.MustCompile(`(?m)^session ([0-9a-f]+)$`).FindStringSubmatch(string(body))
+	if resp.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("signing in as %q again: %s %q", c.name, resp.Status, body)
+	}
+	return m[1]
+}
+
 // play 让 roomcli 以 dev 平台登录（名字是 `c.name`）、排队、和补位的 bot 把一局打完。
 // 返回它最后那一行的几个数：席位、tick、终局哈希、赢家。
 func (c *chain) play(t *testing.T) (seat, tick, winner int, hash string) {
@@ -669,23 +686,14 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 
 	// 打完这一局，玩家自己问战绩（`GET /v1/matches`，带会话）：第一行就是这一局，结果对他来说是对的。
 	// 再登录一次拿一个新会话（roomcli 那个会话没有留在 chain 里）。
-	resp, err := http.Post(c.gated+"/v1/signin?platform=dev&id="+url.QueryEscape(c.name), "", nil)
+	session := c.signIn(t)
+	req, _ := http.NewRequest(http.MethodGet, c.api+"/v1/matches?limit=5", nil)
+	req.Header.Set("Authorization", "Session "+session)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	m := regexp.MustCompile(`(?m)^session ([0-9a-f]+)$`).FindStringSubmatch(string(body))
-	if resp.StatusCode != http.StatusOK || m == nil {
-		t.Fatalf("signing in as %q again: %s %q", c.name, resp.Status, body)
-	}
-	req, _ := http.NewRequest(http.MethodGet, c.api+"/v1/matches?limit=5", nil)
-	req.Header.Set("Authorization", "Session "+m[1])
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
 	result := "loss"
 	if winner == seat {
@@ -703,7 +711,7 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, _ = http.NewRequest(http.MethodGet, c.api+"/v1/replay?battle="+battle, nil)
-	req.Header.Set("Authorization", "Session "+m[1])
+	req.Header.Set("Authorization", "Session "+session)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -729,11 +737,13 @@ func TestBattledSettlementReachesTheDatabase(t *testing.T) {
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
 
 	c.api = "http://" + freePort(t)
-	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api))
+	// 录像目录和 battled 的同一个：玩家经 `GET /v1/replay` 拿的就是 battled 落在这里的那份。
+	records := filepath.Join(c.dir, "records")
+	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api),
+		"-record-dir", records)
 	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 
 	// matchd 带 `-api` 时会要 battled 录下每一局（对账要从录像放）：给它一个目录。
-	records := filepath.Join(c.dir, "records")
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
 	c.match = "http://" + freePort(t)
 	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
@@ -764,13 +774,28 @@ func TestBattledSettlementReachesTheDatabase(t *testing.T) {
 	}
 	settledInDatabase(t, db, battle, c.player, seat, winner, hash)
 	// 录像也在（对账兜底要它）：收场之后才写，等一会儿。
+	var file []byte
 	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(records, battle+".wrpl")); err == nil {
-			return
+		var err error
+		if file, err = os.ReadFile(filepath.Join(records, battle+".wrpl")); err == nil {
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("battled did not record %s into %s:\n%s", battle, records, c.log("battled"))
 		}
+	}
+	// 玩家经 apid 拿到的就是这一份（`GET /v1/replay`，带会话）：battled 录的、apid 读的是同一个目录。
+	replay := c.signIn(t)
+	req, _ := http.NewRequest(http.MethodGet, c.api+"/v1/replay?battle="+battle, nil)
+	req.Header.Set("Authorization", "Session "+replay)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != string(file) {
+		t.Fatalf("GET /v1/replay after the match: %s, %d bytes; want 200 and the %d bytes battled recorded", resp.Status, len(body), len(file))
 	}
 }
 

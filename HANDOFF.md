@@ -2011,8 +2011,10 @@ matchd / battled 写的，apid 只读。先红（编译不过：没有 `BattlePl
 不是 ErrNoSuchBattle）；端到端 `TestSettlementReachesTheDatabase` 末尾多一段（打完一局、同一个会话要录像，字节和 matchd 落盘的
 那份相同）。变异 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
 Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0；最后一条先写成编译不过的 `= 0`，改成 `0 * uint64(id)` 才算数）。
-跳过的：C# / roomcli 没加取录像的命令；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）；battled 那条链路上
-（`TestBattledSettlementReachesTheDatabase`）没加同样的末尾一段 —— 走的是同一个 apid、同一个目录，但没亲眼验。
+跳过的：C# / roomcli 没加取录像的命令；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）。~~battled 那条链路上
+没加同样的末尾一段~~（同日稍后补上：`TestBattledSettlementReachesTheDatabase` 末尾也用新会话要录像、和 battled 落盘的逐字节相同 ——
+第一次跑是红的：那条链路里的 apid 原来没带 `-record-dir`，回的是 `404 replays are not kept on this host`；带上就绿（14.7 秒）。
+顺手把"再登录一次拿新会话"抽成 `c.signIn(t)`，两条链路共用）。
 
 **几个局同时开、同时收**（2026-12-21，`hosts/matchd/settle_test.go` 的 `TestMatchdRunsSeveralRoomsAtOnce`）：之前走完整链路的
 测试都是一局一局的，正式运行时一台 matchd 上同时开着好几局。8 个人几乎同时排队（8 个 roomcli 并发；`playAs` 是 `play` 的
