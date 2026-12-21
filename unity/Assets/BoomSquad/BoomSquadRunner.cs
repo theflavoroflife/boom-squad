@@ -483,7 +483,7 @@ namespace BoomSquad
                 return;
             }
             GUI.Label(new Rect(20, 156, 540, 20), "mmr " + page.Profile.MMR + "  games " + page.Profile.Games + "  wins " + page.Profile.Wins);
-            bool watching = Session != null && Session.State == OnlineSession.Phase.Running;
+            bool watching = ProfilePanel.WatchBlocked(Session == null ? (OnlineSession.Phase?)null : Session.State);
             float y = 184;
             foreach (MatchRecord m in page.Matches)
             {

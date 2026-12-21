@@ -16,6 +16,19 @@ namespace BoomSquad
         // 那份录像属于哪一局。
         public string ReplayOf { get; private set; }
 
+        // 联机打着的时候不给点看录像：放像和打局都占着 `Player` / `Session`，不能同时。Unity 壳的 `DrawProfile` 用它决定画 "watch"
+        // 按钮还是画一句 "in a match"。只有会话正在打（Running）才挡；没开会话（null）、还没排到（Idle）、打完了（Finished）、失败了（Failed）
+        // 都给点。
+        public static bool WatchBlocked(OnlineSession.Phase? state)
+        {
+            return state == OnlineSession.Phase.Running;
+        }
+
+        public static string DescribeWatch(OnlineSession.Phase? state)
+        {
+            return WatchBlocked(state) ? "in-a-match" : "ok";
+        }
+
         public void OpenAsync(string gate, string api, string name)
         {
             Begin(gate, api, name);

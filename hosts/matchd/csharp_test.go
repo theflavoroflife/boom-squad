@@ -1171,7 +1171,10 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	}))
 	defer pageAPI.Close()
 	page := play("-profile", "1", "-api", pageAPI.URL)
+	// "联机打着的时候不给点"看录像（`ProfilePanel.WatchBlocked`，Unity 壳的 `DrawProfile` 用它决定画按钮还是画 "in a match"）：
+	// 只有会话在 Running 才挡；没开会话、Idle、Finished、Failed 都给点。
 	for _, want := range []string{"client   profile-page  open mmr=1000 games=1 wins=1",
+		"client   profile-page  watch none=ok idle=ok running=in-a-match finished=ok failed=ok",
 		"client   profile-page    battle " + battle + " settled win",
 		// 没有录像的一局：被拒留在面板上，面板还是开着的。
 		"client   profile-page  replay no-such-battle refused: 404",

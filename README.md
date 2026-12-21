@@ -736,7 +736,9 @@ C# 把内容块从"戴着什么"前面切出来、用同一份内容开局，放
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里的个人页（`ProfilePanel`，2026-12-21）和商城面板一样只编过、没在编辑器里点过；
-个人页"联机打着的时候不给点"只在代码里、没有测试；面板那两条的变异 2026-12-21 补了（`mut-debt2.py`：局数列表丢掉 → 红；戴上之后
+个人页"联机打着的时候不给点"（`ProfilePanel.WatchBlocked`，2026-12-22 从 `BoomSquadRunner.DrawProfile` 里抽出来：只有会话在
+Running 才挡，没开会话 / Idle / Finished / Failed 都给点）由冒烟那行 `client   profile-page  watch none=ok idle=ok running=in-a-match
+finished=ok failed=ok` 盖着（变异：只要开着会话就挡 → 红）；按钮本身没在编辑器里点过；面板那两条的变异 2026-12-21 补了（`mut-debt2.py`：局数列表丢掉 → 红；戴上之后
 "戴着什么"不更新 → 红；买完不重拿目录 → 红）；
 放录像这边：~~版本 2（只有内容块、没有"戴着什么"）的录像没造过一份来放~~（✅ 2026-12-21：`TestCSharpClientPlaysARecordedReplay`
 把版本 3 那份切掉末尾、头部改成 2 放了一遍 —— `content=N`、`verified=True`、没有 `seat … wears` 那几行；变异：C# 不认版本 2 → 红，

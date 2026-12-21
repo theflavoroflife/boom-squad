@@ -356,6 +356,10 @@ internal static class NetBridgeSmoke
     // `-profile 1`：只开个人页（`ProfilePanel`）。
     static int ProfileRun(string gate, string api, string name)
     {
+        // "联机打着的时候不给点"（`ProfilePanel.WatchBlocked`）：只有 Running 挡，其余都给点；hosts/matchd 的 `TestCSharpClientPlaysARecordedReplay` 核。
+        Console.WriteLine("client   profile-page  watch none={0} idle={1} running={2} finished={3} failed={4}",
+            ProfilePanel.DescribeWatch(null), ProfilePanel.DescribeWatch(OnlineSession.Phase.Idle), ProfilePanel.DescribeWatch(OnlineSession.Phase.Running),
+            ProfilePanel.DescribeWatch(OnlineSession.Phase.Finished), ProfilePanel.DescribeWatch(OnlineSession.Phase.Failed));
         using (var page = new ProfilePanel())
         {
             page.OpenAsync(gate, api, name);
