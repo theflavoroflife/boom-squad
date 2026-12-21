@@ -6,7 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端问战绩、拿录像**（`e45b81f`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端放录像**（`0369677`）：
+   `Replay.Parse` 读 `.wrpl` 的头部并核对长度 / 帧数 / tick 顺序，`ReplayPlayer.Step` 一个 tick 一个 tick 地喂（同
+   `worms.ReplayOutcome`），放完比终局哈希；冒烟 `-play-replay`；对着 battled 录下的那一局（1694 ticks）核对一致、头部翻一位
+   就 `verified=False`；变异 `target/hv/mut-csharp-replay.py` 三条全红。再前面是 **C# 客户端问战绩、拿录像**（`e45b81f`）：
    `GateClient.Profile / Matches / FetchReplay` 三条带会话的 GET，冒烟 `-api` 打完之后问一遍 —— 先等到这一局 settled 再读战绩
    （反过来会赶在结算入库之前、数出 0 局）；替身 apid 的那条 CI 的 Windows 列跑、真 apid + PG 的那条只在本机跑；变异两条全红。
    **排到了席位却不来的人**（`06a3e9c`）：
@@ -42,7 +45,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -506,6 +509,19 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`1d25bac`（连上了却不说 Ready 的人 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 102 次
+  运行，run id 50713375394）：闸表作业 02:18:49→02:30:04Z（11 分 15 秒）；`go test` 那一步 matchd 233.9 / battled 65.9 /
+  botworker 18.7 / taskqueue 18.3 秒；`-race` 那一步 worms 8.4 / battled 64.5 / taskqueue 19.7 / botworker 18.6 秒，没有报告；
+  Windows 列 02:18:46→02:23:00Z、Apple 143 秒、wasm 31 秒、Linux 96 秒、fmt + clippy 24 秒、矩阵 3 秒。
+- **2026-12-21（UTC），`81665ac`（C# 客户端问战绩、拿录像 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 101 次
+  运行，run id 50712387562）：闸表作业 02:10:34→02:22:52Z（12 分 18 秒）；`go test` 那一步 matchd 259.3 / battled 77.2 /
+  botworker 25.6 / taskqueue 18.6 秒；`-race` 那一步 worms 9.9 / battled 71.4 / taskqueue 19.7 / botworker 22.9 秒，没有报告；
+  Windows 列 02:10:29→02:14:35Z（替身 apid 那条 C# 测试 `TestCSharpClientListsMatchesAndFetchesAReplay` 在这一列第一次过，
+  9.6 秒）、Apple 100 秒、wasm 37 秒、Linux 112 秒、fmt + clippy 22 秒、矩阵 3 秒。
+- **2026-12-21（UTC），`e7dda4f`（battled 那边的开局前交接端到端 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 100 次
+  运行，run id 50710414295）：闸表作业 01:53:17→02:04:11Z（10 分 54 秒）；`go test` 那一步 matchd 218.9 / battled 64.3 /
+  botworker 18.4 / taskqueue 18.7 秒；`-race` 那一步 worms 8.3 / battled 63.2 / taskqueue 19.3 / botworker 18.1 秒，没有报告；
+  Windows 列 01:53:14→01:57:01Z、Apple 117 秒、wasm 33 秒、Linux 124 秒、fmt + clippy 23 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`1e29355`（排到了席位却不来的人 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 99 次
   运行，run id 50710133084）：闸表作业 01:50:47→02:02:43Z（11 分 56 秒）；`go test` 那一步 matchd 248.3 / battled 71.0 /
   botworker 29.4 / taskqueue 18.4 秒；`-race` 那一步 worms 9.4 / battled 66.2 / taskqueue 19.4 / botworker 20.7 秒，没有报告；
@@ -1973,6 +1989,27 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 跳过的：第二个 Ctrl-C 没有专门测试（Windows 上发不了，CI 的 Linux 才能跑）；`-queue` 共用一条队时的收场没试过；
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
+**C# 客户端放录像**（2026-12-21，`0369677`，`unity/Assets/BoomSquad/ReplayPlayer.cs`（新）、`SimMatch.cs` / `SimNative.cs`、
+`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：从 apid 拿下来的 `.wrpl` 之前 C# 这边没人能放。
+`Replay.Parse(byte[])` 按 `worms/record.go` 那张表读头部（帧数、tick 数、地图种子、终局哈希、24 字节的开局契约；头部
+u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长（`sim_replay_file_size`）/ 帧的 tick 非降序都核对，不对就
+`WireException`；`ReplayPlayer` 用和联机时一样的 `SimMatch(spec, mapSeed, content)` 开局，`Step()` 一个 tick 一个 tick 地
+喂盖着它的那一段帧（同 `worms.ReplayOutcome`），`Winner` 取 `GameOver` 事件的参数（`SimMatch.EventParam`，新加的），放完
+`Verified` = 终局哈希等于头部记的那个；渲染层在两步之间读 `Match`，和联机时读 `Room.Match` 一样。冒烟多一个
+`-play-replay recording.wrpl`：不登录、不排队，放到尾打一行 `client   replay … ticks= frames= hash= winner= verified=`，
+退出码 0 对得上 / 1 录像坏了或对不上 / 2 读不到。先红（`netsmoke: unknown flag -play-replay`，退出码 2）后绿：
+`TestCSharpClientPlaysARecordedReplay`（Windows，csc；12.5 秒）—— C# 客户端在 battled 里打一局（替身 apid 给 battle id，
+battled 把 `<battle>.wrpl` 录到自己的 `-record-dir`），再让同一个冒烟把这份录像放到尾：1694 ticks / 30 帧 / winner=1，
+终局哈希 0x93a2804575728b95 和头部记的一样、verified=True，放完不到 0.1 秒；把头部的期望哈希翻一位再放，冒烟退出 1、
+`verified=False`。变异 `target/hv/mut-csharp-replay.py` 三条全红（帧晚一个 tick 喂 → verified=False；地图种子读错偏移 →
+verified=False；`Verified = true` 不核对 → 篡改过的录像仍然退出 0）。**踩过的**：`-battle` 模式下 matchd 不能带
+`-record-dir`（那是 battled 自己的旗子），而 battled 只在 matchd 带 `-api`（有 battle id）时才录 —— 所以这条测试要替身
+apid；`gateKeys` 给的 token 是**文件路径**，交给 `c.fakeApid` 之前要先读出来（否则 401）。**名字撞车**：`0369677` 的提交
+说明里把 C# 这三条变异写成了 `target/hv/mut-replay.py`，那个名字原是 apid 录像接口那八条的脚本，被同名的 C# 脚本覆盖掉了
+（`target/` 不进库）；C# 这三条现在叫 `mut-csharp-replay.py`，apid 那八条要再跑得照 README 的清单重写。跳过的：带自定义
+内容（format 2）的录像没造过一份来放（battled 现在录的都是默认内容）；`Parse` 的几条拒绝（截了尾、帧数不符、tick 乱序）
+没有逐条测；Unity 壳里还没有"看录像"的入口（只有冒烟）；CI 上和其它 C# 测试一样只在 Windows 列跑（有 csc，这一条不用 PG）。
 
 **C# 客户端问战绩、拿录像**（2026-12-21，`e45b81f`，`unity/Assets/BoomSquad/GateClient.cs` / `OnlineSession.cs`、
 `unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：roomcli 会做的三件事 C# 客户端也有了 —— `GateClient.Profile`

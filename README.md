@@ -474,6 +474,14 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 **先等到这一局 settled（`Matches` 问到第一行不再是 running，最多 10 秒）再读 `Profile`** —— 局数数的是结算过的局，
 先问会赶在结算入库之前。
 
+放录像（2026-12-21 起，`ReplayPlayer.cs`）：`Replay.Parse(byte[])` 读 `.wrpl` 的头部（帧数、tick 数、地图种子、
+终局哈希、24 字节的开局契约；头部 u16 = 2 的版本把末尾那块自定义内容切出来），长度 / 帧数 / 总长 / 帧的 tick 非降序
+都核对，不对就 `WireException`；`new ReplayPlayer(file)` 用和联机时一样的 `SimMatch(spec, mapSeed, content)` 开局，
+`Step()` 推一个 tick（喂的是盖着这个 tick 的那一段帧，同 `worms.ReplayOutcome`），渲染层在两步之间读 `Match`；
+`Winner` 是 `GameOver` 事件带的队伍（没走到就是 -1），放完（`Done`）之后 `Verified` 说终局哈希等不等于头部记的 ——
+对不上的录像不能当证据看。冒烟 `NetBridgeSmoke -play-replay recording.wrpl` 不登录、不排队，放到尾打一行
+`client   replay … ticks= frames= hash= winner= verified=`，退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -509,7 +517,11 @@ Idle 兜底）；不起那条线程、吞掉后台线程上的异常两条变异
 Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpClientListsMatchesAndFetchesAReplay`（apid 的替身，
 只认带会话的 GET，核对四行输出和四条路径的顺序；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
 （真 apid + PG + 录像目录，录像的字节数和 battled 落盘的一样；CI 跑不到 —— Windows 列没有库、闸表作业没有 csc ——
-只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。
+只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。放录像的一条：
+`TestCSharpClientPlaysARecordedReplay` —— C# 客户端在 battled 里打一局（替身 apid 给 battle id，battled 把
+`<battle>.wrpl` 录下来），同一个冒烟再把它放到尾：1694 ticks / 30 帧，终局哈希和头部记的一样、verified=True；
+把头部的期望哈希翻一位再放，退出 1、`verified=False`（CI 的 Windows 列跑得到，不用 PG）；变异
+`target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。
 
 没验的：**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
 照手册手写的，我要是把 Unity 的签名也记错了，替身和代码会一起错、检查照样绿；画面（地形上下翻得对不对、
@@ -518,7 +530,9 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 （竞态）；`TerrainPainter` 在主线程上读地形（第一帧和重连后是整张图，其余每帧只有挖掉的
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
-（会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）。
+（会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
+放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放，`Replay.Parse` 的几条拒绝（截了尾、帧数不符、tick
+乱序）没有逐条测，场景里还没有"看录像"的入口（只有冒烟）。
 
 ## 投机与回滚
 
@@ -2255,10 +2269,11 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 端到端 `TestSettlementReachesTheDatabase` 打完一局后用新会话问战绩，第一行就是那一局（要 PG）。变异
 `target/hv/mut-matches.py` 六条全红（胜负算反、不看 limit、顺序倒了、默认 limit 错、SQL 排序反、按玩家找的条件错）。
 C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matches / FetchReplay`，冒烟 `NetBridgeSmoke -api`
-打完之后问一遍；见上面「Unity 场景里的壳」），场景里显示战绩、局数、录像的个人页还没画。
+打完之后问一遍；见上面「Unity 场景里的壳」），放录像的也有了（`ReplayPlayer`，冒烟 `NetBridgeSmoke -play-replay`，
+放完比终局哈希），场景里显示战绩、局数、录像的个人页还没画。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
-`.wrpl`（`sim-dev --replay`、`roomcli -replay` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
+`.wrpl`（`sim-dev --replay`、`roomcli -replay`、C# 的 `ReplayPlayer` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
 apid 先问库这一局里坐了谁（`BattlePlayers`）：不在任何一个席位上、或者库里没有这一局，都是同一句 `404 no such battle`
 （不给探测的人区分"没有"和"不是你的"）；没配 `-record-dir` 的主机回 `404 replays are not kept on this host`；配了但文件
 不在回 `404 no replay for this battle`。`battle` 直接拼成文件名，所以只认 `^[A-Za-z0-9_-]{1,64}$`（否则 400）。200 时
