@@ -90,6 +90,14 @@ func newChain(t *testing.T, db string, apidArgs ...string) *chain {
 // 不想等每一局跑满 20,000 个（两个真人都按 golden 脚本打的那一局不会自己结束）。
 func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *chain {
 	t.Helper()
+	// 和 matchd 的默认一样：端口让内核挑（§6 第 34 条）。
+	return newChainPorts(t, db, ticks, "0", apidArgs...)
+}
+
+// newChainPorts 同 `newChainTicks`，但房间（roomd 子进程）监听的端口由调用方给（`-room-ports`）：
+// `0` 是让内核挑（matchd 的默认），别的数是从那个数往上数。
+func newChainPorts(t *testing.T, db string, ticks uint64, roomPorts string, apidArgs ...string) *chain {
+	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
 			msg := filepath.ToSlash(p) + " is missing; build it with: " +
@@ -169,7 +177,7 @@ func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *c
 	c.match = "http://" + freePort(t)
 	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-gate", c.gated,
 		"-service-token", token, "-ticket-key", key+".pub", "-roomd", bin["roomd"],
-		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", portOf(freePort(t)),
+		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", roomPorts,
 		"-record-dir", c.records,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", strconv.FormatUint(ticks, 10),
@@ -334,6 +342,8 @@ type playOutcome struct {
 	hash       string
 	battle     string // 排队的回答里带的对局号（`battle`）
 	roster     string // roomcli 向 apid 换来的名册，一行印下：`<席位>=<账号>:<id,id… 或 ->`，空格隔开
+	room       int    // 排队的回答里带的房间号
+	addr       string // 和那个房间的地址（`127.0.0.1:端口`）
 }
 
 // playAs 和 `play` 一样，登录的名字由调用方给。它不碰 `t`、不写 `c`（除了读地址），
@@ -365,9 +375,11 @@ func (c *chain) playAs(name string) (playOutcome, error) {
 	if p.player, err = strconv.ParseUint(who[1], 10, 64); err != nil {
 		return p, err
 	}
-	if q := regexp.MustCompile(`client\s+queued as account \d+: room \d+ seat \d+ at \S+ battle (\S+)`).
+	if q := regexp.MustCompile(`client\s+queued as account \d+: room (\d+) seat \d+ at (\S+) battle (\S+)`).
 		FindStringSubmatch(text); q != nil {
-		p.battle = q[1]
+		p.room, _ = strconv.Atoi(q[1])
+		p.addr = q[2]
+		p.battle = q[3]
 	}
 	if ro := regexp.MustCompile(`client\s+roster battle \S+: (.+)`).FindStringSubmatch(text); ro != nil {
 		p.roster = ro[1]
@@ -478,6 +490,86 @@ const people = 8
 // winner −1 收场；几局同时跑的测试量的是同时开、同时收，不是那一局有多长，所以把上限调到
 // 1,200（2.5 秒）。
 const severalRoomsTicks = 1200
+
+// 房间的端口由内核挑（`-room-ports 0`，matchd 的默认）：matchd 让 roomd 听 `127.0.0.1:0`，roomd 把真地址
+// 写进一个文件（`-addr-file`），matchd 等到它、连得通才把地址交给排队的人。以前是 matchd 从一个基数往上数着给 ——
+// 数到的号没人保证是空的：给出去到 roomd 去听之间，别的连接可以把它当源端口占掉（第 119 次运行 room 4
+// `bind: address already in use`，§6 第 34 条）。这里核对：每个排队的人拿到的房间地址端口不小于 1024（内核挑的号
+// 不会比这小；matchd 自己从 0 数起会给第 2 个房间 1、第 3 个 2）、同一个房间的人拿到的是同一个地址、几局的互不相同、
+// matchd 日志里"这一局开在"的地址和 roomd 自己报的 `listen` 都是它。
+func TestMatchdRoomsListenOnKernelPorts(t *testing.T) {
+	c := newChainPorts(t, "", severalRoomsTicks, "0")
+	outcomes := c.playAll(t)
+	rooms := map[int]string{} // 房间号 → 排队的人拿到的地址
+	for _, p := range outcomes {
+		_, portText, err := net.SplitHostPort(p.addr)
+		port, parseErr := strconv.Atoi(portText)
+		if err != nil || parseErr != nil || port < 1024 {
+			t.Fatalf("a player was sent to room address %q, want a port the kernel picked:\n%s", p.addr, c.log("matchd"))
+		}
+		if addr, ok := rooms[p.room]; ok && addr != p.addr {
+			t.Fatalf("room %d was handed out as %s and %s:\n%s", p.room, addr, p.addr, c.log("matchd"))
+		}
+		rooms[p.room] = p.addr
+		on := regexp.MustCompile(fmt.Sprintf(`match\s+room %d on %s`, p.room, regexp.QuoteMeta(p.addr)))
+		listen := regexp.MustCompile(fmt.Sprintf(`room %d\s+\| [0-9:.]+\s+listen\s+%s`, p.room, regexp.QuoteMeta(p.addr)))
+		if !on.MatchString(c.log("matchd")) || !listen.MatchString(c.log("matchd")) {
+			t.Fatalf("matchd's log does not say room %d is on %s both places:\n%s", p.room, p.addr, c.log("matchd"))
+		}
+	}
+	seen := map[string]int{}
+	for room, addr := range rooms {
+		if other, ok := seen[addr]; ok {
+			t.Fatalf("rooms %d and %d were given the same address %s:\n%s", other, room, addr, c.log("matchd"))
+		}
+		seen[addr] = room
+	}
+	if len(rooms) < 2 {
+		t.Fatalf("%d room(s) opened; the test wants at least two to compare ports", len(rooms))
+	}
+}
+
+// roomd 自己那一半：`-listen 127.0.0.1:0 -addr-file <文件>` → 文件里是它真正在听的地址，和日志里 `listen` 那一行
+// 一样，而且连接连得上（文件出现就说明已经在听了，不是"马上要听"）。
+func TestRoomdWritesTheAddressItListensOn(t *testing.T) {
+	c, _ := buildHosts(t)
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+	roomd := filepath.Join(c.dir, "roomd"+exe)
+	build := exec.Command("go", "build", "-o", roomd, "./hosts/roomd")
+	build.Dir = simhost.RepoRoot()
+	if msg, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build roomd: %v\n%s", err, msg)
+	}
+	file := filepath.Join(c.dir, "roomd.addr")
+	// 没有客户端来它就等着；这里只要它听上、把地址写下来。
+	c.start(t, "roomd9", roomd, "-listen", "127.0.0.1:0", "-addr-file", file, "-wasm", c.wasm, "-hz", "480")
+	deadline := time.Now().Add(10 * time.Second)
+	var addr string
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(file); err == nil {
+			addr = strings.TrimSpace(string(b))
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if addr == "" {
+		t.Fatalf("roomd did not write %s within 10 s:\n%s", file, c.log("roomd9"))
+	}
+	if _, port, _ := net.SplitHostPort(addr); port == "" || port == "0" {
+		t.Fatalf("roomd wrote %q, want the address it listens on", addr)
+	}
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("roomd says it listens on %s but does not: %v\n%s", addr, err, c.log("roomd9"))
+	}
+	_ = conn.Close()
+	if !strings.Contains(c.log("roomd9"), "listen   "+addr) {
+		t.Fatalf("roomd's log does not say it listens on %s:\n%s", addr, c.log("roomd9"))
+	}
+}
 
 func TestMatchdRunsSeveralRoomsAtOnce(t *testing.T) {
 	begin := time.Now()

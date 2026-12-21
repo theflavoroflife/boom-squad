@@ -1802,6 +1802,17 @@ roomcli `-never-ready` 就是这样一个卡住的客户端）。
 端到端：battle 那条路两局两张不同的岛屿图、客户端 Welcome 里的 `map=` 和日志一致，roomd 子进程那条路一样）；
 变异 `target/hv/mut-map.py` 七条全红。
 
+**房间的端口由内核挑**（2026-12-21 起）：`matchd -room-ports` 的默认改成 `0` —— 每开一局，roomd 听
+`127.0.0.1:0`，内核挑一个空号，roomd 把真正在听的地址写进一个文件（`-addr-file`，先写旁边的 `.tmp` 再改名，
+读到的一定是写完的），matchd 等到它、连得通才把地址交给排队的人（日志 `match    room N on 127.0.0.1:<端口>`）。
+以前是从一个基数（默认 7840）往上数着给，测试里改用 `testutil.FreePort` 给的号：数到 / 拿到的号都没人保证是空的 ——
+给出去到 roomd 去听之间，别的连接可以把它当源端口占掉（第 119 次运行 `TestMatchdRunsSeveralRoomsAtOnce`
+room 4 `bind: address already in use`）。给一个非零的基数还是老办法（每个房间往上加一）。测试：
+`hosts/matchd/settle_test.go` 的 `TestRoomdWritesTheAddressItListensOn`（roomd 自己那一半：文件里的地址 = 日志里的
+`listen`、连得上）和 `TestMatchdRoomsListenOnKernelPorts`（matchd 那一半：几局两两不同、同一局的人拿到同一个地址、
+端口不小于 1024、两处日志一致），都先红后绿；matchd 包里的测试和闸表（27–31 条）都改走默认的 `0`。
+没做的：battled 的 game / control 端口、gated / apid / matchd 自己的 HTTP 端口还是测试先拿号再监听，同一类窗口还在。
+
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程
 都收到了该收的配置：第 28 条两个开关都不给、检查 900 节点预算和两个默认值都传到了子进程，

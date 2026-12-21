@@ -1112,7 +1112,8 @@ want takeover-no-cap "$WORK/nocap.srv" "diverged=0 rejects=1" \
 # 宽限），而一个跨闸活着的撮合器会让一条闸的队列漏进下一条。
 
 # start_matchd <name> <matchd 参数...>：起一个 matchd，`$MATCH` = 它的地址。
-# 它开的房间从下一个端口起往后用，所以这里给它留出 10 个。
+# 它开的房间不用这里给端口：matchd 的默认（`-room-ports 0`）让每个 roomd 听 `:0`，
+# 内核挑号、roomd 把真地址报给 matchd（2026-12-21，HANDOFF §6 第 34 条）。
 start_matchd() {
 	local name=$1
 	shift
@@ -1120,9 +1121,8 @@ start_matchd() {
 	MATCH=http://127.0.0.1:$P
 	"$MATCHD" -listen "127.0.0.1:$P" -gate "${MATCH_GATE:-http://127.0.0.1:$GATED_PORT}" \
 		-ticket-key "$KEY_PUB" -roomd "$ROOMD" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
-		-room-ports $((PORT + 1)) "$@" >"$WORK/$name.match" 2>&1 &
+		"$@" >"$WORK/$name.match" 2>&1 &
 	MATCHD_PID=$!
-	PORT=$((PORT + 10))
 	wait_http matchd "$MATCH"
 }
 stop_matchd() {

@@ -52,7 +52,7 @@ func newDrainEnv(t *testing.T, extra ...string) *drainEnv {
 	}
 	args := []string{"-dev", "-gate", gate, "-listen", host(e.match), "-ticket-key", key + ".pub",
 		"-service-token", token,
-		"-roomd", bin["roomd"], "-bot-seat", botSeatPath(), "-wasm", c.wasm, "-room-ports", portOf(freePort(t)),
+		"-roomd", bin["roomd"], "-bot-seat", botSeatPath(), "-wasm", c.wasm,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000", "-bot-nodes", "900"}
 	e.cmd, e.exited = c.startTracked(t, "matchd", bin["matchd"], append(args, extra...)...)

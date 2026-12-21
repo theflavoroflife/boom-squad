@@ -37,6 +37,8 @@ import (
 func main() {
 	wasmPath := flag.String("wasm", simhost.DefaultWasmPath(), "path to sim_ffi.wasm")
 	listen := flag.String("listen", "127.0.0.1:7801", "address to listen on")
+	addrFile := flag.String("addr-file", "",
+		"write the address actually listening on to this file (for a parent that passed :0)")
 	room := flag.Uint64("room", 1, "room id; clients must say the same one in Hello")
 	seats := flag.Int("seats", 2, "how many seats this match has")
 	hz := flag.Int("hz", worms.TickHz,
@@ -239,6 +241,17 @@ func main() {
 	}
 	logf("listen   %s  room=%d seats=%d ticks=%d hz=%d takeover=%v tickets=%v",
 		ln.Addr(), cfg.RoomID, cfg.Seats, cfg.Ticks, *hz, *allowTakeover, pub != nil)
+	// 端口是内核挑的（`-listen 127.0.0.1:0`）时，父进程只能从这里知道地址：文件一出现就是在听的、
+	// 而且是写完的（先写旁边的 `.tmp` 再改名过来，读的一方不会读到半个地址）。
+	if *addrFile != "" {
+		tmp := *addrFile + ".tmp"
+		if err := os.WriteFile(tmp, []byte(ln.Addr().String()+"\n"), 0o600); err != nil {
+			die("cannot write %s: %v", tmp, err)
+		}
+		if err := os.Rename(tmp, *addrFile); err != nil {
+			die("cannot rename %s to %s: %v", tmp, *addrFile, err)
+		}
+	}
 	if *verbose {
 		base, total := in.Layout()
 		logf("arena    base=%#x total=%d bytes  state=%d scratch=%d events=%d(cap %d)",

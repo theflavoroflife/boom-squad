@@ -117,6 +117,7 @@ type launcher struct {
 	rulesPath   string
 	recordDir   string
 	workDir     string
+	portBase    int64 // `-room-ports`；0 = 每个房间都听 `:0`，端口内核挑
 	nextPort    atomic.Int64
 	// rooms 是这个 matchd 拉起来的、还在跑的 roomd 子进程（收场时等它们，见 shutdown.go）。
 	rooms *roomSet
@@ -251,13 +252,26 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	port := l.nextPort.Add(1) - 1
+	// `-room-ports 0`（默认）：端口让内核挑 —— roomd 听 `127.0.0.1:0`，把真地址写进这个文件（`-addr-file`）。
+	// 自己数着给（基数往上加一）的话，数到的号没人保证是空的：给出去到 roomd 去听之间，别的连接可以把它
+	// 当源端口占掉（CI 第 119 次运行 room 4 `bind: address already in use`）；内核挑的没有这一步。
+	port := int64(0)
+	if l.portBase != 0 {
+		port = l.nextPort.Add(1) - 1
+	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addrFile := ""
+	if port == 0 {
+		addrFile = filepath.Join(dir, "addr")
+	}
 
 	args := []string{"-listen", addr, "-room", strconv.FormatUint(room, 10),
 		"-seats", strconv.Itoa(l.seats), "-hz", strconv.Itoa(l.hz),
 		"-ticks", strconv.FormatUint(uint64(l.ticks), 10), "-ticket-key", l.ticketKey,
 		"-bot-seat", l.botSeat}
+	if addrFile != "" {
+		args = append(args, "-addr-file", addrFile)
+	}
 	if l.wasm != "" {
 		args = append(args, "-wasm", l.wasm)
 	}
@@ -325,9 +339,6 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 
 	out := append([]Assignment(nil), s.human...)
-	for i := range out {
-		out[i].Addr = addr
-	}
 	cmd := exec.Command(l.roomd, args...)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -344,7 +355,6 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 		_ = os.RemoveAll(dir)
 		return nil, ErrShuttingDown
 	}
-	logf("match    room %d on %s, seats %v", room, addr, s.who)
 	go func() {
 		relay(fmt.Sprintf("room %d   | ", room), pipe)
 		err := cmd.Wait()
@@ -355,18 +365,46 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 
 	// 端口通了才把分配交出去。不靠客户端重试：一个连上来时房间还没起来的
 	// 客户端，看到的是一次"连接被拒绝"，和"房间挂了"长得一模一样。
+	if addrFile != "" {
+		var err error
+		if addr, err = awaitAddr(addrFile, cmd); err != nil {
+			return nil, fmt.Errorf("room %d: %w", room, err)
+		}
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if err == nil {
 			_ = c.Close()
-			return out, nil
+			break
 		}
 		if time.Now().After(deadline) {
 			_ = cmd.Process.Kill()
 			return nil, fmt.Errorf("room %d never opened %s", room, addr)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	logf("match    room %d on %s, seats %v", room, addr, s.who)
+	for i := range out {
+		out[i].Addr = addr
+	}
+	return out, nil
+}
+
+// awaitAddr 等 roomd 把它真正在听的地址写进文件（`-addr-file`，端口是内核挑的时候才有这一步）。
+// roomd 先退了也不等了：等到期限为止。
+func awaitAddr(file string, cmd *exec.Cmd) (string, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if b, err := os.ReadFile(file); err == nil {
+			if addr := strings.TrimSpace(string(b)); addr != "" {
+				return addr, nil
+			}
+		} else if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			return "", fmt.Errorf("never reported the address it listens on (%s)", file)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -468,7 +506,8 @@ func main() {
 		"fill the empty seats with bots once the first person has waited this long (0 = never)")
 	abandon := flag.Duration("abandon-after", 15*time.Second,
 		"rooms hand a seat to a bot once it has been disconnected this long, or never showed up after the room opened (0 = never)")
-	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
+	portBase := flag.Int("room-ports", 0,
+		"the first port rooms listen on; each room takes the next. 0 (default): the kernel picks each room's port")
 	mapSeed := flag.String("map-seed", "",
 		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map; "+
 			"random = a fresh map for every room, its kind picked from -map-kinds")
@@ -598,6 +637,7 @@ func main() {
 		}
 		logf("rules    %s validated for every room", *rules)
 	}
+	l.portBase = int64(*portBase)
 	l.nextPort.Store(int64(*portBase))
 	l.rooms = newRoomSet()
 	// 凭据：账号模式要它签 bot 票；`-battle` 下连 `-dev` 也要它 —— battle 只替
