@@ -602,7 +602,10 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 **收场**（同一天起）：`Hud.Over`（= `IsOver`）、`Hud.Winner`（收场之后还有虫子活着的那一队，同归于尽和没收场都是 `Nobody`）；
 `Describe()` 行末多一段 `over=队号`（没收场 / 平局 `over=-`），`Lines()` 收场之后多一行 `game over   team 0 wins`（平局 `game over   draw`）。
 冒烟收场之后把 `Lines()` 逐行打成 `client   hudlines  …`；`TestCSharpHudNamesTheWinner` 核开局 `over=-`、收场那行的 `over=` 等于冒烟
-`winner=` 的那个数、`game over` 那一行（两处变异各红一次：赢的那队报错一队、收场之后还是 `Nobody`）。
+`winner=` 的那个数、`game over` 那一行（两处变异各红一次：赢的那队报错一队、收场之后还是 `Nobody`）。找赢家和那一行是两个纯函数
+（2026-12-22 抽出来：`Hud.WinnerOf(Team[])` —— 收场之后还有活虫的那一队，一支都没有 `Nobody`；`Hud.GameOverLine(winner)`），冒烟开头
+有五个定死的点盖着平局那一支（冒烟自己那一局走不到）：`client   hudwinner  alive=0,0 over=-` / `alive=3,0 over=0` / `alive=0,2 over=1`、
+`client   hudover  winner=- game over   draw` / `winner=0 game over   team 0 wins`（两处变异各红一次：同归于尽报成队 0、平局那一行永远不出现）。
 
 **准星线**（2026-12-21 起）：`AimGuide.Read(SimMatch)` —— 轮到的那只虫子的炮口到线尾那一段（整格）：`From` 是炮口（`SimMatch.Muzzle()` =
 `sim_muzzle`：身体中心沿瞄准方向 10 格）、`To` = 炮口 + 方向 × 长（方向 `SimMatch.LaunchDirection(Turn.Aim)` = 新的 FFI 导出 `sim_dir`，

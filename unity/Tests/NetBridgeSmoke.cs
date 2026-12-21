@@ -738,6 +738,12 @@ internal static class NetBridgeSmoke
     // 看到的局面），`Poll` 到帧回来才喂、才走下一步；不想的 tick 照旧 `Think`。收场一行多一段 ` on-thread=N`（交给线程几次）；
     // ticks / frames / hash / turns / winner / decisions 要和同步那一遍一样 —— hosts/matchd 的 `TestCSharpThreadedBotSeatPlaysTheSameGame`
     // 一段定死的准星线：从原点沿 `steps` 方向走 `AimGuide.LengthOf(power)` 格，`client   aimline  steps=S power=P  len L  to x,y`。
+    // 一队活着几只的 `Hud.Team`（定死的几个点用）。
+    static Hud.Team TeamOf(int alive)
+    {
+        return new Hud.Team { Alive = alive };
+    }
+
     static void PrintAimLine(int steps, int power)
     {
         int len = AimGuide.LengthOf((ushort)power), tx, ty;
@@ -766,6 +772,12 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   hudwind  bits=-433 max=1966 wind={0} bar={1}", Hud.DescribeWind(-433, 1966), Hud.BarPixels(-433, 1966));
         Console.WriteLine("client   hudwind  bits=1966 max=1966 wind={0} bar={1}", Hud.DescribeWind(1966, 1966), Hud.BarPixels(1966, 1966));
         Console.WriteLine("client   hudwind  bits=0 max=0 wind={0} bar={1}", Hud.DescribeWind(0, 0), Hud.BarPixels(0, 0));
+        // 收场那几个定死的点（`Hud.WinnerOf` / `Hud.GameOverLine`；冒烟自己那一局走不到平局）：同归于尽 `over=-` / `game over   draw`。
+        Console.WriteLine("client   hudwinner  alive=0,0 over={0}", Hud.DescribeWinner(Hud.WinnerOf(new[] { TeamOf(0), TeamOf(0) })));
+        Console.WriteLine("client   hudwinner  alive=3,0 over={0}", Hud.DescribeWinner(Hud.WinnerOf(new[] { TeamOf(3), TeamOf(0) })));
+        Console.WriteLine("client   hudwinner  alive=0,2 over={0}", Hud.DescribeWinner(Hud.WinnerOf(new[] { TeamOf(0), TeamOf(2) })));
+        Console.WriteLine("client   hudover  winner=- {0}", Hud.GameOverLine(Hud.Nobody));
+        Console.WriteLine("client   hudover  winner=0 {0}", Hud.GameOverLine(0));
         // 准星线的几段定死的（`AimGuide.Extend`，从原点出发）：方向表和力度那一项。
         PrintAimLine(0, 0);
         PrintAimLine(128, 65535);

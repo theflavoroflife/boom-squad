@@ -66,17 +66,7 @@ namespace BoomSquad
             hud.Over = match.IsOver;
             hud.Winner = Nobody;
             if (hud.Over)
-            {
-                // 收场之后至多一队还有活虫：找到的那一队就是赢家（和 sim 的 `advance_turn` 同一条判据）；一支都没有是同归于尽，留 Nobody。
-                for (int i = 0; i < teams.Length; i++)
-                {
-                    if (teams[i].Alive > 0)
-                    {
-                        hud.Winner = (byte)i;
-                        break;
-                    }
-                }
-            }
+                hud.Winner = WinnerOf(teams);
             for (byte i = 0; i < teams.Length; i++)
             {
                 if (match.AcceptsInput(i))
@@ -86,6 +76,30 @@ namespace BoomSquad
                 }
             }
             return hud;
+        }
+
+        // 收场之后还有虫子活着的那一队（至多一队，从低号找；和 sim `advance_turn` 的 `alive_teams` 同一条判据）；
+        // 一支都没有是同归于尽，`Nobody`。单独拿出来是为了能定死几个点验它（冒烟自己那一局走不到平局）。
+        public static byte WinnerOf(Team[] teams)
+        {
+            for (int i = 0; i < teams.Length; i++)
+            {
+                if (teams[i].Alive > 0)
+                    return (byte)i;
+            }
+            return Nobody;
+        }
+
+        // 赢家的队号；`Nobody`（平局 / 没收场）是 `-`。
+        public static string DescribeWinner(byte winner)
+        {
+            return winner == Nobody ? "-" : winner.ToString();
+        }
+
+        // 收场那一行：`game over   team N wins`，平局 `game over   draw`。
+        public static string GameOverLine(byte winner)
+        {
+            return winner == Nobody ? "game over   draw" : "game over   team " + winner + " wins";
         }
 
         public static Clock ReadClock(SimMatch match)
@@ -156,7 +170,7 @@ namespace BoomSquad
                 sb.Append(Teams[i].Index).Append('=').Append(Teams[i].Hp).Append('/').Append(Teams[i].Alive);
             }
             sb.Append(" on=").Append(OnTurn == Nobody ? "-" : OnTurn.ToString());
-            sb.Append(" over=").Append(Winner == Nobody ? "-" : Winner.ToString());
+            sb.Append(" over=").Append(DescribeWinner(Winner));
             return sb.ToString();
         }
 
@@ -174,7 +188,7 @@ namespace BoomSquad
                 (Turn.Timed ? Turn.SecondsLeft + " s left" : "no clock") + "   aim " + Turn.AimDegrees + "°   power " + Turn.PowerPercent + "%" +
                 (Turn.WindMaxBits > 0 ? "   wind " + DescribeWind(Turn.WindBits, Turn.WindMaxBits) : "");
             if (Over)
-                lines[Teams.Length + 1] = Winner == Nobody ? "game over   draw" : "game over   team " + Winner + " wins";
+                lines[Teams.Length + 1] = GameOverLine(Winner);
             return lines;
         }
     }

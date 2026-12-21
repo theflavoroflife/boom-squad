@@ -556,6 +556,14 @@ func TestCSharpHudNamesTheWinner(t *testing.T) {
 	if !strings.Contains(string(out), "client   hudlines  game over   team "+done[1]+" wins") {
 		t.Fatalf("the C# smoke did not print the game-over line for team %s:\n%s", done[1], out)
 	}
+	// 定死的几个点（`Hud.WinnerOf` / `Hud.GameOverLine`；同归于尽那一支冒烟自己的一局走不到）：收场之后没有哪一队还有活虫 → `over=-`
+	// 和 `game over   draw`；只有队 0 / 只有队 1 还有活虫 → 那一队。
+	for _, want := range []string{"client   hudwinner  alive=0,0 over=-", "client   hudwinner  alive=3,0 over=0", "client   hudwinner  alive=0,2 over=1",
+		"client   hudover  winner=- game over   draw", "client   hudover  winner=0 game over   team 0 wins"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# smoke did not print %q:\n%s", want, out)
+		}
+	}
 }
 
 // 准星线（`AimGuide.Read`）：从炮口出发（炮口 = 身体中心沿瞄准方向 10 格，身体中心在脚底上方 4 格 —— sim 的 `Worm::muzzle`、
