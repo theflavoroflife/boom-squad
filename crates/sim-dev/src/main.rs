@@ -13,6 +13,7 @@
 //! cargo run -p sim-dev                                    热座：一个窗口，一个时钟
 //! cargo run -p sim-dev -- --connect 127.0.0.1:7801 --seat 1   加入一局 roomd 的锁步对战
 //! cargo run -p sim-dev -- --replay match.wrpl               打开录像
+//! cargo run -p sim-dev -- --shop --name alice               商城目录打在控制台上（--buy ID 买一件）
 //! ```
 //!
 //! 热座模式和第一刀逐字节一致。联机模式的全部网络逻辑在 `roomnet` 里，
@@ -89,6 +90,7 @@ mod controls;
 mod draw;
 mod online;
 mod replay_view;
+mod shop;
 
 use loc::{fmt1, fmt2, Lang, Msg};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
@@ -242,6 +244,7 @@ impl Harness {
 
 // ── 参数 ────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 struct Args {
     lang: Lang,
     /// `Some(addr)` = 联机模式。
@@ -261,6 +264,10 @@ struct Args {
     /// `--api`：经济服务（`apid`）。`--match --name` 时登录之后问它钱包和等级分，
     /// 一局打完再问一次，打出差值。连不上就不看，照样打。
     api: String,
+    /// `--shop`：登录之后打出商城目录（不打局）。
+    shop: bool,
+    /// `--buy ID`：登录之后买这一件，打出钱包（不打局）。
+    buy: Option<String>,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -281,7 +288,15 @@ fn parse_args() -> Args {
             std::process::exit(2);
         }
     };
+    match parse_rest(lang, args) {
+        Ok(a) => a,
+        Err(msg) => bail(lang, msg),
+    }
+}
 
+/// `--lang` 已经摘掉之后的那一半：返回 `Err(要说的话)` 而不是直接退出，
+/// 于是"哪些旗子互斥"能被测。
+fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
     let mut a = Args {
         lang,
         connect: None,
@@ -295,6 +310,8 @@ fn parse_args() -> Args {
         gate: "http://127.0.0.1:7900".to_string(),
         islands: false,
         api: "http://127.0.0.1:7960".to_string(),
+        shop: false,
+        buy: None,
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -314,51 +331,65 @@ fn parse_args() -> Args {
                 | "api"
                 | "replay"
                 | "rules"
+                | "buy"
         ) {
             i += 1;
             match args.get(i) {
                 Some(v) => value = v.clone(),
-                None => bail(lang, fmt1(Msg::ArgNeedsValue.get(lang), &name)),
+                None => return Err(fmt1(Msg::ArgNeedsValue.get(lang), &name)),
             }
         }
         match name.as_str() {
             "connect" => a.connect = Some(value),
-            "seat" => a.seat = num(lang, &value, &name),
-            "room" => a.room = num(lang, &value, &name),
+            "seat" => a.seat = num(lang, &value, &name)?,
+            "room" => a.room = num(lang, &value, &name)?,
             "match" => a.matchq = Some(value),
             "replay" => a.replay = Some(value),
             "rules" => a.rules = Some(value),
-            "account" => a.account = num(lang, &value, &name),
+            "account" => a.account = num(lang, &value, &name)?,
             "name" => a.name = Some(value),
             "gate" => a.gate = value,
             "islands" => a.islands = true,
             "api" => a.api = value,
+            "shop" => a.shop = true,
+            "buy" => a.buy = Some(value),
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
             }
-            _ => bail(lang, fmt1(Msg::ArgUnknown.get(lang), &args[i])),
+            _ => return Err(fmt1(Msg::ArgUnknown.get(lang), &args[i])),
         }
         i += 1;
     }
     if a.replay.is_some() && (a.connect.is_some() || a.matchq.is_some() || a.islands) {
-        bail(lang, Msg::DevUsage.get(lang).to_string());
+        return Err(Msg::DevUsage.get(lang).to_string());
     }
     if a.rules.is_some() && (a.connect.is_some() || a.matchq.is_some() || a.replay.is_some()) {
-        bail(lang, Msg::DevRulesLocalOnly.get(lang).to_string());
+        return Err(Msg::DevRulesLocalOnly.get(lang).to_string());
     }
     if a.matchq.is_some() && (a.connect.is_some() || (a.account == 0) == a.name.is_none()) {
         // 排队给的就是地址和席位：两个都给的话不知道该听谁的。身份要么是
         // 一个名字（登录拿会话），要么是一个号码（`-dev` 的撮合器），只能是一个。
-        bail(lang, Msg::DevUsage.get(lang).to_string());
+        return Err(Msg::DevUsage.get(lang).to_string());
     }
-    a
+    let shop = a.shop || a.buy.is_some();
+    let plays = a.connect.is_some()
+        || a.matchq.is_some()
+        || a.replay.is_some()
+        || a.rules.is_some()
+        || a.islands;
+    if (a.shop && a.buy.is_some()) || (shop && (a.name.is_none() || plays)) {
+        // 看目录和买东西都要登录（要名字），只能挑一个，而且和开窗口、排队、
+        // 看录像互斥。
+        return Err(Msg::DevUsage.get(lang).to_string());
+    }
+    Ok(a)
 }
 
-fn num<T: std::str::FromStr>(lang: Lang, s: &str, what: &str) -> T {
+fn num<T: std::str::FromStr>(lang: Lang, s: &str, what: &str) -> Result<T, String> {
     match s.parse() {
-        Ok(v) => v,
-        Err(_) => bail(lang, fmt1(Msg::ArgNeedsNumber.get(lang), what)),
+        Ok(v) => Ok(v),
+        Err(_) => Err(fmt1(Msg::ArgNeedsNumber.get(lang), what)),
     }
 }
 
@@ -370,6 +401,15 @@ fn bail(lang: Lang, msg: String) -> ! {
 
 fn main() -> ExitCode {
     let a = parse_args();
+    if a.shop || a.buy.is_some() {
+        return shop::run(
+            a.lang,
+            &a.gate,
+            &a.api,
+            a.name.as_deref().unwrap_or_default(),
+            a.buy.as_deref(),
+        );
+    }
     if let Some(path) = &a.replay {
         return replay_view::run(a.lang, path);
     }
@@ -634,5 +674,32 @@ mod tests {
         game.reset();
         assert_eq!(game.state.tick, 0);
         assert_eq!(game.state.weapons.slots[0].damage, 24);
+    }
+
+    /// `--shop` / `--buy ID` 要一个名字（登录要它），而且和开窗口、打局、看录像的
+    /// 那几个旗子互斥：一帧 neither 开窗口也不排队。
+    #[test]
+    fn shop_flags_need_a_name_and_exclude_the_play_flags() {
+        let a = parse_rest(Lang::En, words(&["--shop", "--name", "alice"])).unwrap();
+        assert!(a.shop && a.buy.is_none());
+        assert_eq!(a.name.as_deref(), Some("alice"));
+        let a = parse_rest(Lang::En, words(&["--buy", "hat_party", "--name", "alice"])).unwrap();
+        assert_eq!(a.buy.as_deref(), Some("hat_party"));
+        assert!(!a.shop);
+        for bad in [
+            words(&["--shop"]),
+            words(&["--buy", "hat_party"]),
+            words(&["--shop", "--name", "a", "--match", "http://127.0.0.1:1"]),
+            words(&["--shop", "--name", "a", "--connect", "127.0.0.1:1"]),
+            words(&["--buy", "hat_party", "--name", "a", "--replay", "f.wrpl"]),
+            words(&["--shop", "--name", "a", "--rules", "f.txt"]),
+        ] {
+            let err = parse_rest(Lang::En, bad).unwrap_err();
+            assert!(err.contains("usage: sim-dev"), "{err}");
+        }
+    }
+
+    fn words(s: &[&str]) -> Vec<String> {
+        s.iter().map(|w| w.to_string()).collect()
     }
 }

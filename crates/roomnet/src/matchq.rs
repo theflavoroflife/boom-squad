@@ -120,7 +120,7 @@ pub struct Account {
 pub fn account(api: &str, session: &[u8]) -> NetResult<Account> {
     let auth = format!("Session {}", hex(session));
     let get = |path: &str| -> NetResult<String> {
-        let (status, body) = request("GET", api, path, Some(&auth), Duration::from_secs(5))?;
+        let (status, body) = request("GET", api, path, Some(&auth), "", Duration::from_secs(5))?;
         if status != 200 {
             return Err(NetError::Protocol(format!(
                 "{api}{path} answered {status}: {}",
@@ -155,6 +155,103 @@ pub fn account(api: &str, session: &[u8]) -> NetResult<Account> {
     Ok(a)
 }
 
+/// 商城里的一件装饰物（`GET /v1/catalog` 的一行 `id price owned`）。价格是金币。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShopItem {
+    pub id: String,
+    pub price: i64,
+    pub owned: bool,
+}
+
+/// 一个钱包（买完之后 `apid` 回的那两行）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wallet {
+    pub coins: i64,
+    pub gems: i64,
+}
+
+/// 问 `apid` 商城里卖什么（`GET /v1/catalog`），顺序照它给的（按 id 排序）。
+pub fn catalog(api: &str, session: &[u8]) -> NetResult<Vec<ShopItem>> {
+    let (status, body) = request(
+        "GET",
+        api,
+        "/v1/catalog",
+        Some(&format!("Session {}", hex(session))),
+        "",
+        Duration::from_secs(5),
+    )?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "{api}/v1/catalog answered {status}: {}",
+            body.trim()
+        )));
+    }
+    let bad = |line: &str| NetError::Protocol(format!("the catalog has a bad line {line:?}"));
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let mut f = line.split(' ');
+            let (id, price, owned) = (
+                f.next().ok_or_else(|| bad(line))?,
+                f.next().ok_or_else(|| bad(line))?,
+                f.next().ok_or_else(|| bad(line))?,
+            );
+            Ok(ShopItem {
+                id: id.to_string(),
+                price: price.parse().map_err(|_| bad(line))?,
+                owned: match owned {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(bad(line)),
+                },
+            })
+        })
+        .collect()
+}
+
+/// 买一件装饰物：`POST /v1/cosmetic/buy?id=<id>`，`Idempotency-Key` 必填。回买完之后
+/// 的钱包。被拒（402 钱不够、409 已经有了、404 不卖）和"这个键用过了"（服务端回
+/// `duplicate`，不是钱包）都是带原文的错，不是一个零值钱包。
+pub fn buy(api: &str, session: &[u8], id: &str, idem_key: &str) -> NetResult<Wallet> {
+    let (status, body) = request(
+        "POST",
+        api,
+        &format!("/v1/cosmetic/buy?id={id}"),
+        Some(&format!("Session {}", hex(session))),
+        &format!("Idempotency-Key: {idem_key}\r\n"),
+        Duration::from_secs(5),
+    )?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "{api}/v1/cosmetic/buy?id={id} answered {status}: {}",
+            body.trim()
+        )));
+    }
+    let mut w = Wallet::default();
+    let mut seen = false;
+    for line in body.lines() {
+        if let Some((k, v)) = line.split_once(' ') {
+            let n: i64 = v.trim().parse().unwrap_or(0);
+            match k {
+                "coins" => {
+                    w.coins = n;
+                    seen = true;
+                }
+                "gems" => w.gems = n,
+                _ => {}
+            }
+        }
+    }
+    if !seen {
+        return Err(NetError::Protocol(format!(
+            "{api}/v1/cosmetic/buy?id={id} answered {status} without a wallet: {}",
+            body.trim()
+        )));
+    }
+    Ok(w)
+}
+
 /// 一次 HTTP/1.0 POST，返回状态码和正文。只认 `http://`。
 fn post(
     base: &str,
@@ -162,15 +259,17 @@ fn post(
     auth: Option<&str>,
     patience: Duration,
 ) -> NetResult<(u16, String)> {
-    request("POST", base, path, auth, patience)
+    request("POST", base, path, auth, "", patience)
 }
 
-/// 一次 HTTP/1.0 请求。只认 `http://`，读到对端关连接为止。
+/// 一次 HTTP/1.0 请求。只认 `http://`，读到对端关连接为止。`extra` 是再加的请求头
+/// （每行以 `\r\n` 结尾，或者空）。
 fn request(
     method: &str,
     base: &str,
     path: &str,
     auth: Option<&str>,
+    extra: &str,
     patience: Duration,
 ) -> NetResult<(u16, String)> {
     let host = base.strip_prefix("http://").ok_or_else(|| {
@@ -186,7 +285,7 @@ fn request(
         .unwrap_or_default();
     write!(
         s,
-        "{method} {path} HTTP/1.0\r\nHost: {host}\r\n{auth}Content-Length: 0\r\n\r\n"
+        "{method} {path} HTTP/1.0\r\nHost: {host}\r\n{auth}{extra}Content-Length: 0\r\n\r\n"
     )?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw)?;
@@ -357,6 +456,160 @@ mod tests {
             auths,
             vec!["Session ab01"; 3],
             "every request must carry the session"
+        );
+    }
+
+    /// `catalog` 读的是 `GET /v1/catalog` 的 `id price owned` 三列：一行一件，顺序照旧，
+    /// 已经有了的 `owned` 是 true。
+    #[test]
+    fn catalog_reads_id_price_and_owned() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut auth = String::new();
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if let Some(v) = h.strip_prefix("Authorization: ") {
+                    auth = v.trim().to_string();
+                }
+                if h == "\r\n" || h.is_empty() {
+                    break;
+                }
+            }
+            let body = "grave_cross 150 0\nhat_party 200 1\nskin_gold 1000 0\n";
+            write!(
+                c,
+                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            (first, auth)
+        });
+        let items = catalog(&format!("http://{addr}"), &[0xab, 0x01]).unwrap();
+        assert_eq!(
+            items,
+            vec![
+                ShopItem {
+                    id: "grave_cross".into(),
+                    price: 150,
+                    owned: false
+                },
+                ShopItem {
+                    id: "hat_party".into(),
+                    price: 200,
+                    owned: true
+                },
+                ShopItem {
+                    id: "skin_gold".into(),
+                    price: 1000,
+                    owned: false
+                },
+            ]
+        );
+        let (first, auth) = server.join().unwrap();
+        assert!(first.starts_with("GET /v1/catalog "), "{first}");
+        assert_eq!(auth, "Session ab01");
+    }
+
+    /// `buy` 是 `POST /v1/cosmetic/buy?id=…`，会话和 `Idempotency-Key` 都带过去，回答里的钱包
+    /// 读回来；被拒（402 钱不够）是一个带原文的错，不是一个零值钱包。
+    #[test]
+    fn buy_carries_the_key_and_reads_the_wallet_or_the_refusal() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in [
+                ("200 OK", "coins 30\ngems 2\n"),
+                ("402 Payment Required", "insufficient balance\n"),
+            ] {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                seen.push(first.trim().to_string());
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.starts_with("Authorization:") || h.starts_with("Idempotency-Key:") {
+                        seen.push(h.trim().to_string());
+                    }
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    c,
+                    "HTTP/1.0 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let base = format!("http://{addr}");
+        let w = buy(&base, &[0xab, 0x01], "hat_party", "k1").unwrap();
+        assert_eq!(w, Wallet { coins: 30, gems: 2 });
+        let err = buy(&base, &[0xab, 0x01], "hat_crown", "k2").unwrap_err();
+        assert!(
+            matches!(&err, NetError::Protocol(m) if m.contains("/v1/cosmetic/buy?id=hat_crown") && m.contains("402") && m.contains("insufficient balance")),
+            "{err:?}"
+        );
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "POST /v1/cosmetic/buy?id=hat_party HTTP/1.0",
+                "Authorization: Session ab01",
+                "Idempotency-Key: k1",
+                "POST /v1/cosmetic/buy?id=hat_crown HTTP/1.0",
+                "Authorization: Session ab01",
+                "Idempotency-Key: k2",
+            ]
+        );
+    }
+
+    /// 回答里没有钱包（同一个幂等键再来一次，服务端回 `duplicate`）就不是钱包：
+    /// 一个全是零的钱包会让人以为金币没了。
+    #[test]
+    fn an_answer_without_a_wallet_is_not_a_wallet() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut h = String::new();
+            loop {
+                h.clear();
+                r.read_line(&mut h).unwrap();
+                if h == "\r\n" || h.is_empty() {
+                    break;
+                }
+            }
+            let body = "duplicate\n";
+            write!(
+                c,
+                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let err = buy(&format!("http://{addr}"), &[0xab, 0x01], "hat_party", "k1").unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(&err, NetError::Protocol(m) if m.contains("duplicate")),
+            "{err:?}"
         );
     }
 

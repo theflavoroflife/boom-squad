@@ -6,6 +6,9 @@
 //	GET  /v1/wallet                    Authorization: Session <hex>
 //	POST /v1/purchase?sku=coins_100    Authorization: Session <hex>，Idempotency-Key: <任意>
 //	POST /v1/dev/iap?gems=N&order=ID   （-allow-dev-iap 才开）"一张已经校验过的收据"
+//	GET  /v1/cosmetics                 Authorization: Session <hex>：已有的装饰物，一行一个 id
+//	GET  /v1/catalog                   同上：商城里卖的每一件 `id price owned`（商店界面）
+//	POST /v1/cosmetic/buy?id=hat_party Idempotency-Key 必填，金币付
 //	POST /v1/battle/start?battle=ID&players=1,2,0          Authorization: Service（matchd）
 //	POST /v1/battle/settle?battle=ID&winner=S&tick=T&hash=H Authorization: Service（roomd）
 //	GET  /v1/health                                      不查凭据：活着、库连得上、起了多久（探活 / 探就绪）
@@ -40,6 +43,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -318,6 +322,7 @@ func (s *server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/purchase", s.purchase)
 	mux.HandleFunc("/v1/dev/iap", s.devIAP)
 	mux.HandleFunc("/v1/cosmetics", s.cosmetics)
+	mux.HandleFunc("/v1/catalog", s.catalog)
 	mux.HandleFunc("/v1/profile", s.profile)
 	mux.HandleFunc("/v1/matches", s.matches)
 	mux.HandleFunc("/v1/replay", s.replay)
@@ -414,6 +419,33 @@ func (s *server) cosmetics(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, id := range ids {
 		fmt.Fprintln(w, id)
+	}
+}
+
+// catalog 是 `GET /v1/catalog`：商城里卖的每一件装饰物，一行 `id price owned`
+// （价格是金币，`owned` 是 1 / 0），按 id 排序。商店界面要的就是这一张表 ——
+// `/v1/cosmetics` 只回"已经有了的"，而"不卖的"（活动送的）不在商城里，所以这里不列。
+func (s *server) catalog(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.player(w, r)
+	if !ok {
+		return
+	}
+	owned, err := s.econ.Cosmetics(r.Context(), p)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	ids := make([]string, 0, len(econ.CosmeticPrices))
+	for id := range econ.CosmeticPrices {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		has := "0"
+		if slices.Contains(owned, id) {
+			has = "1"
+		}
+		fmt.Fprintf(w, "%s %d %s\n", id, econ.CosmeticPrices[id], has)
 	}
 }
 

@@ -2415,11 +2415,15 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
 
 ```bash
 curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/cosmetics
+curl -H "Authorization: Session $S" http://127.0.0.1:7960/v1/catalog
 curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127.0.0.1:7960/v1/cosmetic/buy?id=hat_party'
 ```
 
 - id 表在 `content/cosmetics.txt`（一行一个），**行号就是 bit 下标**；拥有什么存成
   `player_cosmetic.owned` 一个 `BYTEA` bitset —— 一次读、一个列（§20.6）
+- **目录** `GET /v1/catalog`（2026-12-21）：一行一件 `id price owned`，按 id 排序，`owned` 是
+  `0` / `1` —— 价钱表里有的都在，这个玩家有没有跟在后面。开发窗口用它看商城
+  （`sim-dev --shop`，下面）；Unity 的商店界面也读它
 - 那张表**永久只许追加**：`scripts/append-only.sh` 拿这次推送之前的那个提交来比，
   旧的 id 序列不是新的前缀就红。重排一次的后果不是报错，是有人的帽子变成了别人的墓碑
 - 价钱在 `svc/econ/cosmetic.go` 的 `CosmeticPrices`（金币）；表里有、价钱表里没有的 id
@@ -2437,8 +2441,33 @@ curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127
 
 `roomnet::account` 是三次 GET（`/v1/wallet`、`/v1/profile`、`/v1/cosmetics`），只用 std；
 它的测试起一个假的 apid（本机 TCP），验三个接口都读进来、每次都带着会话。
-**本机看不到它真的工作**：`apid` 要 PG，而开发机不装 —— `dev-match.sh` 里没有 apid，
-窗口会打那行"账号服务连不上"。窗口里买东西、换装饰物是 M6 的 UI，还没做。
+`dev-match.sh` 里没有 apid，所以用它排队时窗口会打那行"账号服务连不上"；要看账号和
+商城真的工作，起本地 PG（`scripts/pg-local.sh up`）再起 `apid -db … -gate http://127.0.0.1:7900`。
+
+### 开发窗口里看商城、买东西（`sim-dev --shop` / `--buy ID`，2026-12-21）
+
+```bash
+cargo run --release -p sim-dev -- --shop --name alice            # 目录：一件一行
+cargo run --release -p sim-dev -- --buy hat_party --name alice   # 买一件，打买完的钱包
+```
+
+不开窗口、不打局：以 `--name` 在 gate 登录（和 `--match` 同一个登录），然后问 `apid`
+（`--api`，默认 `http://127.0.0.1:7960`）。`--shop` 打一行抬头（地址、几件、手上有多少金币）
+和目录 —— `grave_cross  150 coins  -` / `hat_party  200 coins  owned`；`--buy ID` 发
+`POST /v1/cosmetic/buy?id=ID`，带一个每次运行都新的 `Idempotency-Key`，成功打
+`-- bought hat_party; now 140 coins, 20 gems`。被拒原样打出来、退出码 2：402 钱不够、
+409 已经有了、404 不卖；同一个键重发服务端回的 `duplicate` 也不算钱包。两个旗子都要
+`--name`，和 `--match` / `--connect` / `--replay` / `--rules` 互斥（`shop_flags_need_a_name_and_exclude_the_play_flags`）。
+
+`roomnet::catalog` / `roomnet::buy` 和 `account` 一样只用 std，`request()` 多了一个"再加几行
+请求头"的参数（`Idempotency-Key` 从这里走）；三条测试各起一个假的 apid：目录三列、
+会话和键都带过去、被拒和 `duplicate` 是带原文的错。
+
+新账号只有 40 金币，目录里最便宜的 150 —— 本机要试买成的那条路，先走开发用的内购
+（`apid -allow-dev-iap`：`POST /v1/dev/iap?gems=50&order=…`，再 `POST /v1/purchase?sku=coins_100`
+三次，10 钻石换 100 金币）。`target/hv/shop-e2e-buy.sh` 就是这一套，2026-12-21 本机跑过：
+340 金币 → 买 `hat_party` → 140 金币 20 钻石 → 再买 409 → 买 `grave_cross` 402 → 中文目录里
+`hat_party  200 金币  已拥有`。窗口里的商店界面、买了之后**戴上**（装备）是 M6 的 UI，还没做。
 
 ## 击退 + 手雷弹跳 + 集束炸弹 + 岛屿和水（M6 第一刀）
 

@@ -192,6 +192,13 @@ pub enum Msg {
     DevAccountAfter,
     /// `{0}` = 原因
     DevAccountUnavailable,
+    /// `{0}` = 经济服务地址，`{1}` = 件数，`{2}` = 金币
+    DevShopHeader,
+    /// `{0}` = id，`{1}` = 价格，`{2}` = 拥有标记（`-` 或 [`Msg::DevShopOwned`]）
+    DevShopLine,
+    DevShopOwned,
+    /// `{0}` = id，`{1}` = 金币，`{2}` = 钻石
+    DevBought,
 }
 
 impl Msg {
@@ -234,6 +241,8 @@ impl Msg {
                 "usage: sim-dev [--islands] [--rules FILE] [--lang en|zh]\n\
                  \x20      sim-dev --connect HOST:PORT [--seat N] [--room N] [--lang en|zh]\n\
                  \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20      sim-dev --shop --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20      sim-dev --buy ID --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --replay FILE.wrpl [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
@@ -245,6 +254,12 @@ impl Msg {
                  bot takes the other seat. (--account N instead of --name is for a\n\
                  matchd running -dev.)\n\
                  \n\
+                 With --shop it signs in the same way and prints what the economy\n\
+                 service (--api, default http://127.0.0.1:7960) sells: one line per\n\
+                 cosmetic, its price in coins and whether you own it. --buy ID buys\n\
+                 one and prints the wallet afterwards. Neither opens a window or\n\
+                 plays a match.\n\
+                 \n\
                  With --connect it joins a roomd lockstep match. The server owns the\n\
                  clock and the opening contract; this window only draws what the sim\n\
                  says and sends intents. Your own crosshair is drawn from the aim you\n\
@@ -253,6 +268,8 @@ impl Msg {
                 "用法：sim-dev [--islands] [--rules 文件] [--lang en|zh]\n\
                  \x20     sim-dev --connect 主机:端口 [--seat N] [--room N] [--lang en|zh]\n\
                  \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20     sim-dev --shop --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20     sim-dev --buy ID --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --replay 文件.wrpl [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
@@ -262,6 +279,11 @@ impl Msg {
                  http://127.0.0.1:7900）登录，再带着会话在 matchd 排队，拿到\n\
                  房间、席位和票；没有别人来排队的话，另一个席位由 bot 来坐。\n\
                  （用 --account N 代替 --name，是给跑着 -dev 的 matchd 用的。）\n\
+                 \n\
+                 带 --shop 就同样登录，再打出经济服务（--api，默认\n\
+                 http://127.0.0.1:7960）卖的东西：一件一行，是价格（金币）和\n\
+                 你有没有。--buy ID 买一件，打买完的钱包。两个都不开窗口、\n\
+                 都不打局。\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
                  服务端；这个窗口只画 sim 说的东西、只发意图。自己的准星画的是\n\
@@ -480,6 +502,19 @@ impl Msg {
                 "-- account service unavailable ({0}); playing without it",
                 "-- 账号服务连不上（{0}）；不看账号照样打",
             ],
+            Msg::DevShopHeader => [
+                "-- catalog at {0} ({1} items); you have {2} coins",
+                "-- 商城（{0}，{1} 件）；你有 {2} 金币",
+            ],
+            Msg::DevShopLine => [
+                "{0}  {1} coins  {2}",
+                "{0}  {1} 金币  {2}",
+            ],
+            Msg::DevShopOwned => ["owned", "已拥有"],
+            Msg::DevBought => [
+                "-- bought {0}; now {1} coins, {2} gems",
+                "-- 已购买 {0}；现在 {1} 金币、{2} 钻石",
+            ],
             Msg::DevOnlineServerOwns => [
                 "-- this match belongs to the server; R does nothing here",
                 "-- 这一局归服务端；R 在这里什么都不做",
@@ -587,6 +622,10 @@ mod tests {
             Msg::DevAccount,
             Msg::DevAccountAfter,
             Msg::DevAccountUnavailable,
+            Msg::DevShopHeader,
+            Msg::DevShopLine,
+            Msg::DevShopOwned,
+            Msg::DevBought,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {
