@@ -13,3 +13,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 sim = { path = "../sim" }
 bytemuck = { workspace = true }
+
+# 对手（`sim_bot_*`）只有原生库要：服务端跑的是 wasm，不需要 bot；而 `bot::decide` 读时钟
+# （`Report::millis`），`Instant::now()` 在 wasm32-unknown-unknown 上是运行期 panic。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bot = { path = "../bot" }

@@ -101,6 +101,16 @@ namespace BoomSquad
         public bool IsOver => SimNative.sim_game_over(state) != 0;
         public bool AcceptsInput(byte slot) => SimNative.sim_accepts_input(state, slot) != 0;
         public ulong StateHash() => SimNative.sim_hash(state);
+        // 这一份 State 的原生缓冲，只给同样走 `sim_ffi` 的调用用（`BotSeat`：它拷一份去推演，不改这份）。
+        internal SimBuffer StateBuffer
+        {
+            get
+            {
+                if (state.IsClosed)
+                    throw new ObjectDisposedException(nameof(SimMatch));
+                return state;
+            }
+        }
 
         // The hash split by SEGMENT_BOUNDS, in sim order: a mismatch here names the diverged segment.
         public ulong[] HashSegments()

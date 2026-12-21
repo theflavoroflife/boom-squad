@@ -141,5 +141,10 @@ namespace BoomSquad
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_carved_rect(IntPtr ev, out TerrainRect rect);
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_terrain_blit(
             SimBuffer state, uint x0, uint y0, uint x1, uint y1, [Out] byte[] bytes, uint length);
+        // 对手（bot）：原生库才有这一段（wasm 那一列不编它）。
+        [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr sim_bot_new(byte slot);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_bot_think(
+            IntPtr brain, SimBuffer state, [Out] SimInput[] frames, uint cap, out BotDecision decision);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern void sim_bot_free(IntPtr brain);
     }
 }

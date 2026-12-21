@@ -547,6 +547,7 @@ dependencies = [
 name = "sim-ffi"
 version = "0.1.0"
 dependencies = [
+ "bot",
  "bytemuck",
  "sim",
 ]

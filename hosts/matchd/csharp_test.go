@@ -449,6 +449,102 @@ func TestCSharpHotSeatPassesTheOpponentsTurn(t *testing.T) {
 	}
 }
 
+// 热座里对手那一队由原生库里的 bot 打（冒烟 `-hotseat 7 -opponent bot`，`BoomSquadRunner` 热座那一路的形状：键盘只管席位 0，
+// 轮不到席位 0 就问 `BotSeat(1)`，它也没有帧才轮到 `AutoPass`）：对手的回合里不再有替它结束回合的那一帧（`auto-pass` 一行都没有），
+// bot 的帧都是席位 1 的，至少发过一帧；本地席位开火之后照样拿回回合（Move x=1 / x=0 / EndTurn 那三帧），键盘还是那 19 帧；
+// 收场时（回车之后 100 tick：Settling 60 + 对手开火 + Resolving + Settling 60 走不完）回合在 bot 手里，席位 0 不能输入。
+// **不钉哈希、不钉回合数**：bot 在确定性边界之外，对手那一发之后哪只虫子还活着、谁接下去都是它说了算。
+func TestCSharpHotSeatOpponentIsTheBot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat", "7", "-opponent", "bot").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat -opponent bot: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "auto-pass") {
+		t.Fatalf("the opponent's turn was passed for it while the bot was supposed to play it:\n%s", out)
+	}
+	bot := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+bot seat (\d+) (Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllStringSubmatch(string(out), -1)
+	if len(bot) == 0 {
+		t.Fatalf("the opponent bot never sent a frame:\n%s", out)
+	}
+	for _, f := range bot {
+		if f[2] != "1" {
+			t.Fatalf("the opponent bot sent a frame for seat %s, want seat 1:\n%s", f[2], out)
+		}
+	}
+	post := regexp.MustCompile(`client\s+hotseat\s+tick (\d+)\s+Move x=1\s+client\s+hotseat\s+tick (\d+)\s+Move x=0\s+client\s+hotseat\s+tick (\d+)\s+EndTurn`).
+		FindStringSubmatch(string(out))
+	if post == nil {
+		t.Fatalf("the C# hot-seat smoke did not resume the local seat after the shot:\n%s", out)
+	}
+	if resume, _ := strconv.Atoi(post[1]); resume <= 120 || post[2] != strconv.Itoa(resume+1) || post[3] != strconv.Itoa(resume+3) {
+		t.Fatalf("after the shot the frames came at ticks %s / %s / %s, want R / R+1 / R+3:\n%s", post[1], post[2], post[3], out)
+	}
+	if n := len(regexp.MustCompile(`client\s+hotseat\s+tick \d+\s+(Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllString(string(out), -1)); n != 19 {
+		t.Fatalf("the C# hot-seat smoke sent %d keyboard frames, want 19 (the same script as without the bot):\n%s", n, out)
+	}
+	done := regexp.MustCompile(`client\s+hotseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+) opponent=bot decisions=(\d+)`).
+		FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# hot-seat smoke did not finish with the bot as the opponent:\n%s", out)
+	}
+	if frames, _ := strconv.Atoi(done[2]); frames != 19+len(bot) {
+		t.Fatalf("the run counted %s frames, want 19 keyboard frames + %d bot frames:\n%s", done[2], len(bot), out)
+	}
+	if turns, _ := strconv.Atoi(done[4]); turns < 3 {
+		t.Fatalf("the run ended at turn %s, want at least 3 (turn 1 local fires → 2 the bot → 3 local ends the turn):\n%s", done[4], out)
+	}
+	if decisions, _ := strconv.Atoi(done[5]); decisions < 1 {
+		t.Fatalf("the opponent bot thought %s times, want at least once:\n%s", done[5], out)
+	}
+}
+
+// 两个席位都由原生库里的 bot 打（`BotSeat` → `sim_bot_*` → `bot::seat::Thinker`，和 `bot-match` 同一个 bot）：一局打到
+// GameOver；每次决策都有 `nodes > 0`、决策数不少于回合数；每一帧都是此刻的 tick、都是自己席位的（冒烟里查）；把喂过的帧
+// 原样放一遍哈希一样（`client   botseat  replay hash=… ok`，C# 这一侧的 `a_bot_game_replays_exactly`）。
+// **整局的哈希不钉**：bot 在确定性边界之外（`crates/bot/tests/bot.rs` 开头那段），钉住它等于每改一次搜索就要改这里；
+// Thinker 打出来的局和 `driver` 逐字节相同，由 Rust 那边的 `seat::tests::two_thinkers_play_the_drivers_game` 钉着。
+func TestCSharpBotSeatPlaysAMatch(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot: %v\n%s", err, out)
+	}
+	done := regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=(\d+) frames=(\d+) hash=(0x[0-9a-f]{16}) turns=(\d+) winner=([01]) decisions=(\d+)`).FindStringSubmatch(string(out))
+	if done == nil {
+		t.Fatalf("the C# bot-seat smoke did not finish a game:\n%s", out)
+	}
+	ticks, _ := strconv.Atoi(done[1])
+	frames, _ := strconv.Atoi(done[2])
+	turns, _ := strconv.Atoi(done[4])
+	decisions, _ := strconv.Atoi(done[6])
+	if ticks >= 12000 || turns < 2 || frames < turns || decisions < turns {
+		t.Fatalf("the bots' game ended at ticks=%d frames=%d turns=%d decisions=%d; want a finished game with a decision and a frame per turn:\n%s",
+			ticks, frames, turns, decisions, out)
+	}
+	thinks := regexp.MustCompile(`client\s+botseat\s+think turn=(\d+) tick=(\d+) seat=([01]) nodes=(\d+) ms=(\d+) (prelude|pass|fire)`).FindAllStringSubmatch(string(out), -1)
+	if len(thinks) != decisions {
+		t.Fatalf("%d think lines but the run counted %d decisions:\n%s", len(thinks), decisions, out)
+	}
+	for _, th := range thinks {
+		if nodes, _ := strconv.Atoi(th[4]); nodes == 0 {
+			t.Fatalf("a decision with nodes=0 at turn %s tick %s:\n%s", th[1], th[2], out)
+		}
+	}
+	if n := len(regexp.MustCompile(`client\s+botseat\s+tick \d+\s+seat [01]\s+(Move|Aim|UseItem|Jump|Fire|EndTurn)`).FindAllString(string(out), -1)); n != frames {
+		t.Fatalf("%d frame lines but the run counted %s frames:\n%s", n, done[2], out)
+	}
+	if want := "client   botseat  replay hash=" + done[3] + " ok"; !strings.Contains(string(out), want) {
+		t.Fatalf("replaying the bots' own intents did not give the live hash; want %q:\n%s", want, out)
+	}
+}
+
 // 同一件事对着真的 apid + PostgreSQL（只在本机跑，CI 的 Windows 列没有库）：`GET /v1/matches` 的第一行是刚打完的
 // 这一局、状态 settled；`GET /v1/profile` 的局数是 1（和 bot 打的一局不动等级分）；`GET /v1/replay` 拿到的录像和
 // battled 落盘的那份一样长。结算和落盘在收场之后一会儿才到，客户端要等一等再问 —— 先等到 settled 再读战绩，
@@ -794,6 +890,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/OnlineSession.cs",
 	"unity/Assets/BoomSquad/Hats.cs",
 	"unity/Assets/BoomSquad/HotSeat.cs",
+	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
 

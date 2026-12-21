@@ -96,6 +96,7 @@ use sim::worm::{team_of, FLY_ROPE, MAX_TEAMS, MAX_WORMS, WORM_H, WORM_HALF_W};
 use sim::{sim_step_speculative, EventKind, EventSink, Scratch, State};
 
 pub mod driver;
+pub mod seat;
 
 /// 打死一只虫子额外加多少分。
 ///

@@ -13,7 +13,8 @@ using BoomSquad;
 //
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
 //      NetBridgeSmoke -play-replay recording.wrpl
-//      NetBridgeSmoke -hotseat 7 [-autopass 60]
+//      NetBridgeSmoke -hotseat 7 [-autopass 60] [-opponent bot]
+//      NetBridgeSmoke -hotseat-bot 7          两个席位都由原生库里的 bot 打（BotSeat），打到 GameOver
 //
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
@@ -34,7 +35,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -50,6 +51,8 @@ internal static class NetBridgeSmoke
                 case "-hats": hats = args[i + 1]; break;
                 case "-hotseat": hotSeat = args[i + 1]; break;
                 case "-autopass": autoPass = args[i + 1]; break;
+                case "-hotseat-bot": hotSeatBot = args[i + 1]; break;
+                case "-opponent": opponent = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -81,6 +84,16 @@ internal static class NetBridgeSmoke
             return NameHats(hats);
         if (playReplay != null)
             return PlayReplay(playReplay);
+        if (hotSeatBot != null)
+        {
+            ulong seed;
+            if (!ulong.TryParse(hotSeatBot, out seed))
+            {
+                Console.Error.WriteLine("netsmoke: -hotseat-bot wants a seed, got \"" + hotSeatBot + "\"");
+                return 2;
+            }
+            return BotSeatRun(seed);
+        }
         if (hotSeat != null)
         {
             ulong seed;
@@ -95,11 +108,16 @@ internal static class NetBridgeSmoke
                 Console.Error.WriteLine("netsmoke: -autopass wants a number of ticks, got \"" + autoPass + "\"");
                 return 2;
             }
-            return HotSeatRun(seed, passAfter);
+            if (opponent != null && opponent != "bot")
+            {
+                Console.Error.WriteLine("netsmoke: -opponent knows only \"bot\", got \"" + opponent + "\"");
+                return 2;
+            }
+            return HotSeatRun(seed, passAfter, opponent != null);
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS]]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED]");
             return 2;
         }
 
@@ -334,12 +352,17 @@ internal static class NetBridgeSmoke
     //   `-autopass N`（默认 0 = 关）：轮到对手时 `HotSeat.AutoPass` 过了 N 个 tick 替它结束回合（一帧它的 EndTurn，单独一行
     //           `auto-pass seat S EndTurn`），不用等它 1800 tick 超时；这时回车之后再多走 240 tick（对手的第 4 回合也被替掉、
     //           第 5 回合轮回本地），收场要是第 5 回合。
-    static int HotSeatRun(ulong seed, int autoPassAfter)
+//   `-opponent bot`：对手那一队由原生库里的 bot 打（`BotSeat(1)`，`BoomSquadRunner` 热座那一路的形状）：轮不到席位 0 先问它，
+//           它也没有帧才轮到 `AutoPass`。bot 的帧单独一行 `client   hotseat  tick T  bot seat 1 <意图> …`；回车之后只多走 100 tick
+//           （对手的那个回合走不完），收场时回合在 bot 手里；收场一行多一段 ` opponent=bot decisions=D`。不钉哈希、不钉回合数。
+    static int HotSeatRun(ulong seed, int autoPassAfter, bool opponentBot)
     {
         SimSpec spec = SimMatch.LocalSpec(seed);
         var match = new SimMatch(spec, seed);
         var seat = new HotSeat();
         seat.AutoPassAfter = autoPassAfter;
+        BotSeat opponent = opponentBot ? new BotSeat(1) : null;
+        int decisions = 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // 开局状态刻意是 Settling（state.rs：于是"开局"和"换手"走同一条路）：先空走一步，第 1 tick 起才是第一个 Aiming 回合。
         match.Step(seat.Frames, 0);
@@ -351,7 +374,7 @@ internal static class NetBridgeSmoke
         if (turn.Index != 1 || turn.Aim != (worm.Facing < 0 ? 640 : 896) || turn.Power != 32768 || !match.AcceptsInput(0))
             return Fail("the first turn does not look the way turn.rs says (turn " + turn.Index + " aim " + turn.Aim + " power " + turn.Power + ")");
         int frames = 0, resume = -1;
-        int after = autoPassAfter > 0 ? 240 : 120; // 回合 3 回车之后走到哪儿停
+        int after = opponentBot ? 100 : autoPassAfter > 0 ? 240 : 120; // 回合 3 回车之后走到哪儿停（对手是 bot 时 100：它的回合走不完）
         uint tick;
         for (tick = match.Tick; tick < 6000; tick++)
         {
@@ -401,17 +424,35 @@ internal static class NetBridgeSmoke
             if (resume >= 0 && tick == (uint)(resume + after))
                 break;
             int n = seat.Poll(match, 0, new Keys(held, pressed));
+            SimInput[] due = seat.Frames;
+            bool fromBot = false;
+            if (n == 0 && opponent != null)
+            {
+                // 轮不到席位 0：先问对手的 bot（Runner 里也是这个顺序），它也没有帧才替它结束回合。
+                n = opponent.Think(match);
+                if (opponent.Last.Decided != 0)
+                    decisions++;
+                fromBot = n > 0;
+                if (fromBot)
+                    due = opponent.Frames;
+            }
             if (n == 0)
                 n = seat.AutoPass(match, 0, spec.Teams);
             for (int i = 0; i < n; i++)
             {
-                SimInput f = seat.Frames[i];
+                SimInput f = due[i];
                 if (f.Tick != tick)
                     return Fail("a frame for tick " + f.Tick + " came out at tick " + tick);
                 if (f.Slot != 0)
                 {
-                    // 替对手发的那一帧（`AutoPass`）：键盘那一路永远只有席位 0 的帧。
-                    Console.WriteLine("client   hotseat  tick {0}  auto-pass seat {1} {2}", f.Tick, f.Slot, f.Kind);
+                    // 对手的帧：`AutoPass` 替它发的一帧 EndTurn，或者对手是 bot 时它自己的帧 —— 键盘那一路永远只有席位 0 的帧。
+                    string botArgs = f.Kind == Intent.Move || f.Kind == Intent.Jump ? " x=" + f.X
+                        : f.Kind == Intent.Aim ? " angle=" + f.Angle + " power=" + f.Power
+                        : f.Kind == Intent.UseItem ? " weapon=" + f.Weapon : "";
+                    if (fromBot)
+                        Console.WriteLine("client   hotseat  tick {0}  bot seat {1} {2}{3}", f.Tick, f.Slot, f.Kind, botArgs);
+                    else
+                        Console.WriteLine("client   hotseat  tick {0}  auto-pass seat {1} {2}", f.Tick, f.Slot, f.Kind);
                     frames++;
                     continue;
                 }
@@ -421,18 +462,106 @@ internal static class NetBridgeSmoke
                 Console.WriteLine("client   hotseat  tick {0}  {1}{2}", f.Tick, f.Kind, args);
                 frames++;
             }
-            match.Step(seat.Frames, n);
+            match.Step(due, n);
         }
         if (resume < 0)
             return Fail("seat 0 never got the turn back within " + tick + " ticks");
         // 回车结束了本地的回合：不替对手结束时现在轮到对手（回合 1 本地开火 → 2 对手超时 → 3 本地结束回合 → 4 对手），本地席位
         // 不该能输入；替对手结束时第 4 回合也被替掉了，第 5 回合轮回本地。
-        uint wantTurn = autoPassAfter > 0 ? 5u : 4u;
-        bool wantAccepts = autoPassAfter > 0;
+        // 对手是 bot 时不钉回合数（它那一发之后谁接下去是它说了算），只要求回合在它手里。
+        uint wantTurn = opponentBot ? match.Turn.Index : autoPassAfter > 0 ? 5u : 4u;
+        bool wantAccepts = !opponentBot && autoPassAfter > 0;
         if (match.Turn.Index != wantTurn || match.AcceptsInput(0) != wantAccepts)
             return Fail("after EndTurn the turn is " + match.Turn.Index + " and seat 0 accepts input: " + match.AcceptsInput(0) + ", want turn " + wantTurn + " and " + wantAccepts);
-        Console.WriteLine("client   hotseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} ({5:F1}s)",
-            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, clock.Elapsed.TotalSeconds);
+        Console.WriteLine("client   hotseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4}{5} ({6:F1}s)",
+            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, opponent != null ? " opponent=bot decisions=" + decisions : "", clock.Elapsed.TotalSeconds);
+        if (opponent != null)
+            opponent.Dispose();
+        return 0;
+    }
+
+    // `-hotseat-bot <seed>`：本地一局，两个席位都由原生库里的 bot 打（`BotSeat`：和 `bot-match` 同一个 bot，经 `sim_bot_*`）。每个 tick
+    // 两个席位各 `Think` 一次，交回来的帧（tick 都是此刻）喂给 sim，打到 GameOver 或者 12,000 tick（`bot-match` 同一个上限）。每次决策一行
+    // `client   botseat  think turn=N tick=T seat=S nodes=K ms=M prelude|pass|fire`，每帧一行 `client   botseat  tick T  seat S  <意图> …`。
+    // 喂过的帧都记着：打完用一份**新的** `SimMatch` 从 tick 0 把这份日志原样放一遍，终局哈希要一样 —— `tests/bot.rs::a_bot_game_replays_exactly`
+    // 在 C# 这一侧的那一半（录像录的是意图，不是思考）。收场一行 `client   botseat  done seed=… ticks=… frames=… hash=0x… turns=… winner=… decisions=… (Xs)`。
+    // 自己的断言不成立就 `client   FAIL` 退出 1；hosts/matchd 的 `TestCSharpBotSeatPlaysAMatch` 读那几行。
+    static int BotSeatRun(ulong seed)
+    {
+        SimSpec spec = SimMatch.LocalSpec(seed);
+        var match = new SimMatch(spec, seed);
+        var bots = new[] { new BotSeat(0), new BotSeat(1) };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var log = new System.Collections.Generic.List<SimInput>();
+        var due = new SimInput[2 * BotSeat.MaxFrames];
+        int frames = 0, decisions = 0;
+        uint tick;
+        for (tick = match.Tick; tick < 12000 && !match.IsOver; tick++)
+        {
+            int n = 0;
+            for (int b = 0; b < 2; b++)
+            {
+                int k = bots[b].Think(match);
+                BotDecision d = bots[b].Last;
+                if (d.Decided != 0)
+                {
+                    decisions++;
+                    Console.WriteLine("client   botseat  think turn={0} tick={1} seat={2} nodes={3} ms={4} {5}", match.Turn.Index, tick, b, d.Nodes, d.Millis,
+                        d.Prelude != 0 ? "prelude" : d.Passed != 0 ? "pass" : "fire");
+                }
+                if (k > 0 && match.Turn.Index == 0)
+                    return Fail("seat " + b + "'s bot handed out frames before the first turn began (tick " + tick + ")");
+                for (int i = 0; i < k; i++)
+                {
+                    SimInput f = bots[b].Frames[i];
+                    if (f.Tick != tick)
+                        return Fail("a frame for tick " + f.Tick + " came out at tick " + tick);
+                    if (f.Slot != b)
+                        return Fail("seat " + b + "'s bot handed out a frame for seat " + f.Slot);
+                    due[n++] = f;
+                    log.Add(f);
+                    frames++;
+                    string args = f.Kind == Intent.Move || f.Kind == Intent.Jump ? " x=" + f.X
+                        : f.Kind == Intent.Aim ? " angle=" + f.Angle + " power=" + f.Power
+                        : f.Kind == Intent.UseItem ? " weapon=" + f.Weapon : "";
+                    Console.WriteLine("client   botseat  tick {0}  seat {1}  {2}{3}", tick, b, f.Kind, args);
+                }
+            }
+            match.Step(due, n);
+        }
+        if (decisions == 0)
+            return Fail("neither bot ever thought");
+        if (!match.IsOver)
+            return Fail("the bots did not finish within " + tick + " ticks (turn " + match.Turn.Index + ")");
+        int winner = -1;
+        for (int i = 0; i < match.EventCount; i++)
+            if (match.EventKind(i) == 9)
+                winner = match.EventParam(i);
+        if (winner != 0 && winner != 1)
+            return Fail("GameOver named winner " + winner);
+
+        // 放一遍：新的 SimMatch，从 tick 0 起每 tick 只喂日志里属于这个 tick 的帧。
+        var again = new SimMatch(spec, seed);
+        SimInput[] recorded = log.ToArray();
+        int fed = 0;
+        for (uint t = again.Tick; t < match.Tick; t++)
+        {
+            int n = 0;
+            while (fed + n < recorded.Length && recorded[fed + n].Tick == t)
+            {
+                due[n] = recorded[fed + n];
+                n++;
+            }
+            again.Step(due, n);
+            fed += n;
+        }
+        if (fed != recorded.Length)
+            return Fail(fed + " of " + recorded.Length + " recorded frames were fed on replay: the log is not sorted by tick");
+        if (again.StateHash() != match.StateHash())
+            return Fail("replaying the bots' own intents gave 0x" + again.StateHash().ToString("x16") + ", the live game ended at 0x" + match.StateHash().ToString("x16"));
+        Console.WriteLine("client   botseat  replay hash=0x{0:x16} ok", again.StateHash());
+        Console.WriteLine("client   botseat  done seed={0} ticks={1} frames={2} hash=0x{3:x16} turns={4} winner={5} decisions={6} think-ms={7} ({8:F1}s)",
+            seed, match.Tick, frames, match.StateHash(), match.Turn.Index, winner, decisions, bots[0].ThinkMillis + bots[1].ThinkMillis, clock.Elapsed.TotalSeconds);
         return 0;
     }
 

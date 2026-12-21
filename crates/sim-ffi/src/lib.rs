@@ -34,6 +34,9 @@ use sim::{
     RenderView, ReplayHeader, Scratch, SimSpec, State, Turn, UndoLog,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use bot::{seat::Thinker, BotConfig};
+
 /// 返回码。负值 = 失败。
 pub const OK: i32 = 0;
 pub const ERR_NULL: i32 = -1;
@@ -53,6 +56,8 @@ pub const ERR_SPEC_INACTIVE: i32 = -3;
 pub const ERR_BAD_CONTENT: i32 = -4;
 /// [`sim_girder_rect`]：这个槽位不是钢梁。壳什么都不画。
 pub const ERR_NOT_GIRDER: i32 = -5;
+/// [`sim_bot_think`]：这一 tick 到期的帧比 `cap` 多。什么都没写 —— 宿主把缓冲放大再调。
+pub const ERR_SMALL_BUFFER: i32 = -6;
 
 // ── 内容（武器表 + 规则表）：开局契约的一部分 ─────────────────────
 //
@@ -1109,4 +1114,112 @@ pub unsafe extern "C" fn sim_replay_error_name(kind: u32, out: *mut u8, cap: u32
 #[no_mangle]
 pub extern "C" fn sim_replay_max_error() -> u32 {
     sim::replay::MAX_ERROR_KIND as u32
+}
+
+// ── 对手（bot）：本地一局用，只有原生库有 ──────────────────────────────
+//
+// 热座（Unity 的壳）里对手那一队由 Rust 的 bot 来打：宿主每个 tick 调一次
+// [`sim_bot_think`]，拿回这一 tick 该喂给 sim 的帧（`Thinker` 自己记着"这个回合的
+// 最后一步发过没有"和走路那一步要等到期的"松开"帧）。逻辑一行不在这里 —— 全在
+// `bot::seat`，这里只有指针。wasm 那一列不编这一段（`Cargo.toml` 里 `bot` 按目标依赖）。
+
+/// [`sim_bot_think`] 交回来的几个数（`bot::Report` 里宿主用得上的那几项，`decided` 为 0
+/// 时除 `frames` / `decisions` 外都没有意义）。
+#[cfg(not(target_arch = "wasm32"))]
+#[repr(C)]
+pub struct BotDecision {
+    /// 这一 tick 到期、已经写进 `out` 的帧数。
+    pub frames: u32,
+    /// 这个 bot 到现在真的想过几次（累计）。
+    pub decisions: u32,
+    /// 这次搜了多少个候选。
+    pub nodes: u32,
+    /// 这次想了多少毫秒（墙上时间，只给日志看：预算按节点数，不按它）。
+    pub millis: u32,
+    /// 1 = 这一 tick 真的想了一次（轮不到 / 这个回合发过了 / 还在前奏里都是 0）。
+    pub decided: u8,
+    /// 1 = 这一步是前奏：虫子落稳之后还会再想一次开火。
+    pub prelude: u8,
+    /// 1 = 这一步是结束回合（没有炮值得开）。
+    pub passed: u8,
+    /// 1 = 预算截断了搜索。
+    pub budget_exhausted: u8,
+}
+
+/// 一个替 `seat` 想的 bot（默认配置，`BotConfig::default()`）。`seat` 不在 `0..MAX_TEAMS` 里
+/// 返回 null。用完 [`sim_bot_free`]。
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub extern "C" fn sim_bot_new(seat: u8) -> *mut Thinker {
+    if usize::from(seat) >= MAX_TEAMS {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Thinker::new(seat, BotConfig::default())))
+}
+
+/// 想一步：把 `state` 此刻的局面拷给 bot（宿主那份一个字节不动），到期的帧写进 `out`。
+/// 返回 [`OK`]；帧比 `cap` 多返回 [`ERR_SMALL_BUFFER`]，什么都没写。
+///
+/// 帧的 `tick` 已经是绝对 tick，而且都等于 `state` 此刻的 tick：宿主拿回去马上喂给
+/// [`sim_step_ffi`]。
+///
+/// # Safety
+/// `bot` 必须是 [`sim_bot_new`] 给的、还没 [`sim_bot_free`] 过的；`state` 见模块头的契约；
+/// `out` 指向至少 `cap` 个 `InputFrame`（`cap` 为 0 时可以是 null）；`dec` 可写。
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn sim_bot_think(
+    bot: *mut Thinker,
+    state: *const u8,
+    out: *mut InputFrame,
+    cap: u32,
+    dec: *mut BotDecision,
+) -> i32 {
+    if bot.is_null() || state.is_null() || dec.is_null() {
+        return ERR_NULL;
+    }
+    let s = &*(state as *const State);
+    let mut due: Vec<InputFrame> = Vec::new();
+    let rep = (*bot).think(s, &mut due);
+    if due.len() > cap as usize {
+        return ERR_SMALL_BUFFER;
+    }
+    if !due.is_empty() {
+        core::ptr::copy_nonoverlapping(due.as_ptr(), out, due.len());
+    }
+    *dec = match rep {
+        Some(r) => BotDecision {
+            frames: due.len() as u32,
+            decisions: (*bot).decisions(),
+            nodes: r.nodes,
+            millis: r.millis,
+            decided: 1,
+            prelude: u8::from(r.prelude),
+            passed: u8::from(r.passed),
+            budget_exhausted: u8::from(r.budget_exhausted),
+        },
+        None => BotDecision {
+            frames: due.len() as u32,
+            decisions: (*bot).decisions(),
+            nodes: 0,
+            millis: 0,
+            decided: 0,
+            prelude: 0,
+            passed: 0,
+            budget_exhausted: 0,
+        },
+    };
+    OK
+}
+
+/// 放掉 [`sim_bot_new`] 给的 bot。null 不做事。
+///
+/// # Safety
+/// `bot` 必须是 [`sim_bot_new`] 给的，而且不能被放第二次。
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn sim_bot_free(bot: *mut Thinker) {
+    if !bot.is_null() {
+        drop(Box::from_raw(bot));
+    }
 }
