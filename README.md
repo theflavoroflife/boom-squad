@@ -1679,7 +1679,8 @@ roomcli `-never-ready` 就是这样一个卡住的客户端）。
 还是先来后到）。排在最前面的那个人当锚：他等的时间决定他愿意和差多少分的人一局 —— 窗口从 200 分起、每秒宽 100；
 合得来的人按分数差从小到大挑。凑不满、锚也没等够 `-fill-after`：谁也不动；等够了就锚 + 合得来的人，其余席位给 bot
 （差得远的那位留在队里等他的同伴，而不是被拉进来凑数）。等级分问不到（apid 不答）不是不能玩：记一行日志、按不知道处理，
-和谁都合得来。日志 `queue    account N waiting (mmr M)`。几个 matchd 共用一条 Redis 队（下面「撮合队列放进 Redis」）
+和谁都合得来。日志 `queue    account N waiting (mmr M)`。两个数是 `matchd -mmr-window 200 -mmr-widen 100`；
+`-mmr-window -1` 把按等级分配对整个关掉（不问 apid，先来后到）。几个 matchd 共用一条 Redis 队（下面「撮合队列放进 Redis」）
 时是同一个策略：先看一眼整条队、在 Go 里挑人，再让 Lua 按账号把这几个恰好拿走。测试：`hosts/matchd/mmr_test.go`
 （先红后绿：分数相近的先配、窗口变宽、bot 填只带合得来的、按差排序、未知等级分照旧、问不到照样排队、`ratingFrom`
 带会话问 apid、共享队也按分数配、端到端三个 roomcli）；变异 `target/hv/mut-mmr.py` 八条全红。**占位值**：200 / 100
