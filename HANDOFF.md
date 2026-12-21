@@ -6,7 +6,11 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端放录像**（`0369677`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**按等级分凑人**（`a4129de`）：
+   `matchd` 排队时拿会话问 apid `/v1/profile` 要等级分，`pick` 让排头当锚、窗口 200 起每秒宽 100、合得来的按差挑；
+   凑不满且没等够 fill-after 谁也不动，等够了只带合得来的人、其余给 bot；未知等级分照旧先来后到；Redis 队用同一个
+   `pick` + 按账号原子拿走；先红后绿 9 条（含三个 roomcli 的端到端），变异 `target/hv/mut-mmr.py` 八条全红。
+   再前面是 **C# 客户端放录像**（`0369677`）：
    `Replay.Parse` 读 `.wrpl` 的头部并核对长度 / 帧数 / tick 顺序，`ReplayPlayer.Step` 一个 tick 一个 tick 地喂（同
    `worms.ReplayOutcome`），放完比终局哈希；冒烟 `-play-replay`；对着 battled 录下的那一局（1694 ticks）核对一致、头部翻一位
    就 `verified=False`；变异 `target/hv/mut-csharp-replay.py` 三条全红。再前面是 **C# 客户端问战绩、拿录像**（`e45b81f`）：
@@ -45,7 +49,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -509,6 +513,11 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`0369677`（C# 客户端放录像）在 GitHub Actions 上全绿**（7 个作业，第 103 次
+  运行，run id 50715377874）：闸表作业 02:36:03→02:47:18Z（11 分 15 秒）；`go test` 那一步 matchd 235.8 / battled 66.5 /
+  botworker 19.4 / taskqueue 18.4 秒；`-race` 那一步 worms 8.4 / battled 64.2 / taskqueue 19.5 / botworker 18.5 秒，没有报告；
+  Windows 列 02:36:00→02:40:30Z（`TestCSharpClientPlaysARecordedReplay` 在这一列过，13.6 秒）、Apple 120 秒、wasm 37 秒、
+  Linux 87 秒、fmt + clippy 20 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`1d25bac`（连上了却不说 Ready 的人 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 102 次
   运行，run id 50713375394）：闸表作业 02:18:49→02:30:04Z（11 分 15 秒）；`go test` 那一步 matchd 233.9 / battled 65.9 /
   botworker 18.7 / taskqueue 18.3 秒；`-race` 那一步 worms 8.4 / battled 64.5 / taskqueue 19.7 / botworker 18.6 秒，没有报告；
@@ -1989,6 +1998,30 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 跳过的：第二个 Ctrl-C 没有专门测试（Windows 上发不了，CI 的 Linux 才能跑）；`-queue` 共用一条队时的收场没试过；
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
+**按等级分凑人**（2026-12-21，`a4129de`，`hosts/matchd/queue.go`（`pick`）、`rating.go`（新）、`redisqueue.go`、
+`main.go`、`mmr_test.go`（新））：`Matcher` 的说明里原来写着"没有 MMR"。现在排队时 `Enqueue` 先问一次这个人的等级分
+（`RatingFunc`，不持锁；真的来源是 `ratingFrom(api)`：带他的会话 `GET /v1/profile`、读第一行 `mmr N`），问不到不是不能玩 ——
+记一行日志、按不知道处理。**策略是 `pick`**，进程内的队（`memLine.Take`）和 Redis 里的队共用：排在最前面的那个人当锚
+（等得最久），他等的时间决定他愿意和差多少分的人一局（`mmrWindow` 200 起、每秒宽 `mmrPerSecond` 100）；合得来的人按分数差
+从小到大挑，装满一局为止。凑不满、锚也没等够 `-fill-after`：谁也不动；等够了就锚 + 合得来的人，其余席位给 bot。
+等级分不知道的（0）和谁都合得来，那样就是先来后到 —— `-dev` 模式下和从前一模一样。Redis 的队多一个哈希
+`match-queue:mmr`；凑一局改成两步：先 `ZRANGE` 看一眼整条队、在 Go 里按同一个 `pick` 挑人，再让 Lua **按账号**把这几个
+恰好拿走（有一个已经被别的撮合器拿走了就一个也不拿、回空、重看，最多五次）；房间号还是只在拿成功的那一步发。
+先红后绿：`mmr_test.go` 九条 —— 分数相近的先配（1000 / 2800 / 1100 → [1000 1100]，2800 的等 2750）、窗口变宽（1000 和
+1500 第 2 秒凑不上、第 3 秒凑上）、三个席位两个合得来 → 第三个给 bot、差 2000 分的留着、合得来的多了按差排序
+（[1000 1050 900]，1250 的等）、未知等级分照旧先来后到、问不到照样排队、`ratingFrom` 带会话问 apid、共用一条 Redis 队的
+撮合器也按分数配、端到端 `TestMatchmakerPairsByRating`（三个 roomcli 排在 matchd 上，替身 apid 按会话给等级分：alice 1000 +
+carol 1100 一局，bob 2800 等满 fill-after 和 bot 打；20.5 秒）。变异 `target/hv/mut-mmr.py` 八条全红（窗口不管用 → 第 2 秒
+就凑上；窗口不变宽 → 第 3 秒还凑不上；不按差排序 → [1000 900 1250]；bot 填的时候谁都带上 → 差 2000 分的拿到席位；
+未知等级分不当通配 → 未知的人永远等；Redis 的队不存等级分 → 共享队按先来后到；问 apid 带错会话；问不到就拒排队）。
+**踩过的**：第一版 `TestFarRatingsWaitForTheWindowToWiden` 在策略存在之前就是绿的 —— `Tick` 开房在另一条 goroutine 上，
+`f.count()` 数的是"还没开"而不是"没开"；改成直接问 `Take`。第一版"bot 填只带合得来的"用两个席位，`|| fillAfter > 0`
+的变异照样绿（按差排序把合得来的那个先挑走了，凑巧结果一样）；改成三个席位才分得出"第三个席位给 bot 还是不合得来的人"。
+端到端第一版忘了给 battled `-record-dir`（matchd 带 `-api` 时有局号的局它都要录），房间开不起来。跳过的：只看锚和别人的差，
+不看被挑中的人彼此的差（三个以上真人同时排队现在少）；200 / 100 是占位值，没按真人数过；等级分只在排队时问一次；
+真 apid + PG 上只有 1000 分的新账号，不同分数只在替身上验过；`-fill-after` 比窗口宽到"谁都行"还短的话，差得多的两个人
+各自和 bot 打（有意的取舍，见 README）。
 
 **C# 客户端放录像**（2026-12-21，`0369677`，`unity/Assets/BoomSquad/ReplayPlayer.cs`（新）、`SimMatch.cs` / `SimNative.cs`、
 `unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：从 apid 拿下来的 `.wrpl` 之前 C# 这边没人能放。
