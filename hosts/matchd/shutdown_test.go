@@ -273,6 +273,70 @@ func TestMatchdStatusTellsWhatItIsDoing(t *testing.T) {
 	}
 }
 
+// `GET /v1/health`：不查凭据的探活 —— 活着、起了多久、是不是在收场。`/v1/status` 要服务凭据、给编排器看细节；这个
+// 给进程看护用（和 gated / apid / battled 的 `/v1/health` 同一个形状）。收场开始之后照常答，直到进程退出。
+func TestMatchdHealthAnswersWithoutACredential(t *testing.T) {
+	// 宽限 5 秒：收场中那一问要赶在那一局被收掉之前；之后 matchd 退出，roomd 子进程跟着走。
+	e := newDrainEnv(t, "-shutdown-grace", "5s")
+	health := func() (int, string) {
+		resp, err := http.Get(e.match + "/v1/health")
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, body := health()
+	if code != http.StatusOK || !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"draining":false`) {
+		t.Fatalf("GET /v1/health without a credential got %d %s, want 200 ok / draining false", code, body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("GET /v1/health is not JSON: %v (%s)", err, body)
+	}
+	if up, ok := got["uptime_s"].(float64); !ok || up < 0 || up > 60 {
+		t.Fatalf("GET /v1/health says uptime_s=%v, want a few seconds", got["uptime_s"])
+	}
+	resp, err := http.Post(e.match+"/v1/health", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /v1/health got %d, want 405", resp.StatusCode)
+	}
+	// 一个人排队、开了一局：没有局的时候 matchd 一收场就退，来不及问第二遍。
+	queued := make(chan int, 1)
+	go func() { code, _ := e.queueAs("31"); queued <- code }()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.statusJSON(t)["waiting"] != float64(1) {
+		if time.Now().After(deadline) {
+			t.Fatal("a person in the queue never showed up in the status")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.c.awaitLog(t, "matchd", `match\s+room 1 on `)
+	<-queued
+	if code, body := e.shutdown(true); code != http.StatusOK {
+		t.Fatalf("POST /v1/shutdown got %d %s", code, body)
+	}
+	if code, body := health(); code != http.StatusOK || !strings.Contains(body, `"draining":true`) {
+		t.Fatalf("GET /v1/health while draining got %d %s, want 200 with draining true", code, body)
+	}
+	select {
+	case err := <-e.exited:
+		if err != nil {
+			t.Fatalf("matchd exited with %v, want 0:\n%s", err, e.c.log("matchd"))
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("matchd did not exit after the shutdown:\n%s", e.c.log("matchd"))
+	}
+	if out := e.c.log("matchd"); !strings.Contains(out, "1 room(s) aborted") {
+		t.Fatalf("matchd's log does not say it aborted the room:\n%s", out)
+	}
+}
+
 func TestMatchdAbortsRoomsThatOutliveTheShutdownGrace(t *testing.T) {
 	e := newDrainEnv(t, "-shutdown-grace", "1s")
 	player := e.play("21")

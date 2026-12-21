@@ -6,11 +6,18 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**matchd 的 `GET /v1/status`**（`b5ceb2b`）：编排器和手能看见
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像接口 `GET /v1/replay?battle=ID`**（`1bf7c0d`）：
+   战绩的下一半 —— 带会话拿自己打过的那一局收场时录下的 `.wrpl`（字节和 matchd / battled 落盘的一样）；先问库这一局里坐了谁
+   （`econ.BattlePlayers`），不是自己的局和不认识的局回同一句 404；先红后绿，变异 `target/hv/mut-replay.py` 八条全红。
+   **拿空端口的拿法第二版**（`a5f32dd`）：CI 第 94 次运行红在第 77 次又拿到给过的号（botworker 的 battled 同样撞上），改成
+   "给过的号记着、内核再发回来就不要"，并用假的"内核"把这件事变成本机每次都能复现的测试；变异两条本机全红。
+   **gated / apid 的 `GET /v1/health`**（`89c8ef5`）：不查凭据的探活 —— 活着、库连得上、起了多久，库两秒内不答回 503；变异五条全红；
+   CI 第 93 次运行全绿。**matchd / battled 的 `GET /v1/health`**（和这一段同一批提交）：四个有 HTTP 口的宿主探活形状一样了，
+   收场中照样 200、`draining` 给编排器看；变异六条全红。**matchd 的 `GET /v1/status`**（`b5ceb2b`）：编排器和手能看见
    这个 matchd 开着的局、等撮合结果的人数、是不是在收场、说的协议版本、起了多久；凭据和 `/v1/shutdown` 同一条（没带 401）。
-   `TestMatchdStatusTellsWhatItIsDoing` 先红（404）后绿（本机 11.0 秒；第一次绿在正文、红在清理 —— 只有 bot 的那局要跑满 20,000 tick，
+   `TestMatchdStatusTellsWhatItIsDoing` 先红（404）后绿（第一次绿在正文、红在清理 —— 只有 bot 的那局要跑满 20,000 tick，
    roomd.exe 还在跑 TempDir 删不掉，改成 `-shutdown-grace 2s` 并等 matchd 退出），变异 `target/hv/mut-status.py` 四条全红。CI 第 91 次
-   运行红在 battled 一条测试拿到重复的端口（和这一刀无关，见 §3；拿法已改，见 §5「测试拿空端口的拿法」））、**gRPC 的 `ListRooms` 带 `load`**（`75b34ea`）：按负载挑的最后一块 —— `ListRoomsResponse` 多一个
+   运行红在 battled 一条测试拿到重复的端口（和这一刀无关，见 §3；拿法已改两次，见 §5「测试拿空端口的拿法」）、**gRPC 的 `ListRooms` 带 `load`**（`75b34ea`）：按负载挑的最后一块 —— `ListRoomsResponse` 多一个
    `optional int32 load`，protoc 重新生成，matchd 的 gRPC 那条路不再被当成"没报"；battled / matchd 各先红后绿，变异
    `target/hv/mut-grpc-load.py` 两条全红。CI 第 90 次运行全绿）、`41aba3b`（**几个局同时开在一个 battled 上**的端到端测试：gated +
    替身 apid + 真 battled + `matchd -battle`，8 个人凑成 4 局各自结算、收完 `/v1/rooms` 空了；变异三条全红；CI 第 89 次运行全绿）、
@@ -22,7 +29,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿，见 §3。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 次全绿，第 91 / 94 次红在测试拿空端口的撞号（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -2056,9 +2063,20 @@ gated `TestHealthSaysWhetherTheStoreAnswers`（`stores(t)` 的每一份 —— �
 （`TestSettlementReachesTheDatabase` 16.6 秒、`TestMatchdAbortsRoomsThatOutliveTheShutdownGrace` 10.1 秒绿）。
 变异 `target/hv/mut-health.py` 五条全红（两边各一条"库挂了也说好"；两边各一条"一直等"—— 红在 10 秒后答了 200，
 原因正则先写成"must give up"，放宽成两者之一；gated `-dev` 说自己有库）。`go vet` 三个包 0；gated 1.5 / apid 3.4 / econ 6.9 秒绿。
-跳过的：battled / matchd / botworker 还没有 `/v1/health`（matchd 的 `/v1/status` 要凭据，编排器拿得到，探活用它可以；
-battled 的 `/v1/rooms` 也要凭据）；真的把库停掉再看 503 只有假的（PG 停了再起要几秒，CI 里也不方便）；
+跳过的：~~battled / matchd / botworker 还没有 `/v1/health`~~（matchd / battled 同日稍后有了，见下一段；botworker 没有 HTTP 口，
+不做）；真的把库停掉再看 503 只有假的（PG 停了再起要几秒，CI 里也不方便）；
 `svc/econ/*.go` 是 CRLF，gofmt 一直报它们，这一刀没动（不想弄出整文件的 diff）。
+
+**matchd / battled 的 `GET /v1/health`**（2026-12-21，`hosts/matchd/shutdown.go` 的 `health` + `hosts/battled/main.go` 的 `health`）：
+探活那一块的收尾 —— 四个有 HTTP 口的宿主（gated / apid / matchd / battled）现在都有不要凭据的 `/v1/health`，形状一样：
+`{"ok":true,"uptime_s":N,"draining":bool}`（这两个没有库，所以没有 `db`）。细节还是要凭据的那两条（matchd `/v1/status`、
+battled `/v1/rooms`）。**收场开始之后照样 200** —— 进程还活着、开着的局还在打、断线的人还能回来；`draining` 给编排器看
+（别再往这儿送人 / 开局），不当成"不健康"，免得看护把一个正在等局打完的进程重启掉。先红（404 page not found）后绿：
+battled `TestHealthAnswersWithoutACredential`（不要凭据 200、POST 405、`POST /v1/shutdown` 之后 `draining:true`、进程以 0 退出；
+本机 2.0 秒；`newTestBattle` 的"起来了"从带凭据的 `/v1/rooms` 换成它）、matchd `TestMatchdHealthAnswersWithoutACredential`
+（同一套；第一次绿在正文、红在"收场中那一问" —— 没有局的时候 matchd 一收场就退，来不及问第二遍，所以先排一个人开一局、
+宽限 5 秒；本机 13.8 秒）。变异 `target/hv/mut-host-health.py` 六条全红（两边各：收场中说没在收场、不说 ok、POST 也答）。
+botworker 没有 HTTP 口（它是个干活的进程，看护看进程就行），没加。
 
 **测试拿空端口的拿法**（2026-12-21，`hosts/internal/testutil/freeport.go`）：CI 第 91 次运行红在 battled 的 game 和 control
 拿到同一个号（45177）。原来三份一样的 `freePort` / `freeAddr`（matchd、battled、botworker）都是"听一下 :0、关掉、还回去"，

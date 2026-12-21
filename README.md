@@ -1734,6 +1734,23 @@ curl -s -H "Authorization: Service $(cat service.token)" http://127.0.0.1:7950/v
 本机 11.0 秒）。变异 `target/hv/mut-status.py` 四条全红（不验凭据、`waiting` 永远 0、`draining` 永远 false、`sim_version` 报 0）。
 **没验的**：共用一条队时 `waiting` 不含别处的人这件事只有注释、没有测试；还没有编排器真的拿它决定引流。
 
+### 四个宿主的 `GET /v1/health`：不要凭据的探活（2026-12-21 起）
+
+gated / apid / matchd / battled 都有 `GET /v1/health`，不要凭据，给进程看护（systemd / Kubernetes / 负载均衡）用，形状一样：
+
+```bash
+curl -s http://127.0.0.1:7950/v1/health          # matchd
+{"draining":false,"ok":true,"uptime_s":42}
+curl -s http://127.0.0.1:7851/v1/health          # battled，同一个形状
+```
+
+gated / apid 多一个 `db`（`"ok"` / `"none"` / `"down: …"`），库两秒内不答就回 503（见上面"探活 / 探就绪"）。matchd / battled
+没有库，`ok` 恒为 true；**收场开始之后照样 200** —— 进程还活着、开着的局还在打、断线的人还能回来，`draining` 告诉编排器
+别再往这儿送人，不当成"不健康"（免得看护把一个正在等局打完的进程重启掉）。细节还是要凭据的那两条（matchd `/v1/status`、
+battled `/v1/rooms`）。验的是 `shutdown_test.go` 的 `TestMatchdHealthAnswersWithoutACredential` 和 battled 的
+`TestHealthAnswersWithoutACredential`（不要凭据 200；POST 405；`POST /v1/shutdown` 之后 `draining` true、进程以 0 退出）；
+变异 `target/hv/mut-host-health.py` 六条全红。botworker 没有 HTTP 口，不在这一组里。
+
 ### matchd 向 gated / apid 的请求带超时（2026-12-21 起）
 
 要票（`ticket`）、问会话是谁（`whoami`）、记一行开局（`startBattle`）这三类请求都走 `gateDo`：每一次最多等 5 秒

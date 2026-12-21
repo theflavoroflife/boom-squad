@@ -140,6 +140,21 @@ func (s *shutdown) status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// health 是 `GET /v1/health`：不查凭据的探活 —— `{"ok":true,"uptime_s":N,"draining":bool}`，给进程看护用
+// （和 gated / apid / battled 的同一个形状）。细节在 `/v1/status`（要凭据）。收场开始之后照样 200：进程还活着、
+// 开着的局还在打；`draining` 告诉编排器别再往这儿送人。
+func (s *shutdown) health(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	s.writeJSON(w, map[string]any{
+		"ok":       true,
+		"uptime_s": int(time.Since(s.since).Seconds()),
+		"draining": s.draining.Load(),
+	})
+}
+
 // authorized 看服务凭据：没配 `-service-token`（`-dev`）的话谁都能问。
 func (s *shutdown) authorized(r *http.Request) bool {
 	return len(s.token) == 0 || r.Header.Get("Authorization") == "Service "+hex.EncodeToString(s.token)

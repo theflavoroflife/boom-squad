@@ -117,7 +117,7 @@ func newTestBattle(t *testing.T, args ...string) *testBattle {
 	})
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		code, _ := b.call(t, http.MethodGet, "/v1/rooms", "", true)
+		code, _ := b.call(t, http.MethodGet, "/v1/health", "", false) // 探活不要凭据；起来之前连不上
 		if code == http.StatusOK {
 			return b
 		}

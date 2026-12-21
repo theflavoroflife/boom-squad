@@ -34,6 +34,7 @@
 //	    http://127.0.0.1:7851/v1/room/start
 //	curl -s -X POST -H "Authorization: Service $(cat service.token)" \
 //	    http://127.0.0.1:7851/v1/shutdown
+//	curl -s http://127.0.0.1:7851/v1/health   # 探活，不要凭据：{"ok":true,"uptime_s":N,"draining":false}
 package main
 
 import (
@@ -133,6 +134,7 @@ type server struct {
 	stopRPC      func()
 	control      *http.Server
 	shutdownWhy  string
+	since        time.Time // 进程起来的时刻（`/v1/health` 报起了多久）
 	battle       *core.Battle
 	logf         func(string, ...any)
 }
@@ -196,8 +198,8 @@ func main() {
 	}
 	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, grace: *shutdownGrace,
 		drainStarted: make(chan struct{}), load: newCPULoad(runtime.NumCPU(), processCPUSeconds, systemCPU),
-		opts: roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
-		logf: logf}
+		opts:  roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
+		since: time.Now(), logf: logf}
 	go s.load.run(ctx)
 	// 房间的命不挂在信号上：Ctrl-C 来了先走优雅收场（下面的 goroutine），宽限到了才取消它。
 	s.roomCtx, s.roomCancel = context.WithCancel(context.Background())
@@ -266,6 +268,7 @@ func main() {
 	mux.HandleFunc("/v1/room/start", s.start)
 	mux.HandleFunc("/v1/room/abort", s.abort)
 	mux.HandleFunc("/v1/rooms", s.rooms)
+	mux.HandleFunc("/v1/health", s.health)
 	mux.HandleFunc("/v1/shutdown", s.shutdownRequest)
 	ctl, err := net.Listen("tcp", *control)
 	if err != nil {
@@ -597,6 +600,21 @@ func (s *server) rooms(w http.ResponseWriter, r *http.Request) {
 	}
 	// load 是这个进程的 CPU 忙碌程度（千分比，见 load.go）：matchd 按负载挑的时候看。
 	writeJSON(w, http.StatusOK, map[string]any{"rooms": s.battle.Rooms(), "load": s.load.millis.Load()})
+}
+
+// health 是 `GET /v1/health`：不查凭据的探活 —— `{"ok":true,"uptime_s":N,"draining":bool}`，给进程看护用
+// （和 gated / apid / matchd 的同一个形状）。开着的局要看 `/v1/rooms`（要凭据）。收场开始之后照样 200：
+// 进程还活着、局还在打、断线的人还能回来；`draining` 告诉编排器别再往这儿开局。
+func (s *server) health(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"uptime_s": int(time.Since(s.since).Seconds()),
+		"draining": s.draining.Load(),
+	})
 }
 
 // rulesContent 把规则文件应用在默认内容上，给每个房间用同一份。

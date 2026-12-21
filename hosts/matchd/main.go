@@ -569,6 +569,7 @@ func main() {
 	})
 	mux.HandleFunc("/v1/shutdown", sd.request)
 	mux.HandleFunc("/v1/status", sd.status)
+	mux.HandleFunc("/v1/health", sd.health)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		die("%v", err)
