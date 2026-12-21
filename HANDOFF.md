@@ -9,7 +9,8 @@
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**验证债：版本 2 的录像**（`4c0a431`）：装饰物之前落的局是版本 2 的 `.wrpl`，C# 那条分支
    从没放过一份 —— `TestCSharpClientPlaysARecordedReplay` 现在把版本 3 那份切掉末尾、头部改成 2 放一遍（`content=N`、`verified=True`、谁都不戴），
    变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`），第二批八条（热座键盘 / 替对手结束回合 / 两个人共用键盘 / 线程上想 / 个人页 / 商城两条 /
-   装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+   装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5），第三批四条（HUD 数活虫 / "戴着什么"那一块 / `Seek` 两条）全红
+   （`mut-debt3.py`）。再前面是 **准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
    对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
    冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
    编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
@@ -3167,9 +3168,11 @@ left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的�
 （`BeginThink` 永远回 false → `TestCSharpThreadedBotSeatPlaysTheSameGame` 红在"交给线程 0 次"）、个人页（局数列表丢掉 →
 `TestCSharpClientPlaysARecordedReplay` 红在冒烟自己的 `lists no match`；第一次我指错了测试 —— `TestCSharpClientListsMatchesAndFetchesAReplay`
 走的是不带面板的那条路，所以绿）、商城（戴上之后 `Worn` 不更新 → 红在 `worn=hat_party grave_cross`；买完不重拿目录 → 红在 `owned=True`）、
-装饰物（`grave_*` 画成小方块 → `TestCSharpSmokeNamesTheHats` 红在 `grave_cross cross 2`）。八条全红。还欠的变异：放录像的 `Seek`、
-版本 3 "戴着什么"那一块的解析、HUD 数活虫那条、`TestCSharpClientListsMatchesAndFetchesAReplay` / `FetchesTheReplayApidHas` 本身；
-"联机打着的时候不给点"没有测试。
+装饰物（`grave_*` 画成小方块 → `TestCSharpSmokeNamesTheHats` 红在 `grave_cross cross 2`）。八条全红。第三批（同一天，`target/hv/mut-debt3.py`）：
+HUD 数活虫（死虫也数 → `TestCSharpHudCountsTheLiving` 红在 `1=0/4` 想要 `1=0/0`）、版本 3 "戴着什么"那一块（席位倒过来 →
+`TestCSharpClientPlaysARecordedReplay` 红在 `seat 0 wears`）、放录像的 `Seek`（挖掉的块数不重头数 → 红在 `carved=`；一步都不放 → 红在
+`step-to`），四条全红。还欠的：`TestCSharpClientListsMatchesAndFetchesAReplay` / `FetchesTheReplayApidHas` 本身的变异；"联机打着的时候不给点"
+没有测试（那一条判断在 `BoomSquadRunner.OnGUI` 里，冒烟不编它）。
 
 **验证债：版本 2 的录像**（2026-12-21，`4c0a431`；`hosts/matchd/csharp_test.go` 的 `TestCSharpClientPlaysARecordedReplay`）：装饰物之前落的局是版本 2
 的 `.wrpl`（帧后有内容块、没有"戴着什么"），C# 那条分支（`Replay.Parse` 的 `format == 2`）一直有、但从没放过一份。现在测试把版本 3 那份
