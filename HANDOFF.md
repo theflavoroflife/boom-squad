@@ -6,11 +6,16 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 放一份带自定义内容的录像 + 四条拒收**（`deb48bf`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**测试里期望的终局哈希补零到 16 位**（`e174cbc`）：CI 第 119 次 Windows 列红在上一刀的测试 ——
+   C# 摘要是 `{5:x16}`，Go 这边用的 `%x`，终局哈希最高一位是 0 的局（`0x098414ea806ef047`）对不上；录像本身放得对
+   （`verified=True`、`content=320`）。改成 `%016x`。同一轮闸表作业红在 `TestMatchdRunsSeveralRoomsAtOnce`：room 4 的端口
+   `bind: address already in use`（§6 第 34 条那种，不是这一刀的），没重跑。
+   再前面是 **C# 放一份带自定义内容的录像 + 四条拒收**（`deb48bf`）：
    `TestCSharpClientPlaysARecordedReplay` 里 battled 带 `-rules content/rules-example.txt`，录下来的是版本 3 **带 320 字节的内容块**
    （之前放的只有默认内容，C# 切内容块那一段没被真文件走过）：Go 拿 wasm 问出长度核对文件，C# 放到同一个哈希、摘要多 `content=320`
    （先红：没有这个数）；再造四份坏文件（截了尾、帧数多一帧、tick 乱序、"戴着什么"的块坏了）要求退出 1 + `client   FAIL`。
-   CI 第 118 次（`56ac439`）**全绿**（闸表 13 分 7 秒、45 条，bot-noise 8,129 tick；Apple 1 分 25 秒、矩阵 12 格；§3）。
+   CI 第 118 次（`56ac439`）**全绿**（闸表 13 分 7 秒、45 条，bot-noise 8,129 tick；Apple 1 分 25 秒、矩阵 12 格；§3）；
+   第 119 次（`f55fe68`，这一刀的测试）红在上面说的两处。
    再前面是 **Unity 场景里看录像的入口**（`47ba797`）：
    `BoomSquadRunner` 多一个 `replayFile`：填了就不联机，`Start` 读文件、`new ReplayPlayer`，`Update` 按真实时间攒 tick
    （`replayTicksPerSecond`，默认 480）喂 `ReplayPlayer.Step()`，地形 / 虫子 / 装饰物走和联机时同一个两个画画的组件
@@ -139,7 +144,9 @@
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
    第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"、第 115 次红在 `cargo fmt --all --check`（上一刀三个文件没过 rustfmt，`f9ee4bb` 补上）、第 116 次红在 Apple 列没排到机器
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
-全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿（见 §3）。2026-12-21，见 §5）。
+全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
+放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
+和代码无关；没重跑）（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -603,6 +610,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`f55fe68`（交接：C# 放带自定义内容的录像，和 `deb48bf` 同一次推送）在 GitHub Actions 上红两处**
+  （第 119 次运行，run id 50774056675）：**Windows 列** 09:51:06→09:55:15Z，红在 `C# client against real servers` 那一步 ——
+  `TestCSharpClientPlaysARecordedReplay` 期望 `hash=0x98414ea806ef047 `（`%x`，15 位），C# 打的是 `0x098414ea806ef047`（`{5:x16}`）：
+  这一局带自定义规则，终局哈希最高一位恰好是 0，以前跑过的局都不是；录像放得对（`verified=True`、`content=320`、`carved=6`）。
+  `e174cbc` 改成 `%016x`。**闸表作业** 09:51:12→09:58:19Z，红在 `go test` 那一步：`TestMatchdRunsSeveralRoomsAtOnce` 里
+  room 4 的 roomd `listen 127.0.0.1:43496: bind: address already in use`，`room 4 never opened`、两个人退出码 2 ——
+  端口是 `testutil.FreePort` 给的（没重号），是被别的连接占了（§6 第 34 条），matchd 包 359.5 秒里只红这一条，和这一刀无关。
+  其余绿：lint 09:51:18→09:51:40Z，Apple 09:56:07→09:58:09Z（排了 5 分钟机器），Linux 1 分 37 秒，wasm 33 秒；矩阵跳过。
+  没重跑（重跑要用户点头；下一刀推送的运行再跑一遍）。
 - **2026-12-21（UTC），`56ac439`（交接：Unity 场景里看录像的入口，和 `47ba797` 同一次推送）在 GitHub Actions 上全绿**（第 118 次运行，
   run id 50771366995）：闸表作业 09:35:42→09:48:49Z（13 分 7 秒），`go test` 那一步 09:36:20 起、到 09:42:05，matchd 329.8 /
   battled 65.4 / botworker 18.4 / taskqueue 18.9 秒；`-race` 到 09:43:38，worms 9.6 / battled 63.6 / taskqueue 19.4 / botworker 18.3 秒；
@@ -3213,6 +3229,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     第一版"一批一起绑着、给一个关一个"也不够（第 94 次运行：第 77 次又拿到给过的号 35091，botworker 的 battled 同样撞上）。
     用 `testutil.FreePort`（给过的号记着、再发回来就不要）。Windows 上复现不出来（这里的内核不连着发同一个号），
     所以别拿本机绿当证据；靠内核的事要像 `TestFreePortRefusesARepeatedOffer` 那样把内核换成假的来验。
+    用了它也还会撞（第 119 次运行）：给出去的号在 roomd 去听之前被别的连接（同一测试里几十个客户端的临时端口）
+    当源端口占了，`bind: address already in use`。真正的解法是让 roomd / battled 自己听 `:0` 再把端口报出来，还没做；
+    见到 `never opened` + `address already in use` 先当这个处理，不是被测的东西坏了。
 
 ## 7. 和用户合作的方式
 
