@@ -6,7 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**bot 的手抖接到联机**（`a55fb90`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**商城目录接口 + 开发窗口里能看能买**（`11357c4`）：
+   apid 多了 `GET /v1/catalog`（一件一行 `id price owned`，按 id 排序）；roomnet 多了只用 std 的 `catalog()` / `buy()`
+   （`request()` 多一个加请求头的参数，`Idempotency-Key` 从这里走；被拒和 `duplicate` 都是带原文的错）；sim-dev 多了
+   `--shop --name`（目录打在控制台上）和 `--buy ID --name`（买一件、打买完的钱包），不开窗口、不打局，和 `--match` /
+   `--connect` / `--replay` / `--rules` 互斥。先红后绿：apid 2 行、roomnet 4 条、sim-dev 3 条；本机对着真 gated + 真 apid +
+   本地 PG 跑过整条路（340 金币买 `hat_party` → 140 金币；再买 409、钱不够 402、不卖 404、中文目录 `已拥有`）。
+   窗口里的商店界面和"戴上"（装备）还是 M6 的 UI，没做。再前面是 **bot 的手抖接到联机**（`a55fb90`）：
    库里的 `BotConfig::noise`（出炮那一步的角度、力度各挪 ±N，噪声是局面的函数）此前托管 bot 从没用过；现在
    `bot-seat --noise N` ← `roomd / battled -bot-noise N` ← `matchd -bot-noise N`、`dev-match.sh` 的 `BOT_NOISE=N`，
    默认都是 0（默认值没有改，给谁抖是产品决定）。`bot-match --foe-noise N` 量过：手稳的 bot 对抖 8 的赢 91%、
@@ -59,7 +65,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -523,6 +529,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`bc79647`（交接：bot 的手抖接到联机，和 `a55fb90` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 109 次运行，run id 50730915097）：闸表作业 04:51:04→05:03:47Z（12 分 43 秒）；`go test` 那一步到 04:57:01，matchd 294.2 /
+  battled 64.8 / botworker 18.4 / taskqueue 18.8 秒；`-race` 那一步到 04:58:37，worms 8.5 / battled 64.2 / taskqueue 18.9 /
+  botworker 18.5 秒，没有报告；闸表 **45 条** 04:58:48→05:03:42Z（4 分 54 秒），第 45 条 `bot-noise` 在 Linux 上第一次跑：
+  8,153 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0x11245438209c149a` ≠ 第 41 条的 `0xe5b2faa290eec34a`（本机是
+  8,057 tick、14 / 17 炮、两个哈希也都不同 —— bot 的决策按墙钟预算走，机器不一样数就不一样，闸只要求"抖过"和"两局不同"）；
+  Windows 列 04:50:52→04:55:21Z（4 分 29 秒）、Apple 107 秒、Linux 122 秒、wasm 35 秒、fmt + clippy 19 秒、矩阵 2 秒。
 - **2026-12-21（UTC），`9bf2364`（交接：每局换一张图，和 `dd8e6b2` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，第 108 次
   运行，run id 50724710006）：闸表作业 03:58:02→04:10:49Z（12 分 47 秒）；`go test` 那一步到 04:04:04，matchd 301.7 /
   battled 72.5 / botworker 23.6 / taskqueue 18.6 秒；`-race` 那一步到 04:05:55，worms 8.9 / battled 68.6 / taskqueue 19.7 /
@@ -2029,6 +2042,25 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
 
+**商城目录接口 + 开发窗口里能看能买**（2026-12-21，`11357c4`，`hosts/apid/main.go`（`GET /v1/catalog`）、`hosts/apid/main_test.go`、
+`crates/roomnet/src/{lib,matchq}.rs`（`ShopItem` / `Wallet` / `catalog()` / `buy()`）、`crates/sim-dev/src/{main,shop}.rs`（`--shop` / `--buy ID`）、
+`crates/loc/src/lib.rs`、`README.md`「装饰物」「窗口里看账号」）：商城此前只有"买"（`POST /v1/cosmetic/buy?id=…`）和"拥有什么"
+（`GET /v1/cosmetics`），没有"卖什么" —— 价钱表 `econ.CosmeticPrices` 只有服务端自己看得见，客户端要画商店只能把它抄一份。
+现在 `GET /v1/catalog` 一件一行 `id price owned`（按 id 排序，`owned` 是 1 / 0，一次读 bitset），存储故障 500。roomnet 多了
+只用 std 的 `catalog()` / `buy()`：`request()` 多一个"再加几行请求头"的参数（`Idempotency-Key` 从这里走，`post()` 传空）；
+被拒（402 钱不够 / 409 已经有了 / 404 不卖）和同一个键重发的 `duplicate` 都是带原文的 `Protocol` 错，不是零值钱包。
+sim-dev 多了 `--shop --name`（抬头：地址、几件、手上的金币；然后一件一行，`owned` / `-`）和 `--buy ID --name`（幂等键每次运行都新：
+`sim-dev-<player>-<纳秒>`；成功打 `-- bought … ; now N coins, M gems`），不开窗口、不打局、退出码 0 / 2；`parse_args` 拆出
+返回 `Result` 的 `parse_rest`，于是"哪些旗子互斥"能测（`--shop` / `--buy` 要 `--name`，和 `--match` / `--connect` / `--replay` /
+`--rules` / `--islands` 互斥，`--shop` 和 `--buy` 也互斥）。测试：apid 两行（目录、存储故障）；roomnet 先红后绿 4 条
+（`catalog_reads_id_price_and_owned` 红在 `E0422` 没有 `ShopItem`；`an_answer_without_a_wallet_is_not_a_wallet` 红在
+`Ok(Wallet { coins: 0, gems: 0 })`）；sim-dev 先红后绿 3 条（`list` / `bought` 红在没有函数；`parse_rest` 红在没有函数）。
+本机端到端（`target/hv/shop-e2e.sh`、`shop-e2e-buy.sh`：真 gated 内存账号 + 真 apid + 本地 PG）：新账号 40 金币、五件都买不起
+（402）；用 `-allow-dev-iap` 给 50 钻石、三次 `coins_100` 换到 340 金币 → `--buy hat_party` 成功、140 金币 20 钻石 → 再买 409 →
+`grave_cross` 402 → `nope` 404 → 中文目录里 `hat_party  200 金币  已拥有`；apid 日志 `cosmetic player=1 id=hat_party`。
+跳过的：没有自动化测试盖 `shop::run`（要网络；sim-dev 不在 CI 里）；没有"装备"的概念（买了只是拥有，戴上是 M6 的 UI）；
+窗口里没有商店界面（minifb 没有字体）；Unity 的商店界面还没读这个接口；没做变异跑（这一刀的闸是那三条先红后绿）。
+
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
 `hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
@@ -2039,7 +2071,8 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 `BotTask.Noise`，json `noise`，走队列的 bot 也带 → `--noise N`）← `matchd -bot-noise N`（拉起 roomd 时递；只管自己拉起的房间，
 `-battle` 那条路用 battled 自己的 `-bot-noise`）← `dev-match.sh` 的 `BOT_NOISE=N`。默认全是 0（**默认值没有改**：给谁抖、
 抖多少是产品决定）。`Report::shaken` 只在抖出去的那一炮真的和搜出来的不一样时为真，bot-seat 把它累成 `shaken N of M decisions`。
-`bot-match --noise N`（被测的抖）/ `--foe-noise N`（对手抖）量出它值多少（`--seeds 64 --foe-noise N`，默认网格，每格 128 局）：
+`bot-match --noise N`（被测的抖）/ `--foe-noise N`（对手抖）量出它值多少（`--seeds 64 --foe-noise N`，默认网格，每格 128 局；
+同一张网格跑了两遍 —— `target/hv/noise-measure.sh` 和 `noise-measure-coarse.sh` —— 每格的数字逐个相同）：
 手稳的 bot 对抖 8 的赢 91%（经典 116 : 12，岛屿 116 : 12）、对抖 16 的赢 98% / 96%（125 : 3，123 : 5）、对抖 32 的
 128 : 0 / 124 : 4、对抖 64 和 128 的全胜；抖的 bot 打出的伤害只剩 46% / 32% / 21% / 12% / 8%，岛屿图上淹死的是手稳的 3–4 倍
 （数字全表见 README「bot-seat」）。闸表第 45 条 `bot-noise`（44 → 45 条，24 绿 + 21 必须红）：两个 `--preludes --reply
@@ -2558,8 +2591,9 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 **进行中 / 用户排的顺序**（用户说"按顺序做，不要轻易停下来"）：
 
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
-2. ~~客户端界面~~ ✅ 只读部分：`sim-dev --match --name` 显示钱包 / 等级分 / 装饰物和一局的差值
-   （窗口里买东西、换装饰物没做；本机没 PG 跑不起 apid，所以没在本机真看到过）
+2. ~~客户端界面~~ ✅ 只读部分：`sim-dev --match --name` 显示钱包 / 等级分 / 装饰物和一局的差值；
+   ✅ 控制台里看商城、买东西：`sim-dev --shop` / `--buy ID`（2026-12-21，本机对着真 apid + 本地 PG 看到过）
+   （窗口里的商店界面、换装饰物没做）
 3. ~~Steam 登录平台~~ ✅ 服务端那一半：`gated -steam-key -steam-appid`，只在假 Steam API 上测过；
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
@@ -2954,7 +2988,7 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
-- **窗口里买东西、换装饰物**（M6 的 UI）
+- **窗口里的商店界面、换装饰物**（M6 的 UI；控制台里 `--shop` / `--buy` 已有，Unity 的商店界面读 `GET /v1/catalog`）
 - **欠下的验证**：见 §5
 
 本机验证了两种录像格式。第 38 条闸删掉源文件后复放到 `0xa05b4a39e402e6dd`，
