@@ -1630,13 +1630,20 @@ match）：
 | 谁 | 决定什么 |
 |---|---|
 | `matchd` | 谁和谁打、哪些席位是 bot（等不到人就填）、向 gated 要票、开房间（`exec roomd`，或者 `-battle` 让 battled 开） |
-| 房间（`core.RoomSpec.AbandonAfter`） | 一个开局之后断开的席位**被放弃了**（宽限内没回来） |
-| bot 从哪来（`roomd` / `battled -bot-seat` 本机 `exec`，或者 `battled -bot-queue` 推进队列、`hosts/botworker` 消费） | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐；托管：`--resume`） |
+| 房间（`core.RoomSpec.AbandonAfter`） | 一个开局之后断开的席位**被放弃了**（宽限内没回来）；或者开局之前排到了席位的人一直没来（房间开了一个 `AbandonAfter` 还没准备好） |
+| bot 从哪来（`roomd` / `battled -bot-seat` 本机 `exec`，或者 `battled -bot-queue` 推进队列、`hosts/botworker` 消费） | 用开局时拿到的 bot 票拉起 `bot-seat`（填房：开局就坐、说 `Ready`；托管：`--resume`，等一份快照；开局前没来的席位：`OnAbandoned` 的 `started=false`，同填房） |
 
 撮合器在开局之后一句话都不说：bot 要用的票是开局契约的一部分（§6.4），
 开局时一次性给齐，房间不需要回头要任何东西。bot 的账号是
 `1<<62 | 房间号<<8 | 席位`，日志里的 `as account 4611686018427388417` 能反解成
 "第 2 局、席位 1 的 bot"。
+
+**排到了席位却不来的人**（2026-12-21）：`-abandon-after` 不再只管开局之后的断开。房间开起来
+（`waitReady`）等满一个 `AbandonAfter`，还没准备好的席位（没说过 `Ready`，或者说了又掉线了）走
+同一个 `OnAbandoned` 回调交出去，只是 `started=false`：接手的 bot 不带 `--resume`，坐下、说
+`Ready`，局照常开。原来这样的人会让另外坐下的人陪他等满 `ReadyTimeout`（两分钟），然后这一局作废。
+`-abandon-after 0` 的房间不变（没人来就一直等到 `ReadyTimeout`）。测试：`hosts/matchd/noshow_test.go`
+（先红后绿）、`hosts/matchd/abandon_test.go`（开局后断开 → `--resume` 接手，同一条回调的另一头）。
 
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程

@@ -6,7 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像目录的留量 `-record-keep`**（`ac829dd`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**排到了席位却不来的人**（`06a3e9c`）：
+   `waitReady` 等满一个 `-abandon-after` 就把还没准备好的席位交给 bot（`OnAbandoned` 多一个 `started`，开局前的 bot
+   不带 `--resume`、坐下说 `Ready`）；原来要陪他等满两分钟再作废。先红后绿，变异 `target/hv/mut-noshow.py` 六条全红。
+   同一次推送里还有 **matchd 退了不碰 battled 的局**的端到端（`e1114c3`）。**录像目录的留量 `-record-keep`**（`ac829dd`）：
    matchd / battled 起来先扫一遍、之后定时删掉比它老的 `.wrpl`，默认不给 = 原样；先红后绿，变异 `target/hv/mut-sweep.py` 八条全红。
    **`roomcli -fetch-replay <battle>`**（`ef5b310`）：
    手上取录像的命令 —— 登录、向 apid 要自己那一局的 `.wrpl`、落成文件，apid 不给就把原话说出来、退 2；同一次提交里把 battled 的
@@ -498,6 +501,10 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`c7cc546`（录像目录的留量 `-record-keep` + 交接）在 GitHub Actions 上全绿**（7 个作业，第 98 次
+  运行）：闸表作业 01:11:46→01:23:10Z（11 分 24 秒）；`go test` 那一步 matchd 222.2 / battled 70.7 / botworker 28.4 /
+  taskqueue 18.2 秒；`-race` 那一步 worms 9.3 / battled 66.5 / taskqueue 19.5 / botworker 24.8 秒，没有报告；Windows 列
+  01:11:41→01:15:24Z、Apple 128 秒、wasm 36 秒、Linux 118 秒、fmt + clippy 20 秒、矩阵 5 秒。
 - **2026-12-21（UTC），`182c419`（roomcli 取录像 + battled 探活测试先开一局 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 97 次
   运行，run id 50704377052）：闸表作业 00:59:00→01:09:49Z（10 分 49 秒）；`go test` 那一步 matchd 202.4 / battled 61.8 / botworker 23.4 /
   taskqueue 18.3 秒；`-race` 那一步 worms 8.8 / battled 59.9 / taskqueue 19.1 / botworker 19.5 秒，没有报告；Windows 列 00:58:57→01:03:10Z、
@@ -1954,8 +1961,36 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 单元两条（`TestStopReleasesThePeopleStillWaiting`、`TestStopKeepsTheMatchesAlreadyOpening`）。先红（404）后绿；
 变异 `target/hv/mut-matchd-drain.py` 四条全红（收场一开始就杀局 → 红在"排队 503"那一步，因为 matchd 已经退了；收场后还收
 排队的人；房间不登记 → 红在 `rooms:0`；把正在开房的人也打发走）。整包本机 218.7 秒绿。
-跳过的：第二个 Ctrl-C 没有专门测试；`-queue` 共用一条队时的收场没试过；`-battle` 模式下 matchd 退出对 battled 里的局
-没有影响这件事没有单独测试。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+跳过的：第二个 Ctrl-C 没有专门测试（Windows 上发不了，CI 的 Linux 才能跑）；`-queue` 共用一条队时的收场没试过；
+~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
+`TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
+**matchd 退了不碰 battled 的局**（2026-12-21，`hosts/matchd/battle_shutdown_test.go`）：`-battle` 开出去的局不归 matchd 的
+收场管 —— 这件事原来只有 `shutdown.go` 顶上的一段注释。现在有一条端到端：gated + apid（PG）+ 真 battled + `matchd -battle`，
+一个 roomcli 真去打这一局（另一席是 bot），两个人一坐下就 `POST /v1/shutdown`：matchd 回 `rooms:0`、立刻以 0 退出；battled 的
+`/v1/rooms` 里那一局还在，roomcli 打完全绿退出，battled 收场、`settle …: settled` 报给 apid、`.wrpl` 落盘。本机 12.5 秒。
+变异 `target/hv/mut-battle-shutdown.py` 两条全红（收场先等 30 秒 → matchd 走的时候局已经打完了，`rooms` 空了；答复把局说成自己的）。
+写的时候弄清的两件事：没带 `-api` 的 matchd 不会让 battled 录像、也不结算（`record=` 空），所以要带 PG 和 apid；
+排了队却不连上的人，他的席位按 `-abandon-after`（默认 15 秒）交给 bot —— `-fill-after` 管的是撮合时空着的席位，
+不是"排到了却不来"的那个席位（写这条测试的时候 `-abandon-after` 还只管开局之后的断开，那个席位要等满两分钟；同日稍后
+`waitReady` 也交了，见下面「排到了席位却不来的人」）。跳过的：第二个 Ctrl-C（Windows 发不了信号）；"matchd 去叫停
+battled 的局"这种写法现在没有入口，变异不了。
+
+**排到了席位却不来的人**（2026-12-21，`06a3e9c`，`core/host.go` 的 `waitReady`）：`-abandon-after` 原来只管
+开局**之后**的断开；排到了席位却一直没连进来的人（排完队客户端就崩了）要让另外坐下的人陪他等满 `ReadyTimeout`
+（两分钟），然后这一局作废（写「matchd 退了不碰 battled 的局」那条测试时撞上的）。现在 `waitReady` 等满一个
+`AbandonAfter` 就把还没准备好的席位交出去：同一个 `OnAbandoned` 回调，多一个 `started`（false = 还没开局），
+roomd / battled 按它选 `Spawn(seat, started)` —— **开局前的 bot 不带 `--resume`**：它坐下、说 `Ready`，局照常开
+（第一版漏了这一步：bot 带 `--resume` 坐下后等一份不存在的快照、永远不说 `Ready`，局照旧开不了）。"准备好了"改成
+`seatReady`（说过 `Ready` **而且**人还在），开局前说了 `Ready` 又掉线的人不算数、也会被交出去。只交一次；没有 bot 票
+的房间交不出去，照旧等 `ReadyTimeout`；`-abandon-after 0` 的房间不变。测试：`hosts/matchd/noshow_test.go`
+（`TestAQueuedPlayerWhoNeverComesIsReplacedByABot`，先红后绿，12.2 秒）、`hosts/matchd/abandon_test.go`
+（`TestAPlayerWhoLeavesMidMatchIsHandedToABot`，开局后断开 → `--resume` 接手，13.4 秒；这条是给原来就有的行为补的
+端到端，之前没有）。变异 `target/hv/mut-noshow.py` 六条全红。整包本机 worms 7.8 / battled 55.3 / matchd 377.5 /
+botworker 22.2 秒绿（matchd 比上一次的 222 秒慢，两条新测试只占 27 秒，其余没查明）。
+跳过的：`-abandon-after 0` 时"没人来就一直等到 `ReadyTimeout`"没有单独测试（要等两分钟）；连进来、拿了 `Welcome`
+却迟迟不说 `Ready` 的客户端到点也会被当成"没准备好"交出去（bot 会撞 `SeatTaken`），这条没测；battled 那边的
+开局前交接没有端到端（和 matchd 走同一个 `core`，`Spawn(seat, started)` 在 battled 里只有编译器看着）。
 
 **matchd 向 gated / apid 的请求带超时**（2026-12-21，`TestAGateThatNeverAnswersDoesNotHangTheMatcher`）：要票、问会话、
 记开局三类请求原来走 `http.DefaultClient`（没有超时）。先红（15 秒，三类请求各"still waiting on a gate that never answers"）
