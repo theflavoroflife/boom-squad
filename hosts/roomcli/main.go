@@ -15,6 +15,12 @@
 //	-skip-intent N  少发自己的第 N 条意图 → 终局哈希不符
 //	-ticket-flip N  把票的第 N 个字节翻一位再发 → Reject(BadTicket)，退出码 2
 //
+// 不打局的时候它还是取录像的客户端：
+//
+//	roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE]
+//	    登录、向 apid 要自己打过的那一局的录像（`GET /v1/replay?battle=BATTLE`），写进 FILE
+//	    （默认 `BATTLE.wrpl`）。apid 不给（不是自己的局、这台机器不留录像）→ 原话打出来，退出码 2。
+//
 // ## 退出码
 //
 //	0  全绿
@@ -177,8 +183,24 @@ func main() {
 	gateURL := flag.String("gate", "http://127.0.0.1:7900", "where to sign in (with -signin)")
 	signinName := flag.String("signin", "",
 		"sign in at -gate as this name (dev platform) and queue with the session instead of -account")
+	apiURL := flag.String("api", "http://127.0.0.1:7960", "where apid is (with -fetch-replay)")
+	fetchReplay := flag.String("fetch-replay", "",
+		"sign in at -gate as -signin, fetch this battle's .wrpl from -api, write it to -o and exit (no match)")
+	replayOut := flag.String("o", "", "where -fetch-replay writes the file (default <battle>.wrpl)")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
+
+	// 拿录像不打局：登录、向 apid 要、落盘，不连房间、不装 wasm。
+	if *fetchReplay != "" {
+		if *signinName == "" || *matchURL != "" {
+			die("-fetch-replay needs -signin and cannot be combined with -match")
+		}
+		_, session, code := signIn(*gateURL, *signinName)
+		if code != 0 {
+			os.Exit(code)
+		}
+		os.Exit(saveReplay(*apiURL, session, *fetchReplay, *replayOut))
+	}
 
 	// 排队拿到的就是 -addr / -room / -seat / -ticket 这四样，所以它在一切
 	// 之前做完，后面的代码不知道这个客户端是排队来的还是被直接指过去的。
@@ -395,6 +417,36 @@ func signIn(gate, name string) (uint64, []byte, int) {
 		die("the signin answer is malformed: %q", body)
 	}
 	return player, s, 0
+}
+
+// saveReplay 是 `-fetch-replay`：拿着登录拿到的会话向 apid 要 `battle` 那一局的录像
+// （`GET /v1/replay?battle=…`，只有打过那局的人拿得到），原样写进 `out`。
+// apid 不给（不是自己的局、这台机器不留录像…）就把它的原话打出来、退 2 —— 和登录被拒同一个意思：
+// 这个程序没拿到它要的东西，不是哪条闸没过。
+func saveReplay(api string, session []byte, battle, out string) int {
+	if out == "" {
+		out = battle + ".wrpl"
+	}
+	req, err := http.NewRequest(http.MethodGet, api+"/v1/replay?battle="+url.QueryEscape(battle), nil)
+	if err != nil {
+		die("cannot build the replay request: %v", err)
+	}
+	req.Header.Set("Authorization", "Session "+hex.EncodeToString(session))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		die("cannot reach apid at %s: %v", api, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("client   replay %s refused: %s  %s\n", battle, resp.Status, strings.TrimSpace(string(body)))
+		return 2
+	}
+	if err := os.WriteFile(out, body, 0o644); err != nil {
+		die("cannot write %s: %v", out, err)
+	}
+	fmt.Printf("client   replay %s saved to %s (%d bytes)\n", battle, out, len(body))
+	return 0
 }
 
 // ── 握手 ────────────────────────────────────────────────────────

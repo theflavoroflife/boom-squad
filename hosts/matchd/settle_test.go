@@ -721,6 +721,22 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != string(file) {
 		t.Fatalf("GET /v1/replay after the match: %s, %d bytes; want 200 and the %d bytes matchd recorded", resp.Status, len(body), len(file))
 	}
+
+	// 手上要录像的命令：`roomcli -fetch-replay <battle>` —— 登录、向 apid 要、落成一个文件，不连房间、不装 wasm。
+	fetched := filepath.Join(t.TempDir(), "fetched.wrpl")
+	roomcli := filepath.Join(c.dir, "roomcli"+c.exe)
+	if msg, err := exec.Command(roomcli, "-gate", c.gated, "-signin", c.name, "-api", c.api,
+		"-fetch-replay", battle, "-o", fetched).CombinedOutput(); err != nil {
+		t.Fatalf("roomcli -fetch-replay: %v\n%s\n%s", err, msg, c.log("matchd"))
+	}
+	if got, err := os.ReadFile(fetched); err != nil || string(got) != string(file) {
+		t.Fatalf("roomcli -fetch-replay wrote %d bytes (%v); want the %d bytes matchd recorded", len(got), err, len(file))
+	}
+	// 不是自己的局（或者没有这一局）：apid 回 404，roomcli 原话说出来、退 2。
+	if msg, err := exec.Command(roomcli, "-gate", c.gated, "-signin", c.name, "-api", c.api,
+		"-fetch-replay", "no-such-battle", "-o", fetched+".no").CombinedOutput(); err == nil || !strings.Contains(string(msg), "no such battle") {
+		t.Fatalf("roomcli -fetch-replay for a battle that does not exist: %v\n%s\nwant exit 2 and apid's words", err, msg)
+	}
 }
 
 // 同一条链路换成 battled（`matchd -battle`，房间在另一个进程里打）：开局的记录还是 matchd 报给 apid，
