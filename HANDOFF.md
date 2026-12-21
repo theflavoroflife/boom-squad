@@ -6,14 +6,28 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**装饰物戴上（`--wear` / `POST /v1/cosmetic/wear`）**（`679f40e`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**把戴着的装饰物带进房间（`GET /v1/battle/roster`）**（`48e2302`）：
+   拉的模式 —— 房间协议不动，客户端排到之后拿对局号向 apid 换名册。matchd 开局前替每个席位问一次 apid
+   `GET /v1/cosmetic/worn`（`wornOf`，走 `gateDo`、5 秒；拿不到记一行日志、当作没戴，不挡开局），`POST /v1/battle/start`
+   多一个 `worn=`（一席一项、项内 id 用 `:` 连），econ 存进 `battle_record.worn`（`TEXT[]`，迁移 009，`ErrWornPerSeat`）；
+   `GET /v1/battle/roster?battle=ID` 一席一行 `<席位> <账号> <id,id… | ->`，只有打过这一局的人拿得到（不是自己的局 404，同录像）。
+   排队的回答多了第五行 `battle <id>`（`Assignment.Battle`，Redis 队列的 `resultMsg` 也带）：roomcli 打
+   `client   roster battle …: 0=N:hat_party,grave_cross 1=0:-`；roomnet `roster` / `RosterSeat` + sim-dev `--match` 打
+   `-- seat 0: player N wears hat_party, grave_cross`（中文 `-- 席位 0：账号 N 戴着 hat_party、grave_cross`），拿不到打
+   `-- roster … unavailable` 照样进房；C# `GateClient.Roster` / `QueuedSeat.Battle` / `OnlineSession.Battle`，冒烟打
+   `client   roster N seats`、一席一行。先红后绿（apid 表 4 行 + `roster_test.go`、econ 1 条 PG、matchd 2 条链路、roomnet 3 条、
+   sim-dev 1 条、C# 替身 + 真 apid 两条），变异 `target/hv/mut-apid-roster.py` 3 条 / `mut-rust-roster.py` 5 条 /
+   `mut-csharp-roster.py` 2 条 / `mut-gate-timeout.py`（四类请求）全红；本机端到端 `target/hv/roster-e2e.sh` 对着真 gated +
+   apid + PG + matchd（roomd + bot 补位）两局：roomcli 和 sim-dev 打的名册、curl 问的 `0 1 hat_party,grave_cross` 一致，
+   别人的会话 404、坏对局号 400。**画在对手身上 / 录像里带戴着什么还没做**（见 §8）。CI 第 113 次全绿（§3）。
+   再前面是 **装饰物戴上（`--wear` / `POST /v1/cosmetic/wear`）**（`679f40e`）：
    买了之后戴上的服务端一半 + 三个客户端：戴的存成第二个 bitset `player_cosmetic.worn`（迁移 008），只能戴已有的（404
    `not owned` / `no such cosmetic`），种类 = id 第一个 `_` 前面那截（帽子 / 墓碑 / 皮肤）每种只戴一件、再戴一件就是换；
    apid `POST /v1/cosmetic/wear?id=ID` / `GET /v1/cosmetic/worn`（一行一个 id）；roomnet `wear` / `worn`；sim-dev
    `--wear ID --name NAME` 打 `-- wearing hat_crown, grave_cross`、`--shop` 里正戴着的标 `worn`；C# `GateClient.Worn / Wear`，
    冒烟 `-api` 最后打 `client   worn 1 hat_party` / `client   wearing hat_party grave_cross`。先红后绿（econ 1 条 PG、apid 8 行、
    roomnet 1 条、sim-dev 5 条、C# 替身 apid 那条），变异 `target/hv/mut-csharp-wear.py` 两条全红；本机端到端 `target/hv/wear-e2e.sh`
-   对着真 gated + apid + PG 戴、换、被拒、中文都对。**戴着的还没带进房间**（对手眼里看不见）—— 下一刀。
+   对着真 gated + apid + PG 戴、换、被拒、中文都对。
    再前面是 **sim-dev 拿录像回来看（`--fetch-replay`）**（`995166a`）：
    `sim-dev --fetch-replay BATTLE --name NAME [-o FILE]`：登录、`roomnet::fetch_replay`（`GET /v1/replay?battle=…`，带会话）
    把 `.wrpl` 的字节原样拿回来（`request()` 拆出 `request_raw()`，`\r\n\r\n` 在字节里找）、写进 `<battle>.wrpl`（或 `-o FILE`）、
@@ -86,7 +100,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -550,6 +564,12 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`be90f13`（交接：装饰物戴上，和 `679f40e` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 113 次运行，run id 50741987586）：闸表作业 06:19:40→06:33:41Z（14 分 1 秒）；`go test` 那一步到 06:26:24，matchd 341.6 /
+  battled 76.6 / botworker 29.9 / taskqueue 18.9 秒；`-race` 那一步到 06:28:23，worms 9.2 / battled 72.7 / taskqueue 19.6 /
+  botworker 21.4 秒，没有报告；闸表 45 条 06:28:39→06:33:38Z（4 分 59 秒），第 45 条 `bot-noise`：8,759 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0x108bc5f1fea4e1b3` ≠ 稳态 `0x398cc4f0f634fcc5`；Windows 列 06:19:35→06:24:32Z（4 分 57 秒）、
+  Apple 140 秒、Linux 119 秒、wasm 37 秒、fmt + clippy 20 秒、矩阵 3 秒。
 - **2026-12-21（UTC），`479b444`（交接：sim-dev 拿录像回来看，和 `995166a` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 112 次运行，run id 50738097627）：闸表作业 05:49:12→06:03:22Z（14 分 10 秒）；`go test` 那一步到 05:56:02，matchd 342.5 /
   battled 78.0 / botworker 26.2 / taskqueue 17.9 秒；`-race` 那一步到 05:58:03，worms 9.4 / battled 72.9 / taskqueue 19.4 /
@@ -2165,7 +2185,46 @@ apid 那条先红在缺 `Worn` / `Wear`（编译错），绿后期望 `client   
 `/v1/cosmetic/worn` = `hat_crown grave_cross` 而 `/v1/cosmetics` 还是三件、不带 id → `id is required`、中文 `-- 戴着
 hat_crown、grave_cross` / 目录 `戴着` / `已拥有`、apid 日志 `cosmetic player=1 wear=…`。跳过的：`shop::run` 的 `--wear` 分支
 没有单元测试（登录 + HTTP，由端到端盖着）；`clearBit` 越过字节长度只顺带；两个玩家同时戴同一行的 `FOR UPDATE` 只在代码里、
-没做过并发测试；**戴着的装饰物还没带进房间**（Welcome / 对手眼里看不见，录像里也没有）—— 这是下一刀。
+没做过并发测试；戴着的带进房间见下一段（同日）；画在对手身上、录像里带戴着什么还没做。
+
+**把戴着的装饰物带进房间（`GET /v1/battle/roster`）**（2026-12-21，`48e2302`，`hosts/matchd/main.go`（`wornOf` /
+`startBattle` 带 `worn=` / 排队回答第五行 `battle`）、`hosts/matchd/queue.go`（`Assignment.Battle`）、`hosts/matchd/redisqueue.go`
+（`resultMsg.Battle`）、`svc/econ/battle.go`（`StartBattle` 多一个 `worn`、`BattleRoster`、`ErrWornPerSeat`）、
+`svc/pgschema/schema/009_battle_worn.sql`、`hosts/apid/{main,roster}.go`（`parseWorn`、`battleRoster`）、
+`hosts/roomcli/main.go`（`rosterAt`）、`crates/roomnet/src/matchq.rs`（`Queued.battle`、`roster` / `RosterSeat`）、
+`crates/sim-dev/src/{main,shop}.rs`（`shop::roster`）、`crates/loc/src/lib.rs`（`DevRosterSeat` / `DevRosterUnavailable`）、
+`unity/Assets/BoomSquad/{GateClient,OnlineSession}.cs`（`Roster` / `RosterSeat` / `QueuedSeat.Battle` / `Battle`）、
+`README.md`「装饰物」「窗口里看账号」「matchd 向 gated / apid 的请求带超时」）：房间里**不传**装饰物（wire / `SIM_VERSION`
+不动），客户端排到之后拿排队的回答里的对局号向 apid 换名册。matchd：`record()` 开局前对每个有会话的席位 `wornOf`
+（GET `{api}/v1/cosmetic/worn`，`Authorization: Session <hex>`，走 `gateDo` 5 秒；非 200 / 解析失败记一行
+`worn     account N: …`、当作没戴），`startBattle` 的 query 多一个 `worn=`（`url.Values` 编码，`:` → `%3A`）。apid：`parseWorn`
+要求一席一项（空字符串 = 没有）、每项是 `id:id:…` 或空、id 合 `^[A-Za-z0-9_-]{1,32}$`，不对 400；`GET /v1/battle/roster?battle=ID`
+（要会话；对局号不合 `^[A-Za-z0-9_-]{1,64}$` 400；`ErrNoSuchBattle` 或会话的账号不在 `player_ids` 里 → 同一个 404
+`no such battle`；存储失败 500）一席一行 `<席位> <账号> <id,id… | ->`。econ：`battle_record.worn TEXT[] NOT NULL DEFAULT '{}'`，
+`StartBattle` 的 `worn` 为 nil 就是全空、给了就要和 `players` 一样长（`ErrWornPerSeat` → apid 400）；`BattleRoster` 读回来、
+不足的席位补空。排队的回答：`addr / room / seat / ticket / battle` 五行，`Queued.battle` 在老的撮合器不给时是空、C# 是 null。
+roomcli：排到之后（有会话、有对局号）`rosterAt`，打 `client   roster battle <id>: 0=N:hat_party,grave_cross 1=0:-`，拿不到
+`client   roster <id> unavailable: …`、照样进房。roomnet `roster(api, session, battle)` 只用 std（`request()` 多带会话头），
+一席一行解析成 `RosterSeat { seat, player, worn }`，`-` 是空的；sim-dev `--match` 排到之后、`online::run` 之前打
+`shop::roster`（`-- seat 0: player N wears hat_party, grave_cross` / 中文 `-- 席位 0：账号 N 戴着 hat_party、grave_cross`），
+拿不到打 `-- roster <id> unavailable: <原文>`。C#：`GateClient.Roster(session, battle)`（30 秒；行解析不了是 `WireException`），
+`OnlineSession.Battle` 在 `Begin()` 里存下，冒烟 `-api` 在握手之前打 `client   roster N seats` / `client   roster   seat 0 player N wears …`。
+先红后绿：apid 表 4 行（`worn=hat_party,,x` / `hat%20party` 400、`hat_party:grave_cross,` 200）+ `TestBattleRosterListsTheSeats`
++ `TestBattleStartHandsThePlayersToEcon` 的 `wornOf`；econ `TestBattleRosterKeepsWhatEachSeatWore`（PG：老局没有 worn → 全 `-`）；
+matchd `roster_test.go` 两条（替身 apid 记下 `worn=`、`battle` 在排队回答里、roomcli 打出的名册；替身回 500 不挡开局）+
+`TestAGateThatNeverAnswersDoesNotHangTheMatcher` 多一行 `wornOf`；roomnet 3 条（五行解析、老回答没有 battle、名册读入 / 404）；
+sim-dev `roster_says_who_sits_where_wearing_what`；C# 替身 apid 那条（第九条路径、三行输出）和真 apid 那条（matchd → 真
+`/v1/cosmetic/worn` → `worn=` → 库 → 真 `/v1/battle/roster` → 客户端）。变异全红：`target/hv/mut-apid-roster.py` 3 条（不查是不是
+这一局的人、id 不查格式、`worn` 丢了）、`mut-rust-roster.py` 5 条（R1 不读 `battle`、R2 戴着的丢掉、R3 404 当成功、S1 戴着的打成 `-`、
+S2 空的不打 `-`）、`mut-csharp-roster.py` 2 条（C1 不读 `battle`、C2 戴着的打成 `-`）、`mut-gate-timeout.py`（四类请求 20 秒）。
+本机端到端 `target/hv/roster-e2e.sh`（真 gated + 真 apid（PG、dev 内购）+ 真 matchd（`-api`、roomd 子进程、bot 补位））：戴上
+`hat_party` / `grave_cross` 后 roomcli 打 `client   roster battle b…-…: 0=1:hat_party,grave_cross 1=0:-`、`sim-dev --lang zh --match`
+打 `-- 席位 0：账号 1 戴着 hat_party、grave_cross` / `-- 席位 1：账号 0 戴着 -`，curl 同局 `0 1 hat_party,grave_cross` / `1 0 -`，
+别人的会话 404 `no such battle`、`battle=a%2Fb` 400，matchd 日志里没有 `worn` 的错，apid 日志 `battle b… started, players [1 0]`。
+跳过的：`wornOf` 的超时只在那条"永远不答"的测试里（真 apid 卡住 5 秒时排队的人要多等这 5 秒，没量）；两个真玩家
+（都是会话、都戴着）的名册只在替身 apid 的链路测试里见过，本机端到端是一人一 bot；`roomcli` 的 `-match` 没有 `-api` 时
+不打名册（静默）只在代码里；mmr_test 的替身 apid 对 `worn` 的 GET 回 404（matchd 记一行日志、照打）；Redis 队列那条
+（`redisqueue.go` 的 `battle`）没有 Redis 上的测试，和以前一样；录像里没有戴着什么、Unity 场景里还没画（§8）。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
@@ -2699,7 +2758,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 1. ~~内容上传接口~~ ✅（`roomd -rules`，内容经 `Welcome` 下发，`SIM_VERSION` = 3）
 2. ~~客户端界面~~ ✅ 只读部分：`sim-dev --match --name` 显示钱包 / 等级分 / 装饰物和一局的差值；
    ✅ 控制台里看商城、买东西、戴上：`sim-dev --shop` / `--buy ID` / `--wear ID`（2026-12-21，本机对着真 apid + 本地 PG 看到过）
-   （换装饰物的服务端 + 控制台有了（`POST /v1/cosmetic/wear`）；窗口里的商店界面、戴着的在场景里看得见没做）
+   （换装饰物的服务端 + 控制台有了（`POST /v1/cosmetic/wear`）；戴着的带进房间有了（`GET /v1/battle/roster`，2026-12-21）；
+   窗口里的商店界面、戴着的在场景里看得见没做）
 3. ~~Steam 登录平台~~ ✅ 服务端那一半：`gated -steam-key -steam-appid`，只在假 Steam API 上测过；
    客户端拿票（Steamworks SDK）没接。真测要用户给 App ID 和发行商 Web API key
 4. 调手感（用户明确说放最后）
@@ -3094,7 +3154,11 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
-- **把戴着的装饰物带进房间**：`player_cosmetic.worn` 有了，但 Welcome / 对手眼里 / 录像里都还没有它（局里怎么显示是 M6 的 UI）
+- ~~**把戴着的装饰物带进房间**~~ ✅（2026-12-21，`48e2302`：拉的模式，`GET /v1/battle/roster`，三个客户端都能拿到名册，见 §5）。
+  接着的两刀，按这个顺序：(a) **录像里带上每个席位开局戴的**（`.wrpl` 头部加一块、容器版本 3；`Replay.Parse`（C#）和
+  `sim-dev --replay` 两边一起改，`worms.ReplayOutcome` / 对账要认新版本）；(b) **Unity 场景里按 `RosterSeat.Worn` 给对手的虫子
+  挑帽子的贴图**（M6 的 UI；`OnlineSession.Battle` 已有，`Roster` 在握手之前问得到）。开发窗口（minifb）里把对手戴的画出来
+  可以顺手做（形状就行，不用字体）
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
 - **欠下的验证**：见 §5
