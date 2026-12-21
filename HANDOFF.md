@@ -6,7 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**gated / apid / matchd 的 HTTP 端口也让内核挑**（`b2ac5fb`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 热座里 bot 想的一步放到线程上**（`2f0d3c5）：
+   `Thinker::wants_think(&State)` / `sim_bot_wants_think` 说这一 tick 会不会去想（轮到它、这个回合的最后一步还没发出去）；C# `BotSeat.BeginThink(match)`
+   要就把 `sim_bot_think` 交给线程池、立刻回来（`Thinking`），之后每帧 `Poll()`（没好 -1）；**想的时候 sim 不走** —— 停着的这一局就是线程
+   看到的局面，帧的 tick 等于停着的 tick，和同步想的逐字节一样，所以不用拷快照。`BoomSquadRunner.Update` 轮不到本地席位先 `BeginThink`，
+   回 true 这一帧不走 sim（画面照刷）。冒烟 `-hotseat-bot 7 -threaded 1`（收场多 `on-thread=38`），`TestCSharpThreadedBotSeatPlaysTheSameGame`
+   拿它和同步那遍比 ticks / frames / hash / turns / winner / decisions，一模一样（先红后绿）。编辑器里没按过（本机没 Unity）。
+   再前面是 **gated / apid / matchd 的 HTTP 端口也让内核挑**（`b2ac5fb`）：
    三个宿主都从 `http.ListenAndServe` 改成 `net.Listen` + `http.Serve`，日志 `listen` 那行报的是真正在听的地址，多一个 `-addr-file`
    （一行 `http=地址`；写的那一半是新包 `hosts/internal/addrfile.Write(file, key, addr, …)`，battled 的三行也改走它）。matchd 的
    测试里二十来处 `freePort(t)` + `host(...)` + `"-listen"` 都改成 `chain.startHTTP(t, name, bin, args…)`（`-listen 127.0.0.1:0
@@ -20,7 +26,7 @@
    返回几帧）；`BoomSquadRunner` 多一个 `hotSeatOpponentBot`（默认勾）：轮不到本地席位先问它，它没帧才 `AutoPass`。冒烟
    `-hotseat-bot 7`（两个 bot 打到 GameOver，喂过的帧重放一遍哈希一样）和 `-hotseat 7 -opponent bot`（场景那条路的形状）；
    `TestCSharpBotSeatPlaysAMatch` / `TestCSharpHotSeatOpponentIsTheBot` 先红后绿；Rust 的 `two_thinkers_play_the_drivers_game`
-   钉着 Thinker == driver（哈希、tick 数、帧日志逐字节一样）。想一步是同步的（0.2–0.3 秒，主循环停着），放到线程上是下一刀。
+   钉着 Thinker == driver（哈希、tick 数、帧日志逐字节一样）。想的那 0.2–0.3 秒这一刀还是同步的（主循环停着），最上面那一刀放到了线程上。
    编辑器里没按过（本机没 Unity）。再前面是 **battled 的端口也让内核挑**（`75bc23c`）：battled 多一个 `-addr-file` —— `-listen` / `-control` / `-grpc`
    都可以给 `127.0.0.1:0`，它把真正在听的地址写进去（每行 `game=` / `control=` / `grpc=`，没开 gRPC 没有最后一行；日志 `listen`
    两行报的也是真地址），`hosts/internal/testutil` 多一个 `ReadAddrFile`（等文件里每个键都有了）；battled 包自己的 `newTestBattle`、
@@ -33,7 +39,8 @@
    `(opponent's turn, passed automatically)`。冒烟 `-hotseat 7 -autopass 60`：`TestCSharpHotSeatPassesTheOpponentsTurn` 先红后绿
    （正好两次、都是席位 1；第一次之后 60 tick 本地拿回回合、第二次在本地回车之后 119 tick；键盘的帧还是 19 帧；收场
    `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`，不替的时候是 `ticks=2207`）。编辑器里没按过（本机没 Unity）。
-   CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
+   CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
+   C# 桥那一步过了；§3）。CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
    BotSeat.cs 里，冒烟脚本不编它；`08dc32c` 修），其余六列绿（闸表 13 分 32 秒、45 条，bot-noise 8,147 tick；§3）。
    CI 第 124 次（`982c71a`，battled 端口那刀的交接）**全绿**（闸表 14 分 6 秒、45 条，bot-noise 8,423 tick；Windows 列 4 分 35 秒；§3）。
    CI 第 123 次（`5fbbe53`，热座自动过那刀的交接）**全绿**（闸表 14 分 32 秒、45 条，bot-noise 8,633 tick；Windows 列 4 分 46 秒；§3）。
@@ -192,7 +199,7 @@
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
 和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
-（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿；见 §3）。2026-12-21，见 §5）。
+（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -656,6 +663,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`f4eb906`（交接：HTTP 端口也让内核挑，和 `b2ac5fb` / `08dc32c` 同一次推送）在 GitHub Actions 上全绿**（第 126 次运行，
+  run id 50824864521）：闸表作业 14:41:23→14:54:58Z（13 分 35 秒），`go test` 那一步 14:41:59 起、到 14:48:13，matchd 354.2 /
+  battled 68.7 / botworker 18.8 / taskqueue 18.5 秒（`TestHTTPHostsListenOnPortsTheKernelChose` 在里面；Linux 上 gated / apid / matchd
+  都是内核挑的端口）；`-race` 到 14:49:49，worms 9.6 / battled 65.0 / taskqueue 19.2 / botworker 18.5 秒；闸表 45 条
+  14:50:01→14:54:54Z（4 分 53 秒），第 45 条 `bot-noise`：8,045 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0x0dbc3a2f731d8156` ≠ 稳态 `0x0a89efb33a63522e`、重放 OK；lint 22 秒，Apple 14:51:21→14:53:07Z（1 分 46 秒），Windows
+  14:41:20→14:46:44Z（5 分 24 秒，C# 桥那一步按三个文件编过了），Linux 2 分 24 秒，wasm 33 秒，矩阵 12 格 14:53:15→14:53:18Z。
 - **2026-12-21（UTC），`653c0a2`（交接：热座的对手是 bot，和 `370022d` 同一次推送）在 GitHub Actions 上红了一列**（第 125 次运行，
   run id 50806852905）：Windows 列 13:04:34→13:07:23Z 红在 `unity-bridge-smoke.ps1` —— `SimNative.cs(147,83): error CS0246: The type or
   namespace name 'BotDecision' could not be found`（结构体在 BotSeat.cs 里，脚本只编 SimNative.cs / SimMatch.cs / SimBridgeSmoke.cs
@@ -2955,6 +2969,26 @@ csc，`sim_bot_think` 签名里的 `BotDecision` 在 BotSeat.cs 里（CS0246）�
 `using System.Runtime.InteropServices`。按 CI 那三个文件编一遍 + 跑一遍绿（1000 tick、4 次地形更新、`0xfafc2545691994d2`）。
 教训记在 §6 第 36 条。
 
+**Unity 热座里 bot 想的一步放到线程上**（2026-12-21，`2f0d3c5；`crates/bot/src/seat.rs`、`crates/sim-ffi/src/lib.rs`、
+`unity/Assets/BoomSquad/BotSeat.cs` / `SimNative.cs` / `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：
+想一步 0.2–0.3 秒原来在调用方的线程上同步等（Unity 里就是主循环卡住）。原来的顾虑是"放到线程上要给线程一份 State 快照"；
+改成的形状不用快照 —— **想的时候 sim 不走**：`Thinker::wants_think(&State)`（轮到它、而且这个回合的最后一步还没发出去；`think`
+开头也问它）→ `sim_bot_wants_think(bot, state)` → C# `BotSeat.BeginThink(match)`：要就把 `sim_bot_think` 交给线程池（`Task.Run`）
+立刻回来、`Thinking` 为 true；不要回 false（调用方照旧在主线程 `Think` 拿到期的帧，几微秒）。宿主在 `Thinking` 的每个 tick 不 step、
+不 `Think`、不 `BeginThink`（这三个在想着的时候调都是错的，抛），每帧 `Poll()`：没好回 -1（这一帧只刷画面），好了把帧从线程写的
+那一组拷进 `Frames`、回帧数。为什么逐字节一样：原生 `think` 开头本来就把 State 拷进自己的场地（531 KB，~43 µs），而宿主此刻不写它；
+线程看到的局面就是停着的那一份，想出来的帧 `tick = 停着的 tick + 偏移`，和同步想的相同。`BoomSquadRunner.Update`：轮不到本地席位先
+`Opponent.BeginThink(Local)`，回 true 这一帧的循环就此打住（`carry` 已经扣掉的步数不补，地形、虫子照常同步），下一帧起先
+`Opponent.Poll()`，帧回来了才喂、才接着走；状态框 `(opponent's turn, the bot plays it)` 想着的时候多一个 `(thinking)`；`Dispose`
+等线程上那一步想完再放（场景卸载时会有，零点几秒）。冒烟 `-hotseat-bot 7 -threaded 1`：两个 bot 都走这条路，收场多一段
+`on-thread=N`（交给线程几次）。验了的：Rust `wants_think_only_before_the_final_step_of_its_turn` 先红后绿；
+`TestCSharpThreadedBotSeatPlaysTheSameGame` 先红在 `netsmoke: unknown flag -threaded`（退出码 2），绿时两遍的 `ticks=1181 frames=23
+hash=0x88dcf6b939e1ec11 turns=7 winner=0 decisions=8` 一模一样、`on-thread=38`（8 次决策 + 30 次想了但虫子还在前奏里、这次没决策的 tick）；
+`TestCSharp*` 四条 + `TestUnityShellCompiles` 绿（42.3 秒）；CI 那三个文件的桥冒烟编过、跑过（`0xfafc2545691994d2`）；clippy、fmt、gofmt
+干净。写测试时踩的一脚：`on-thread` 和决策数先按字符串比（`"38" < "8"`），测试红在自己的比较上 —— 比数先 `Atoi`。跳过的：Runner 这条路
+只编过、没在编辑器里跑过（本机没 Unity）；变异脚本没写（新测试一条）；线程上想的异常只走 `GetResult` 抛到主线程这一条路，没造出来过；
+Linux / wasm 列等 CI 第 127 次。
+
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
 看过 Hello 不交给房间 → 红在"never finished"；看过 Auth 不交给房间 → `TestBattlePassesATicketThroughToTheRoom` 红在"want Welcome"；
@@ -3571,8 +3605,9 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   `WormDrawer.SetWorn`，只编过没在编辑器里跑过，见 §5）；~~场景里"看录像"的入口~~ ✅（2026-12-21，`47ba797`：`replayFile`，
   帽子按 `Replay.Worn` 戴，只编过，见 §5）；~~Unity 场景里的热座（本地一局用键盘打）~~ ✅（2026-12-21，`ca3de4e`：
   `HotSeat.cs` + Runner 的 `hotSeat`，映射有冒烟核对，编辑器里没按过一个键，见 §5）；~~热座里对手是 bot~~ ✅（2026-12-21，
-  `370022d`：`bot::seat::Thinker` + `sim_bot_*` + `BotSeat`，冒烟 `-hotseat-bot` / `-opponent bot` 核对，只编过，见 §5；想的
-  0.2–0.3 秒是同步的，放到线程上是下一刀）。还差的：换成贴图 —— 归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
+  `370022d`：`bot::seat::Thinker` + `sim_bot_*` + `BotSeat`，冒烟 `-hotseat-bot` / `-opponent bot` 核对，只编过，见 §5）；~~想的
+  0.2–0.3 秒放到线程上~~ ✅（2026-12-21，`2f0d3c5：`wants_think` + `BotSeat.BeginThink / Poll`，想的时候 sim 不走、画面照刷，
+  两遍逐字节一样，见 §5）。还差的：换成贴图 —— 归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
   `f9ee4bb`：形状，`draw::Worn`，见 §5）。
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
