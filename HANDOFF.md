@@ -65,8 +65,9 @@
    CI 第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）（商城面板那刀的两个交接）**红在 macOS 那一格**：`aarch64-apple-darwin` 排队 15 分钟
    没排到 runner、被平台取消（`runner` 空、没有日志；128 是 15:42:14→15:57:16Z，129 是 15:42:56→15:57:58Z，都正好 15 分 02 秒），12 格
    矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
-   macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）。没重跑（重跑要你点头）；下一次推送自己会再排一次。
-   第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队（§3）。
+   macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）；和 §6 第 24 条同一种（runner 紧张、排队到点
+   被取消）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的 macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）
+   排到了、绿了，矩阵也绿了。第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队（§3）。
    CI 第 127 次（`ba0b4b0`，线程上想那刀的交接）**全绿**（闸表 14 分 07 秒、45 条，bot-noise 8,441 tick；Windows 列 4 分 48 秒，
    线程上想的那条 C# 测试过了；§3）。CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
    C# 桥那一步过了；§3）。CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
@@ -701,8 +702,9 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   闸表 45 条（第 45 条 `bot-noise`：8,267 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0xa29b8f42a9bdbba9` ≠ 稳态
   `0x9db4713497f6cc0c`、重放 OK）；lint 20 秒，Windows 15:42:59→15:48:19Z（5 分 20 秒，商城面板那条 C# 测试在里面），Linux 1 分 20 秒，
   wasm 38 秒。128 同一个样子（闸表 13 分 54 秒、Windows 5 分 33 秒）。查过的：仓库是公开的（`private: false`，macOS 不记分钟，
-  计费接口 404）；githubstatus.com 当时没有未解决的事故；两次都是 15 分 02 秒整 —— 看着是平台那边排队 15 分钟就取消，不是我们的
-  `timeout-minutes`（ci.yml 里没有）。没重跑（重跑要你点头）；第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队，后面的推送自己会再排。
+  计费接口 404）；githubstatus.com 当时没有未解决的事故；两次都是 15 分 02 秒整 —— 和 §6 第 24 条同一种（runner 紧张、排队到点被
+  取消），不是我们的 `timeout-minutes`（ci.yml 里没有）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的
+  macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）排到了、绿了；第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队。
 - **2026-12-21（UTC），`ba0b4b0`（交接：bot 想的一步放到线程上，和 `2f0d3c5` 同一次推送）在 GitHub Actions 上全绿**（第 127 次运行，
   run id 50832754597）：闸表作业 15:21:08→15:35:15Z（14 分 07 秒），`go test` 那一步 15:21:48 起、到 15:28:14，matchd 365.4 /
   battled 72.1 / botworker 23.7 / taskqueue 19.0 秒；`-race` 到 15:30:00，worms 10.3 / battled 69.7 / taskqueue 19.4 / botworker 20.0 秒；
@@ -3108,6 +3110,22 @@ FormatException），要在 Go 里先登录一次拿到账号。验了的：`Tes
 `on=1`、收场那一行 tick = 收场行的 ticks 且 `on=-`、输的那队 `0/0`；`TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`
 （同一个冒烟多打三行）和 `TestUnityShellCompiles` 绿。跳过的：没在编辑器里看过（本机没 Unity）；血条只是文字，没有画成条；HUD 每帧
 重读视图（没缓存）；变异脚本没写。
+
+**回合计时**（2026-12-21，`3a360d6`；`unity/Assets/BoomSquad/Hud.cs` / `SimMatch.cs`、`unity/Tests/NetBridgeSmoke.cs`、
+`hosts/matchd/csharp_test.go`）：HUD 的第二块。`SimMatch.TurnTicks`（开局契约里的瞄准时限，本地 1,800 tick）；`Hud.ClockOf(TurnView,
+turnTicks)` 给第几回合、相位、武器槽、瞄准角（1024 步 → 度）、力度（u16 → %）和瞄准相位**还剩几秒**：60 tick 一秒、向上取整（过了
+半秒还是 30 秒、最后一秒才是 1 秒），不在瞄准相位、或 `turn_ticks` = 0（不限时）不计时（`Timed` = false、`left=-`）；`ReadClock(match)`
+就是 `ClockOf(match.Turn, match.TurnTicks)`。`Lines()` 多最后一行 `turn 3   weapon 1   29 s left   aim 45°   power 50%`，Unity 壳的 OnGUI
+跟着一队一行画（只编过）。冒烟：`BotSeatRun` 开头六行定死的 `client   hudclock  ticks=1 / 31 / 60 / 1799 … left=30s / 30s / 29s / 1s`、
+`unlimited … left=-`、`settling … left=-`（纯函数，不靠走局）；同样三处多一行 `client   botseat  tick T  turn index=N phase=P weapon=W
+left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的第一个回合是第 2 回合"—— seed 7 里队 0 的第一发就打死了队 1 的两只
+（`1=114/2`），`advance_turn` 跳过死的，队 1 第一次拿到回合是第 4 回合；改成"晚于第 1 回合、瞄准相位、还剩 30 秒"。② 只拿实况的三行
+做变异：把向上取整改成向下取整照样绿 —— 开局那一 tick `phase_ticks` 是 0，1,800 / 60 整除，两种取整一样；bot 一拿到回合就开火，瞄准
+相位只有 1 tick，实况里没有"半秒之后"的点。于是加了六行定死的 `hudclock`，两处变异才都红（`target/hv/mut-clock.py`：向下取整 →
+`ticks=1` 是 29 秒；不看相位 → `settling` 是 30 秒）。验了的：`TestCSharpHudCountsDownTheTurn` 先红在 0 行 turn，绿时核六行定死的
+和三行实况（第 1 tick 第 1 回合 / 相位 1 / 30 秒；队 1 的回合相位 1 / 30 秒；收场相位 4 / `left=-`）；`TestCSharpHudCountsTheLiving` /
+`TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟多九行）和 `TestUnityShellCompiles` 绿。
+跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局）；回合计时只是文字，没有画成条。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
