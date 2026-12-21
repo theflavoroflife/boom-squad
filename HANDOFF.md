@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座：本地一局用键盘打**（`ca3de4e`）：`HotSeat.cs`（纯 C#）照 sim-dev `controls.rs` 的映射把按键
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**房间的端口由内核挑**（`2045d9d`）：roomd 多一个 `-addr-file`（听 `:0` 之后把真正在听的
+   地址写进去，先写旁边的 `.tmp` 再改名），matchd `-room-ports` 的默认改成 `0` —— 每开一局让 roomd 听 `127.0.0.1:0`，
+   `awaitAddr` 等到文件、连得通才把地址交给排队的人（`match    room N on …` 挪到那之后）；基数是 0 时**每个**房间都听 `:0`
+   （第一版把 0 当基数往上数，第 2 个房间听 `:1`、第 3 个 `:2`，Windows 上都听得上 —— 测试按"端口不小于 1024"抓到的）。
+   这是 §6 第 34 条记的"真正的解法"的 roomd 那一半（CI 第 119 次运行 `TestMatchdRunsSeveralRoomsAtOnce` 的 room 4
+   `bind: address already in use` 就是这个毛病）。测试 `TestRoomdWritesTheAddressItListensOn` / `TestMatchdRoomsListenOnKernelPorts`
+   先红后绿；matchd 包的测试和闸表的 `start_matchd` 都改走默认。battled 的 game / control 端口和各服务的 HTTP 端口还是
+   测试先拿号再监听，没动。CI 第 121 次（`a954526`，热座那刀的交接）**全绿**（闸表 14 分 27 秒、45 条，bot-noise 8,633 tick；
+   Windows 列 4 分 3 秒；§3）。再前面是 **热座：本地一局用键盘打**（`ca3de4e`）：`HotSeat.cs`（纯 C#）照 sim-dev `controls.rs` 的映射把按键
    变成帧，`SimMatch.LocalSpec(seed)` 开局、每个 tick `Poll` → `Step`，不要服务端；冒烟 `-hotseat 7` 按一份写死的按键表打一局，
    `TestCSharpHotSeatMapsKeys` 逐行核对 19 帧（走路 / 瞄准跟着朝向翻 / 力度 / 选武器 / 跳 / 开火 / 结束回合，对手的回合一帧不发）；
    `BoomSquadRunner` 多一个 `hotSeat` 开关（`ReadKeys(Input.GetKey / GetKeyDown)`），替身补 `KeyCode` / `Input`。**编辑器里没按过
@@ -151,7 +159,7 @@
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
-和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿（见 §3）。2026-12-21，见 §5）。
+和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -615,6 +623,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`a954526`（交接：热座，和 `ca3de4e` 同一次推送）在 GitHub Actions 上全绿**（第 121 次运行，
+  run id 50780120703）：闸表作业 10:26:17→10:40:44Z（14 分 27 秒），`go test` 那一步 10:26:49 起、到 10:33:27，matchd 375.2 /
+  battled 76.2 / botworker 28.3 / taskqueue 18.4 秒；`-race` 到 10:35:23，worms 10.9 / battled 71.0 / taskqueue 19.4 /
+  botworker 20.7 秒；闸表 45 条 10:35:41→10:40:37Z（4 分 56 秒），第 45 条 `bot-noise`：8,633 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0x1fb1bf23026cadbc` ≠ 稳态 `0x64e68cf03546eea7`、重放 OK；lint 19 秒，Apple
+  10:31:14→10:33:07Z（排了 5 分钟机器、跑了 1 分 53 秒），Windows 10:26:13→10:30:16Z（4 分 3 秒），Linux 1 分 21 秒，
+  wasm 39 秒，矩阵 12 格 10:33:23→10:33:27Z。
 - **2026-12-21（UTC），`26ea6c5`（交接：期望的哈希补零，和 `e174cbc` 同一次推送）在 GitHub Actions 上全绿**（第 120 次运行，
   run id 50775990839）：闸表作业 10:02:34→10:16:11Z（13 分 37 秒），`go test` 那一步 10:03:21 起、到 10:09:18，matchd 344.3 /
   battled 68.7 / botworker 23.1 / taskqueue 18.8 秒；`-race` 到 10:10:59，worms 9.8 / battled 65.9 / taskqueue 19.4 / botworker 19.4 秒；
@@ -2785,6 +2800,23 @@ botworker 没有 HTTP 口（它是个干活的进程，看护看进程就行）�
 `go vet` 四个包 0（§6 第 34 条）。
 给出去之后到进程真的去听之前还有一段空档，别的进程理论上能抢 —— 这一点谁都挡不住，只管住我们自己不和自己撞。
 跳过的：WSL 里没有 Go，没法在 Linux 内核上本机复现；第 92 次运行（`611e26f`，改之前）要是再红在同一个地方就是这个毛病。
+第 119 次运行就是这段空档咬的（room 4 `bind: address already in use`），解法见下一段。
+
+**房间的端口让内核挑**（2026-12-21，`2045d9d`；`hosts/roomd/main.go` 的 `-addr-file`、`hosts/matchd/main.go` 的
+`awaitAddr`）：上一段那个空档对**子进程**去听的端口是能消掉的 —— 让子进程自己听 `:0`，把内核挑的号报给父进程。
+roomd 多一个 `-addr-file <文件>`：`wire.Listen` 之后把 `ln.Addr()` 写进去，先写 `<文件>.tmp` 再 `os.Rename` 过来（读的一方
+不会读到半个地址；文件一出现就是在听的）。matchd `-room-ports` 默认 `0`：每开一局 `-listen 127.0.0.1:0 -addr-file
+<工作目录>/room-N/addr`，`awaitAddr` 每 20 ms 读一次文件（10 秒；roomd 先退了也等到期限），再照旧拨到通为止，
+才把地址放进 `Assignment.Addr`、打 `match    room N on …`。基数非零（`-room-ports 7840` 这种）还是老的"往上加一"。
+**中途抓到的**：第一版 `port := nextPort.Add(1) - 1` 把基数 0 也当数用 —— 第 2 个房间听 `:1`、第 3 个 `:2`，Windows 上普通
+用户也听得上，所以本机全绿、没有一处报错；是 `TestMatchdRoomsListenOnKernelPorts` 改成按"端口不小于 1024"核对之后红的
+（Linux 上这两局会 `never opened`，但那是另一种红法）。现在 `portBase` 是 0 就每个房间都听 `:0`。测试：
+`TestRoomdWritesTheAddressItListensOn`（自己 `go build` roomd、`-listen 127.0.0.1:0 -addr-file`，核对文件里的地址 =
+日志 `listen` 那行、端口不是 0、拨得通；先红在 roomd 不认 `-addr-file`）、`TestMatchdRoomsListenOnKernelPorts`（两局
+真打：几局的地址两两不同、同一局的人拿到同一个、端口 ≥ 1024、matchd 的 `on` 行和 roomd 的 `listen` 行都是它；先红在
+`room 1 never opened 127.0.0.1:0`）。`newChainTicks` / 收场那条测试 / 闸表的 `start_matchd` 都改走默认（`-room-ports` 不再传）。
+**没做的**：battled 的 game / control 端口（`battle_test.go` 的 `battlePorts`、botworker 起 battled 的地方）和 gated / apid /
+matchd 自己的 HTTP 端口（测试先 `freePort` 再监听，窗口小但同类）还是老拿法；闸表本机没跑（CI 第 122 次跑）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
@@ -3257,8 +3289,10 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     用 `testutil.FreePort`（给过的号记着、再发回来就不要）。Windows 上复现不出来（这里的内核不连着发同一个号），
     所以别拿本机绿当证据；靠内核的事要像 `TestFreePortRefusesARepeatedOffer` 那样把内核换成假的来验。
     用了它也还会撞（第 119 次运行）：给出去的号在 roomd 去听之前被别的连接（同一测试里几十个客户端的临时端口）
-    当源端口占了，`bind: address already in use`。真正的解法是让 roomd / battled 自己听 `:0` 再把端口报出来，还没做；
-    见到 `never opened` + `address already in use` 先当这个处理，不是被测的东西坏了。
+    当源端口占了，`bind: address already in use`。真正的解法是让 roomd / battled 自己听 `:0` 再把端口报出来 ——
+    **roomd 这一半 2026-12-21 做了**（`-addr-file`，matchd `-room-ports 0` 默认；见 §5「房间的端口让内核挑」），
+    battled 的 game / control 和各服务的 HTTP 端口还没；见到 `never opened` + `address already in use` 先当这个处理，
+    不是被测的东西坏了。
 
 ## 7. 和用户合作的方式
 
