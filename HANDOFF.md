@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**商城目录接口 + 开发窗口里能看能买**（`11357c4`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端读商城目录、买东西**（`ba80f4b`）：
+   `GateClient.Catalog(session)`（`GET /v1/catalog` → `CatalogItem[]`）和 `GateClient.Buy(session, id, key)`（带 `Idempotency-Key`
+   的 `POST /v1/cosmetic/buy?id=…` → `Wallet`；402 / 409 / 404 是 `GateRefusedException`）；冒烟 `NetBridgeSmoke -api` 打完之后
+   打目录、买第一件还没有的。替身 apid 那条（CI 的 Windows 列）先红在 "did not print client   catalog 2 items"，绿后期望四行
+   新输出和第 5 / 6 次请求的路径；真 apid + PG 那条（本机）`catalog 5 items`、`bought grave_cross refused: 402`；变异
+   `target/hv/mut-csharp-shop.py` 五条全红。场景里的商店界面还没画。再前面是 **商城目录接口 + 开发窗口里能看能买**（`11357c4`）：
    apid 多了 `GET /v1/catalog`（一件一行 `id price owned`，按 id 排序）；roomnet 多了只用 std 的 `catalog()` / `buy()`
    （`request()` 多一个加请求头的参数，`Idempotency-Key` 从这里走；被拒和 `duplicate` 都是带原文的错）；sim-dev 多了
    `--shop --name`（目录打在控制台上）和 `--buy ID --name`（买一件、打买完的钱包），不开窗口、不打局，和 `--match` /
@@ -2060,6 +2065,23 @@ sim-dev 多了 `--shop --name`（抬头：地址、几件、手上的金币；�
 `grave_cross` 402 → `nope` 404 → 中文目录里 `hat_party  200 金币  已拥有`；apid 日志 `cosmetic player=1 id=hat_party`。
 跳过的：没有自动化测试盖 `shop::run`（要网络；sim-dev 不在 CI 里）；没有"装备"的概念（买了只是拥有，戴上是 M6 的 UI）；
 窗口里没有商店界面（minifb 没有字体）；Unity 的商店界面还没读这个接口；没做变异跑（这一刀的闸是那三条先红后绿）。
+
+**C# 客户端读商城目录、买东西**（2026-12-21，`ba80f4b`，`unity/Assets/BoomSquad/GateClient.cs`（`CatalogItem` / `Wallet` /
+`Catalog` / `Buy`，`Post` 多一个带 `Idempotency-Key` 的重载）、`unity/Tests/NetBridgeSmoke.cs`（`-api` 的最后看目录、买一件）、
+`hosts/matchd/csharp_test.go`、`README.md`「Unity 场景里的壳」「战绩」）：Unity 那一半接上商城的两条 HTTP。`Catalog` 严格解析
+三列（不是三列、价钱不是数、第三栏不是 0 / 1 都是 `WireException`）；`Buy` 带会话和幂等键（键为空在**发请求之前**就
+`ArgumentException`），回答里没有 `coins` / `gems` 行是 `WireException`，非 200 是 `GateRefusedException`（apid 的原话在里头）。
+冒烟 `-api` 在战绩 / 录像之后：`client   catalog N items`、一件一行 `client   catalog   <id> <price> owned|-`，然后买目录里
+第一件还没有的（键 `smoke-<player>-<ticks>`），打 `client   bought <id> coins=N gems=M` 或 `refused: …`。替身 apid 那条测试
+（`TestCSharpClientListsMatchesAndFetchesAReplay`，CI 的 Windows 列）：替身多认 `GET /v1/catalog`（两件，一件已拥有）和带键的
+`POST /v1/cosmetic/buy`（没键 400；买 `grave_cross` 回 `coins 140 / gems 20`，别的 409），期望 `catalog 2 items`、两行目录、
+`bought grave_cross coins=140 gems=20`，第 5 / 6 次请求是 `/v1/catalog` 和 `POST /v1/cosmetic/buy?id=grave_cross`；先红在
+"did not print client   catalog 2 items"（17 秒），绿 12.6 秒。真 apid + PG 那条（本机，`TestCSharpClientFetchesTheReplayApidHas`）
+多了 `catalog 5 items` 和 `bought grave_cross refused: 402`（新账号 40 金币），14.0 秒绿；`TestUnityShellCompiles` 绿。
+变异 `target/hv/mut-csharp-shop.py` 五条全红（键的头改名 → 替身 400、目录读成 `/v1/cosmetics` → 404、`owned` 永远 false、
+冒烟把 owned 打成 `-`、钱包两栏对调）；第一版里两条写得不对（删掉整句让 `try` 变成 `if` 的身体 → 编译错，算"红得不对"），
+改成改名字。跳过的：回答里没有钱包行 / `duplicate` 那条 C# 路径没有测试（替身不回那种回答）；场景里的商店界面没画
+（要 Unity 编辑器）；真 apid 那条买成的路只在 sim-dev 那一刀验过（C# 这边新账号只能是 402）。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
