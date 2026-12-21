@@ -6,7 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**排到了席位却不来的人**（`06a3e9c`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 客户端问战绩、拿录像**（`e45b81f`）：
+   `GateClient.Profile / Matches / FetchReplay` 三条带会话的 GET，冒烟 `-api` 打完之后问一遍 —— 先等到这一局 settled 再读战绩
+   （反过来会赶在结算入库之前、数出 0 局）；替身 apid 的那条 CI 的 Windows 列跑、真 apid + PG 的那条只在本机跑；变异两条全红。
+   **排到了席位却不来的人**（`06a3e9c`）：
    `waitReady` 等满一个 `-abandon-after` 就把还没准备好的席位交给 bot（`OnAbandoned` 多一个 `started`，开局前的 bot
    不带 `--resume`、坐下说 `Ready`）；原来要陪他等满两分钟再作废。先红后绿，变异 `target/hv/mut-noshow.py` 六条全红；
    battled 那边的同一条端到端（`c079c5e`）。
@@ -38,7 +41,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -502,6 +505,10 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`1e29355`（排到了席位却不来的人 + 交接）在 GitHub Actions 上全绿**（7 个作业，第 99 次
+  运行，run id 50710133084）：闸表作业 01:50:47→02:02:43Z（11 分 56 秒）；`go test` 那一步 matchd 248.3 / battled 71.0 /
+  botworker 29.4 / taskqueue 18.4 秒；`-race` 那一步 worms 9.4 / battled 66.2 / taskqueue 19.4 / botworker 20.7 秒，没有报告；
+  Windows 列 01:50:41→01:53:34Z、Apple 92 秒、wasm 40 秒、Linux 121 秒、fmt + clippy 22 秒、矩阵 2 秒。
 - **2026-12-21（UTC），`c7cc546`（录像目录的留量 `-record-keep` + 交接）在 GitHub Actions 上全绿**（7 个作业，第 98 次
   运行）：闸表作业 01:11:46→01:23:10Z（11 分 24 秒）；`go test` 那一步 matchd 222.2 / battled 70.7 / botworker 28.4 /
   taskqueue 18.2 秒；`-race` 那一步 worms 9.3 / battled 66.5 / taskqueue 19.5 / botworker 24.8 秒，没有报告；Windows 列
@@ -1965,6 +1972,21 @@ CI 第 82 次运行 matchd 整包 174.3 秒绿，比第 81 次多 24 秒、和�
 跳过的：第二个 Ctrl-C 没有专门测试（Windows 上发不了，CI 的 Linux 才能跑）；`-queue` 共用一条队时的收场没试过；
 ~~`-battle` 模式下 matchd 退出对 battled 里的局没有影响这件事没有单独测试~~（2026-12-21 `e1114c3`：
 `TestMatchdLeavingDoesNotTouchARoomBattledIsRunning`，见下面「matchd 退了不碰 battled 的局」）。顺手把 `battle.go` 的 CRLF 换成了 LF（gofmt 之前一直报它）。
+
+**C# 客户端问战绩、拿录像**（2026-12-21，`e45b81f`，`unity/Assets/BoomSquad/GateClient.cs` / `OnlineSession.cs`、
+`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：roomcli 会做的三件事 C# 客户端也有了 —— `GateClient.Profile`
+（`GET /v1/profile`）、`Matches`（`GET /v1/matches?limit=N`，九栏按位置解析、玩家一栏按逗号拆）、`FetchReplay`
+（`GET /v1/replay?battle=ID`，字节原样，404 带 apid 的原话），都带 `Authorization: Session <hex>`；`GateClient.ForApi` 给只问
+apid 的客户端；`OnlineSession.Who` 留着登录成了谁（之前登录结果只是 `Begin` 的局部变量）。冒烟多一个 `-api http://…`：
+打完之后问一遍，每个答案一行 `client   …`。**顺序是先 matches（问到不再是 running，最多 10 秒）、再 profile、再录像** ——
+第一版先问战绩，七条 C# 测试合在一起跑就红在 `profile mmr=1000 games=0`、而紧接着的 matches 已经 settled：战绩数的是结算过
+的局，先问会赶在结算入库之前。先红（`netsmoke: unknown flag -api`，退出码 2）后绿：`TestCSharpClientListsMatchesAndFetchesAReplay`
+（apid 的替身：只认带会话的 GET，核对四行输出和四条路径的顺序；11.0 秒）和 `TestCSharpClientFetchesTheReplayApidHas`
+（真 apid + PG + 录像目录：录像的字节数和 battled 落盘的一样、和 bot 打的一局局数记 1 而等级分不动；12.7 秒），各连跑 3 遍绿。
+变异 `target/hv/mut-csharp-api.py` 两条全红（战绩行 status / result 对调 → "did not print"；会话头不带 `Session ` → 替身 401 →
+"refused"）。**CI 上的分布**：Windows 列（有 csc、没有 PG）跑替身那一条；真 apid 那一条在 CI 上跳过、只在本机跑（闸表作业是
+Ubuntu、没有 csc）。跳过的：真 apid 的 401 / 403（会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 录像的
+UI 没画（`GateClient` 有了，壳还没有个人页）；没有 csc 的机器上两条都跳过。
 
 **matchd 退了不碰 battled 的局**（2026-12-21，`hosts/matchd/battle_shutdown_test.go`）：`-battle` 开出去的局不归 matchd 的
 收场管 —— 这件事原来只有 `shutdown.go` 顶上的一段注释。现在有一条端到端：gated + apid（PG）+ 真 battled + `matchd -battle`，

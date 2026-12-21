@@ -466,6 +466,14 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 的矩形，`Pump` 每次清空重填；矩形问 sim 自己，`Match.CarvedRect(i)`）和 `TerrainDirty`（装过快照
 之后置上，整张地形要重画，渲染层画完清掉）。
 
+打完之后问战绩、拿录像（2026-12-21 起）：`GateClient` 多了三条带会话的 GET —— `Profile`（等级分 / 局数 / 胜场）、
+`Matches`（最近的局，一行一局：`battle <id> <status> <result> <seat> <players> <started> <ended> <end_tick>`）、
+`FetchReplay`（`.wrpl` 的字节原样；不是自己的局 apid 回 404，这里是 `GateRefusedException`、apid 的原话在里头）；
+`GateClient.ForApi(api)` 给只问 apid 的客户端，`OnlineSession.Who` 是登录成的账号 + 会话。冒烟多一个
+`-api http://127.0.0.1:7960`：收场之后问一遍，每个答案一行 `client   profile … / matches … / replay …`。
+**先等到这一局 settled（`Matches` 问到第一行不再是 running，最多 10 秒）再读 `Profile`** —— 局数数的是结算过的局，
+先问会赶在结算入库之前。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -498,7 +506,10 @@ dirty，`no-carved-record` / `carved-dirty-never` 两条变异红（`target/hv/m
 CS1061、把 `WormView` 当坐标传 → CS1503，四条红。不挡主线程的 Begin：重连那一局走的是 `-begin async`，
 `TestCSharpAsyncBeginFailureIsReported` 对着一个没人听的 gate 要求几秒内以退出码 2 结束（不是等到 60 秒的
 Idle 兜底）；不起那条线程、吞掉后台线程上的异常两条变异红（`target/hv/mut-csharp.py`）—— 都是 State 停在
-Idle、60 秒的兜底把它判成"卡住"。
+Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpClientListsMatchesAndFetchesAReplay`（apid 的替身，
+只认带会话的 GET，核对四行输出和四条路径的顺序；CI 的 Windows 列跑得到）和 `TestCSharpClientFetchesTheReplayApidHas`
+（真 apid + PG + 录像目录，录像的字节数和 battled 落盘的一样；CI 跑不到 —— Windows 列没有库、闸表作业没有 csc ——
+只在本机跑）；变异 `target/hv/mut-csharp-api.py` 两条红（战绩两栏对调、会话头不带前缀）。
 
 没验的：**这三个 MonoBehaviour 文件没有在 Unity 编辑器里编过、跑过**（本机没有 Unity）：替身的签名是
 照手册手写的，我要是把 Unity 的签名也记错了，替身和代码会一起错、检查照样绿；画面（地形上下翻得对不对、
@@ -506,7 +517,8 @@ Idle、60 秒的兜底把它判成"卡住"。
 （对象销毁时后台线程还在排队，它会继续把房间连上，到进程退出为止）；`State` 上的 `volatile` 去掉测不出
 （竞态）；`TerrainPainter` 在主线程上读地形（第一帧和重连后是整张图，其余每帧只有挖掉的
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
-Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）。
+Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
+（会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）。
 
 ## 投机与回滚
 
@@ -2240,7 +2252,8 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 多出的五行；`svc/econ` 的 `TestMatchesListsAPlayersBattles`（PG：顺序、席位、中止的和还在打的都在、limit、没打过的人为空）；
 端到端 `TestSettlementReachesTheDatabase` 打完一局后用新会话问战绩，第一行就是那一局（要 PG）。变异
 `target/hv/mut-matches.py` 六条全红（胜负算反、不看 limit、顺序倒了、默认 limit 错、SQL 排序反、按玩家找的条件错）。
-C# 客户端还没有个人页，这一条没加到 `GateClient`。
+C# 客户端 2026-12-21 起有了这三条的调用（`GateClient.Profile / Matches / FetchReplay`，冒烟 `NetBridgeSmoke -api`
+打完之后问一遍；见上面「Unity 场景里的壳」），场景里显示战绩、局数、录像的个人页还没画。
 
 **录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
 `.wrpl`（`sim-dev --replay`、`roomcli -replay` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
