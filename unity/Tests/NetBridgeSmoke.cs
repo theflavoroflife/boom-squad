@@ -361,9 +361,11 @@ internal static class NetBridgeSmoke
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (player.Step()) { }
-            // carved = 放的这一路数到的 TerrainCarved：要和联机打同一局时数到的一样多（Go 测试比）。
-            Console.WriteLine("client   replay {0} ticks={1} frames={2} carved={3} hash=0x{4:x16} winner={5} verified={6} ({7:F1}s)",
+            // carved = 放的这一路数到的 TerrainCarved：要和联机打同一局时数到的一样多（Go 测试比）；content = 内容块的字节数
+            // （自定义规则的录像才有，默认内容是 0）。
+            Console.WriteLine("client   replay {0} ticks={1} frames={2} carved={3} content={4} hash=0x{5:x16} winner={6} verified={7} ({8:F1}s)",
                 System.IO.Path.GetFileName(path), player.Replay.Ticks, player.Replay.Frames, player.CarvedTotal,
+                player.Replay.Content == null ? 0 : player.Replay.Content.Length,
                 player.Match.StateHash(), player.Winner, player.Verified, clock.Elapsed.TotalSeconds);
             return player.Verified ? 0 : 1;
         }

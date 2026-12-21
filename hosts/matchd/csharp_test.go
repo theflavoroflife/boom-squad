@@ -397,7 +397,10 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 		"-listen", host(gate))
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 	records := filepath.Join(c.dir, "records")
-	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
+	// 自定义规则（`rules-example.txt`：海绵火箭筒、摔伤、击退）→ 录像是容器版本 3 **带内容块**（默认内容的录像只有
+	// 帧和"戴着什么"）：C# 要把内容块从"戴着什么"前面切出来、用同一份内容开局，放到同一个哈希。
+	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records,
+		"-rules", filepath.Join("..", "..", "content", "rules-example.txt"))
 	match := "http://" + freePort(t)
 	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token, "-api", c.api,
 		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0",
@@ -467,6 +470,29 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	if format := binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]); format != simhost.ReplayFormatWithWorn {
 		t.Fatalf("%s says container format %d, want %d", recording, format, simhost.ReplayFormatWithWorn)
 	}
+	// 问本地那份 wasm：一份 frames 帧的录像多长、内容块多大 —— 文件要刚好是"帧 + 内容块 + 戴着什么"。
+	ctxSize, cancelSize := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelSize()
+	mod, err := simhost.Load(ctxSize, simhost.DefaultWasmPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mod.Close(ctxSize)
+	in, err := mod.Instance(ctxSize, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	frames := binary.LittleEndian.Uint32(file[12:])
+	wornLen := int(binary.LittleEndian.Uint16(file[simhost.ReplayWornLenOffset:]))
+	fileSize := int(in.ReplayFileSize(frames)) // 头部 + 帧
+	if want := fileSize + int(mod.Sizes().Content) + wornLen; len(file) != want {
+		t.Fatalf("%s is %d bytes, want %d (frames + %d-byte content + %d-byte worn block)", recording, len(file), want,
+			mod.Sizes().Content, wornLen)
+	}
+	if want := fmt.Sprintf("content=%d ", mod.Sizes().Content); !strings.Contains(out, want) {
+		t.Fatalf("the C# client did not print %q while playing %s (it must cut the content block out):\n%s", want, recording, out)
+	}
 	for _, want := range []string{"client   replay   seat 0 wears hat_party,grave_cross", "client   replay   seat 1 wears -"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
@@ -487,6 +513,45 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 		t.Fatalf("NetBridgeSmoke on a tampered recording: want exit code 1 (its own assertion), got %v:\n%s", err, out)
 	} else if !strings.Contains(string(out), "verified=False") {
 		t.Fatalf("the tampered recording was not reported as unverified:\n%s", out)
+	}
+	// 四条拒收（`Replay.Parse` 的判据；块的格式在 Go / Rust 那边逐条测过，这里只验 C# 读回来也是拒）：截了尾
+	// （版本 1 的文件少 7 字节）、头部说的帧数多一帧、帧的 tick 乱了序、"戴着什么"的块坏了（席位数写成 9）。
+	// 都是退出 1 + 一行 `client   FAIL`。
+	header, frame := 128, int(mod.Sizes().InputFrame)
+	plain := append([]byte(nil), file[:fileSize]...) // 只留头部 + 帧，当成版本 1
+	binary.LittleEndian.PutUint16(plain[simhost.ReplayFormatOffset:], simhost.ReplayFormatPlain)
+	truncated := plain[:len(plain)-7]
+	frameCount := append([]byte(nil), file...)
+	binary.LittleEndian.PutUint32(frameCount[12:], frames+1)
+	outOfOrder := append([]byte(nil), file...)
+	if t0 := binary.LittleEndian.Uint32(outOfOrder[header:]); t0 > 0 {
+		binary.LittleEndian.PutUint32(outOfOrder[header+frame:], t0-1) // 第 1 帧排到第 0 帧前面
+	} else {
+		binary.LittleEndian.PutUint32(outOfOrder[header:], binary.LittleEndian.Uint32(outOfOrder[header+frame:])+1)
+	}
+	wornBad := append([]byte(nil), file...)
+	wornBad[len(wornBad)-wornLen] = 9
+	for _, bad := range []struct {
+		name, want string
+		data       []byte
+	}{
+		{"truncated", "not a multiple of", truncated},
+		{"frame-count", "frames, its header says", frameCount},
+		{"ticks-out-of-order", "before frame", outOfOrder},
+		{"worn-block", "worn block does not parse", wornBad},
+	} {
+		path := filepath.Join(c.dir, bad.name+".wrpl")
+		if err := os.WriteFile(path, bad.data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, exe, "-play-replay", path).CombinedOutput()
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
+			t.Fatalf("NetBridgeSmoke on the %s recording: want exit code 1, got %v:\n%s", bad.name, err, out)
+		} else if !strings.Contains(string(out), "client   FAIL") || !strings.Contains(string(out), bad.want) {
+			t.Fatalf("the %s recording was not refused with %q:\n%s", bad.name, bad.want, out)
+		}
 	}
 }
 

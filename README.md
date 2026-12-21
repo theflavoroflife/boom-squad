@@ -496,7 +496,8 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 同一个形状，`TerrainPainter` 两条路都能喂）、`CarvedTotal` 是一共几块；`Winner` 是 `GameOver` 事件带的队伍（没走到就是 -1），
 放完（`Done`）之后 `Verified` 说终局哈希等不等于头部记的 —— 对不上的录像不能当证据看。冒烟
 `NetBridgeSmoke -play-replay recording.wrpl` 不登录、不排队，放到尾打一行
-`client   replay … ticks= frames= carved= hash= winner= verified=`（版本 3 的录像在放之前先一席一行
+`client   replay … ticks= frames= carved= content= hash= winner= verified=`（`content=` 是内容块的字节数，自定义规则的
+录像才有、默认内容是 0；版本 3 的录像在放之前先一席一行
 `client   replay   seat 0 wears hat_party,grave_cross`，没戴 `-`），退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
 
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
@@ -550,7 +551,12 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 `<battle>.wrpl` 录下来；替身 apid 说他戴着 `hat_party` / `grave_cross`，录下来的就是容器版本 3），同一个冒烟再把它
 放到尾：终局哈希和头部记的一样、verified=True，放之前打出 `client   replay   seat 0 wears hat_party,grave_cross` / `seat 1 wears -`，
 放出来数到的 `TerrainCarved`（摘要那一行多一个 `carved=`）和联机打同一局时数到的一样多（先红：那一行原来没有这个数）；
-把头部的期望哈希翻一位再放，退出 1、`verified=False`（CI 的 Windows 列跑得到，不用 PG）；变异
+把头部的期望哈希翻一位再放，退出 1、`verified=False`。同一局用的是自定义规则（battled `-rules content/rules-example.txt`），
+录下来的是版本 3 **带内容块**（文件长度 = 头部 + 帧 + 320 字节的内容 + "戴着什么"，Go 这边拿 wasm 问出来的数核对的）：
+C# 把内容块从"戴着什么"前面切出来、用同一份内容开局，放到同一个哈希，摘要说 `content=320`（先红：没有这个数）。
+四条拒收（2026-12-21）：截了尾（当成版本 1 的文件少 7 字节 → `not a multiple of`）、头部帧数多一帧（`frames, its header says`）、
+帧的 tick 乱了序（`before frame`）、"戴着什么"的块坏了（席位数 9 → `worn block does not parse`），都是退出 1 + 一行
+`client   FAIL`（CI 的 Windows 列跑得到，不用 PG）；变异
 `target/hv/mut-csharp-replay.py` 三条红（帧晚一个 tick 喂、地图种子读错偏移、不核对终局哈希）。装饰物的一条：
 `TestCSharpSmokeNamesTheHats` —— `NetBridgeSmoke -hats hat_party,grave_cross,skin_gold,crown` 不联机，打
 `client   hats   hat_party hat 0` / `grave_cross cross 2` / `skin_gold ring 2` / `crown dot 1`，再把一张乱序的名册
@@ -565,8 +571,8 @@ Idle、60 秒的兜底把它判成"卡住"。问战绩的两条：`TestCSharpCli
 那几块）；`Shader.Find` 在编辑器里找得到 `Unlit/Texture` / `Unlit/Color`，打包要进 Always Included
 Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawer-projectile-raw-q16` 绿）；真 apid 的 401 / 403
 （会话过期）和"拿别人的局"的 404 只靠替身和变异盖着；场景里显示战绩 / 局数 / 录像的个人页还没画（调用有了，壳没有）；
-放录像这边：带自定义内容（头部 u16 = 2）的录像没造过一份来放（版本 3 的那份带的是默认内容），`Replay.Parse` 的几条拒绝
-（截了尾、帧数不符、tick 乱序、"戴着什么"的块坏了）没有逐条测（块的判据在 Go / Rust 那边逐条测过）。场景里
+放录像这边：版本 2（只有内容块、没有"戴着什么"）的录像没造过一份来放（现在放的是版本 3 带内容块的那份，切法一样、
+只是少一块）；四条拒收只验了退出码和那一句话（每条一种坏法，没有穷举）。场景里
 "看录像"的入口（`replayFile`，2026-12-21）只编过：按真实时间攒 tick 那几行（480 Hz 下一帧 8 步、卡过之后不追）
 没跑过，放出来的画面没看过。场景里的装饰物（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的
 颜色好不好看，都没看过。
