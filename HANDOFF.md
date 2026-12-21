@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座里两个人共用一个键盘**（`221f43e）：`BoomSquadRunner` 勾 `hotSeatTwoHumans` 就不起 bot、
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 壳里的商城面板**（`0778299`）：`ShopPanel`（不靠 Unity 的普通类）`OpenAsync(gate, api, name)` =
+   登录 + 钱包（新的 `GateClient.Wallet`）+ 目录 + 戴着的一览，四次请求都在线程池上、主线程只看 `Busy` / `State`；`BuyAsync` /
+   `WearAsync`，被拒（402 / 409）留在 `Error` 里、面板还是 Ready，只有打不开才是 Failed；`BoomSquadRunner` 按 Tab 开 / 关，右上角一块
+   OnGUI（只编过）。冒烟 `-shop 1 -gate … -api … -name shopper`（真 gated + 替身 apid），`TestCSharpShopPanelOpensBuysAndWears`
+   先红（`unknown flag -shop`）后绿；apid 不在家那一遍退出 2。编辑器里没点过（本机没 Unity）。
+   再前面是 **热座里两个人共用一个键盘**（`221f43e`）：`BoomSquadRunner` 勾 `hotSeatTwoHumans` 就不起 bot、
    也不替对手结束回合，轮到谁同一套按键就是谁的（`Seat.Poll(Local, 轮到的那一方, …)`）；冒烟 `-hotseat 7 -two-humans 1`（席位 1 的键盘帧
    一行 `keys seat 1 …`），`TestCSharpHotSeatTwoHumansShareTheKeyboard` 先红后绿。编辑器里没两个人按过（本机没 Unity）。
    再前面是 **放录像能拖进度条**（`3a91b78`）：
@@ -47,7 +52,8 @@
    `(opponent's turn, passed automatically)`。冒烟 `-hotseat 7 -autopass 60`：`TestCSharpHotSeatPassesTheOpponentsTurn` 先红后绿
    （正好两次、都是席位 1；第一次之后 60 tick 本地拿回回合、第二次在本地回车之后 119 tick；键盘的帧还是 19 帧；收场
    `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`，不替的时候是 `ticks=2207`）。编辑器里没按过（本机没 Unity）。
-   CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
+   CI 第 127 次（`ba0b4b0`，线程上想那刀的交接）**全绿**（闸表 14 分 07 秒、45 条，bot-noise 8,441 tick；Windows 列 4 分 48 秒，
+   线程上想的那条 C# 测试过了；§3）。CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
    C# 桥那一步过了；§3）。CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
    BotSeat.cs 里，冒烟脚本不编它；`08dc32c` 修），其余六列绿（闸表 13 分 32 秒、45 条，bot-noise 8,147 tick；§3）。
    CI 第 124 次（`982c71a`，battled 端口那刀的交接）**全绿**（闸表 14 分 6 秒、45 条，bot-noise 8,423 tick；Windows 列 4 分 35 秒；§3）。
@@ -207,7 +213,7 @@
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
 和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
-（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）全绿（见 §3）。2026-12-21，见 §5）。
+（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -671,6 +677,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`ba0b4b0`（交接：bot 想的一步放到线程上，和 `2f0d3c5` 同一次推送）在 GitHub Actions 上全绿**（第 127 次运行，
+  run id 50832754597）：闸表作业 15:21:08→15:35:15Z（14 分 07 秒），`go test` 那一步 15:21:48 起、到 15:28:14，matchd 365.4 /
+  battled 72.1 / botworker 23.7 / taskqueue 19.0 秒；`-race` 到 15:30:00，worms 10.3 / battled 69.7 / taskqueue 19.4 / botworker 20.0 秒；
+  apid 的变异 14 条红 15:30:00→15:30:14；闸表 45 条 15:30:18→15:35:11Z（4 分 53 秒），第 45 条 `bot-noise`：8,441 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0xd65368cc86fbfe73` ≠ 稳态 `0x3da86366aa063e5b`、重放 OK；lint 22 秒，Apple 15:21:04→15:22:41Z
+  （1 分 37 秒），Windows 15:21:04→15:25:52Z（4 分 48 秒，`TestCSharpThreadedBotSeatPlaysTheSameGame` 在里面），Linux 2 分 10 秒，
+  wasm 33 秒，矩阵 12 格 15:26:00→15:26:03Z。
 - **2026-12-21（UTC），`f4eb906`（交接：HTTP 端口也让内核挑，和 `b2ac5fb` / `08dc32c` 同一次推送）在 GitHub Actions 上全绿**（第 126 次运行，
   run id 50824864521）：闸表作业 14:41:23→14:54:58Z（13 分 35 秒），`go test` 那一步 14:41:59 起、到 14:48:13，matchd 354.2 /
   battled 68.7 / botworker 18.8 / taskqueue 18.5 秒（`TestHTTPHostsListenOnPortsTheKernelChose` 在里面；Linux 上 gated / apid / matchd
@@ -3023,6 +3036,24 @@ Linux / wasm 列等 CI 第 127 次。
 验了的：`TestCSharpHotSeatTwoHumansShareTheKeyboard` 先红在 `unknown flag -two-humans`（退出码 2），绿时有席位 1 的键盘帧、没有
 `auto-pass`、帧数 = 席位 0 的 19 + 席位 1 的 1；热座另外三条 + `TestUnityShellCompiles` 绿。跳过的：没在编辑器里两个人按过（本机没
 Unity）；不钉哈希（按键表是给席位 0 的回合写的，对手的回合里它按出来的东西没有第二份实现可以对）。
+
+**Unity 壳里的商城面板**（2026-12-21，`0778299`；`unity/Assets/BoomSquad/ShopPanel.cs`（新）/ `GateClient.cs` / `BoomSquadRunner.cs`、
+`unity/Tests/NetBridgeSmoke.cs` / `UnityEngineStub.cs`、`hosts/matchd/csharp_test.go`）：商城的 HTTP 那几条 C# 早有了（`Catalog / Buy /
+Worn / Wear`，冒烟打完之后问一遍），场景里没有入口。`ShopPanel` 是不靠 Unity 的普通类（OnGUI 只读它的属性）：`OpenAsync(gate, api, name)`
+在线程池上登录、拿钱包、目录、戴着的一览，`State` 走 Idle → Loading → Ready / Failed，`Busy` 说有没有请求在路上；`BuyAsync(id)` 每次一个
+新的 `Idempotency-Key`（面板不替玩家重发，所以不做"同一个键"的重试），买成之后目录再拿一遍（那件 owned）；`WearAsync(id)` 回戴上之后的
+一览；**被拒不等于失败**：买 / 戴抛出来的（`GateRefusedException` 402 / 409、`WireException`）都放进 `Error`、面板还是 Ready，只有打开那
+一次抛出来才是 Failed；每次落地 `Revision` 加一（`Revision++` 在 `inFlight--` 之前：看的人先看到新数再看到不忙）。`GateClient.Wallet(session)`
+是 `GET /v1/wallet`，`coins N\ngems M` 和 `Buy` 回的那份抽成 `ParseWallet(body, what)` 共用。Unity 那边：`shopKey`（默认 Tab）`ToggleShop()`，
+`DrawShop()` 一件一行、已有的 `wear` / 没有的 `buy`（`Busy` 时按钮不画、不响应），被拒的话在最下面一行；`Revision` 变了控制台记一行
+`shop     items=3 coins=1000 gems=20 worn=hat_party`；关面板 / 卸场景 `Dispose` 等在飞的那一次落地（和 `BotSeat` 一样）。冒烟 `-shop 1`：
+先买最贵、还没有的那件（crown 5000 > 1000 → `refused: 402`，面板必须还是 Ready，不然 `client   FAIL`），再买最便宜的（grave_cross，
+买成之后目录里它 owned），再戴上；写的时候 `CatalogItem` 是结构，"最便宜 / 最贵的"用 `CatalogItem?`，比不了 `!=`（按 `Id` 比）。
+验了的：`TestCSharpShopPanelOpensBuysAndWears` 先红在 `unknown flag -shop`（退出码 2），绿 10 秒 —— 真 gated（`-db memory
+-allow-dev-signin`，只要它一个，不起 matchd）+ 替身 apid，核七行输出、替身记下的顺序（钱包、目录、戴着的一览、买 crown、买 grave_cross、
+目录、戴）和 apid 不在家（`http://127.0.0.1:1`）那一遍的 `client   shop  failed …` + 退出 2；`TestUnityShellCompiles` 绿（替身加
+`KeyCode.Tab`）；真 apid 的 `/v1/wallet` 只核了对格式（`hosts/apid/main.go` 的 `wallet`：`coins %d\ngems %d`），冒烟没对真 apid 跑过。
+跳过的：面板没在编辑器里点过（本机没 Unity）；`Worn` 没和 `Buy` 之后的目录对账（买了一件不会自动戴上，和 apid 一样）；变异脚本没写。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
