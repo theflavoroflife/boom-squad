@@ -6,7 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 壳里的个人页**（`8e2012b`）：`ProfilePanel`（和商城面板共用抽出来的 `GatePanel`）= 登录 + 战绩三行 +
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**HUD**（`b745e10`）：`Hud.Read(SimMatch)` 每队活着的虫子几只、血加起来多少、轮到哪一队；Unity 壳里画在状态框
+   右边、放录像 / 热座 / 联机三路都画；冒烟 `-hotseat-bot 7` 第 1 tick / 队 1 的回合 / 收场各一行 `hud`（seed 7：`0=400/4 1=400/4 … on=0` →
+   `1=114/2 … on=1` → `0=227/3 1=0/0 … on=-`），`TestCSharpHudCountsTheLiving` 先红后绿。编辑器里没看过（本机没 Unity）。
+   再前面是 **Unity 壳里的个人页**（`8e2012b`）：`ProfilePanel`（和商城面板共用抽出来的 `GatePanel`）= 登录 + 战绩三行 +
    最近 10 局；点开一局 `LoadReplayAsync` 把录像从 apid 拿来（新开一份 `ReplayPlayer`，tick 0），`BoomSquadRunner.Update` 看到
    `page.Replay != null` 就 `TakeReplay()` 交给 `Player`（进度条 / 暂停 / 单步都在）；没有录像的一局是 404，面板上的一句话。冒烟
    `-profile 1 -gate … -api … -name csharp` 对着录过一局的替身 apid：先点一局没有的（`refused: 404`），再点第一局放到底（`verified=True`）；
@@ -57,6 +60,11 @@
    `(opponent's turn, passed automatically)`。冒烟 `-hotseat 7 -autopass 60`：`TestCSharpHotSeatPassesTheOpponentsTurn` 先红后绿
    （正好两次、都是席位 1；第一次之后 60 tick 本地拿回回合、第二次在本地回车之后 119 tick；键盘的帧还是 19 帧；收场
    `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`，不替的时候是 `ticks=2207`）。编辑器里没按过（本机没 Unity）。
+   CI 第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）（商城面板那刀的两个交接）**红在 macOS 那一格**：`aarch64-apple-darwin` 排队 15 分钟
+   没排到 runner、被平台取消（`runner` 空、没有日志；128 是 15:42:14→15:57:16Z，129 是 15:42:56→15:57:58Z，都正好 15 分 02 秒），12 格
+   矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
+   macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）。没重跑（重跑要你点头）；下一次推送自己会再排一次。
+   第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队（§3）。
    CI 第 127 次（`ba0b4b0`，线程上想那刀的交接）**全绿**（闸表 14 分 07 秒、45 条，bot-noise 8,441 tick；Windows 列 4 分 48 秒，
    线程上想的那条 C# 测试过了；§3）。CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
    C# 桥那一步过了；§3）。CI 第 125 次（`653c0a2`，热座 bot 那刀的交接）**红在 Windows 列**的 C# 桥那一步（`SimNative.cs` CS0246：`BotDecision` 在
@@ -218,7 +226,8 @@
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
 和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
-（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿（见 §3）。2026-12-21，见 §5）。
+（CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿、第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）红在 macOS 那一格
+（排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -682,6 +691,16 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`ec0efab` / `c0529ea`（交接：商城面板那刀的两个交接，只改 HANDOFF.md）在 GitHub Actions 上红**（第 128 / 129 次
+  运行，run id 50836996880 / 50837135896）：红的只有 macOS 那一格 —— `native aarch64-apple-darwin`（`macos-latest`）排队 15 分钟没排到
+  runner，被平台取消（作业记录里 `runner_name` 空、`steps` 空、日志 BlobNotFound；128 是 15:42:14→15:57:16Z，129 是 15:42:56→15:57:58Z，
+  都正好 15 分 02 秒），依赖它的 12 格矩阵 skipped。拿到 runner 的六列全绿：129 的闸表作业 15:43:02→15:57:21Z（14 分 19 秒），
+  `go test` matchd 375.4 / battled 72.6 / botworker 23.4 / taskqueue 18.3 秒，`-race` worms 10.0 / battled 71.7 / taskqueue 19.2 / botworker 21.5 秒，
+  闸表 45 条（第 45 条 `bot-noise`：8,267 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0xa29b8f42a9bdbba9` ≠ 稳态
+  `0x9db4713497f6cc0c`、重放 OK）；lint 20 秒，Windows 15:42:59→15:48:19Z（5 分 20 秒，商城面板那条 C# 测试在里面），Linux 1 分 20 秒，
+  wasm 38 秒。128 同一个样子（闸表 13 分 54 秒、Windows 5 分 33 秒）。查过的：仓库是公开的（`private: false`，macOS 不记分钟，
+  计费接口 404）；githubstatus.com 当时没有未解决的事故；两次都是 15 分 02 秒整 —— 看着是平台那边排队 15 分钟就取消，不是我们的
+  `timeout-minutes`（ci.yml 里没有）。没重跑（重跑要你点头）；第 130 次（`fa61c33`）15:52 起同样卡在 macOS 那一格排队，后面的推送自己会再排。
 - **2026-12-21（UTC），`ba0b4b0`（交接：bot 想的一步放到线程上，和 `2f0d3c5` 同一次推送）在 GitHub Actions 上全绿**（第 127 次运行，
   run id 50832754597）：闸表作业 15:21:08→15:35:15Z（14 分 07 秒），`go test` 那一步 15:21:48 起、到 15:28:14，matchd 365.4 /
   battled 72.1 / botworker 23.7 / taskqueue 19.0 秒；`-race` 到 15:30:00，worms 10.3 / battled 69.7 / taskqueue 19.4 / botworker 20.0 秒；
@@ -3075,6 +3094,18 @@ Worn / Wear`，冒烟打完之后问一遍），场景里没有入口。`ShopPan
 FormatException），要在 Go 里先登录一次拿到账号。验了的：`TestCSharpClientPlaysARecordedReplay` 多比四行（先红在 `unknown flag
 -profile`，退出码 2；绿 18 秒）；`TestCSharpShopPanelOpensBuysAndWears`（抽基类之后）和 `TestUnityShellCompiles`（替身加 `KeyCode.P`）绿。
 跳过的：没在编辑器里点过（本机没 Unity）；"联机打着的时候不给点"只在代码里，没有测试；变异脚本没写。
+
+**HUD**（2026-12-21，`b745e10`；`unity/Assets/BoomSquad/Hud.cs`（新）/ `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs`、
+`hosts/matchd/csharp_test.go`）：路线图 M6（UI）的第一块。`Hud.Read(match)` 读 `Worm(slot)`（`Alive != 0` 的按 `Team` 累加 `Hp`、数
+`Alive`）和 `AcceptsInput(team)`（轮到谁；没人能输入是 `Nobody` = 255），`TeamCapacity` 是 4（只用两队的局后两队 `0/0`）；
+`Describe()` 给冒烟、`Lines()` 给 OnGUI。Unity 那边 `Runner.Current`（`Player.Match` / `Local` / `Session.Match` 哪一个在手上），
+`OnGUI` 在状态框右边一队一行（每帧读一遍，`WormCapacity` 次读视图，便宜）。冒烟在 `BotSeatRun` 里打三行：第 1 tick、第一次
+`AcceptsInput(1)`、收场之后。写的时候踩的两脚：① 先把断言插进了热座那条测试 —— 那条冒烟**不打到底**（开火之后几百 tick 就停），
+收场没有人输，撤掉改放 `-hotseat-bot 7`（打到 GameOver、收场一行有 `winner=`）；② 正则没算上空的两队（`2=0/0 3=0/0` 夹在中间），
+`(?: \d+=\d+/\d+)*` 补上。验了的：`TestCSharpHudCountsTheLiving` 先红在 0 行 hud，绿时核开局两队血 / 虫子一样多且 `on=0`、第二行
+`on=1`、收场那一行 tick = 收场行的 ticks 且 `on=-`、输的那队 `0/0`；`TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`
+（同一个冒烟多打三行）和 `TestUnityShellCompiles` 绿。跳过的：没在编辑器里看过（本机没 Unity）；血条只是文字，没有画成条；HUD 每帧
+重读视图（没缓存）；变异脚本没写。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
