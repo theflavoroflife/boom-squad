@@ -6,7 +6,15 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 热座里 bot 想的一步放到线程上**（`2f0d3c5）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座里两个人共用一个键盘**（`221f43e）：`BoomSquadRunner` 勾 `hotSeatTwoHumans` 就不起 bot、
+   也不替对手结束回合，轮到谁同一套按键就是谁的（`Seat.Poll(Local, 轮到的那一方, …)`）；冒烟 `-hotseat 7 -two-humans 1`（席位 1 的键盘帧
+   一行 `keys seat 1 …`），`TestCSharpHotSeatTwoHumansShareTheKeyboard` 先红后绿。编辑器里没两个人按过（本机没 Unity）。
+   再前面是 **放录像能拖进度条**（`3a91b78`）：
+   `ReplayPlayer.Seek(to)` 从一份新开的局重放到 `to`（录像确定，倒回去只有这一条路；自己清空再记下挖过的块，`CarvedTotal` 重头数）；
+   Unity 里空格暂停 / 继续、`.` `,` 单步、框下面一条进度条 + 两个按钮（`OnGUI` 只记下拖到哪，`Update` 里才 `Seek`）。冒烟
+   `-play-replay FILE -seek-check 1`：放到 2/3 倒回 1/3 的哈希 = 一份新开放到 1/3 的；拖到末尾 `Verified`；拖回 0 再放到底块数一样多。
+   `TestCSharpClientPlaysARecordedReplay` 多比这三行（先红后绿）。编辑器里没拖过（本机没 Unity）。
+   再前面是 **Unity 热座里 bot 想的一步放到线程上**（`2f0d3c5`）：
    `Thinker::wants_think(&State)` / `sim_bot_wants_think` 说这一 tick 会不会去想（轮到它、这个回合的最后一步还没发出去）；C# `BotSeat.BeginThink(match)`
    要就把 `sim_bot_think` 交给线程池、立刻回来（`Thinking`），之后每帧 `Poll()`（没好 -1）；**想的时候 sim 不走** —— 停着的这一局就是线程
    看到的局面，帧的 tick 等于停着的 tick，和同步想的逐字节一样，所以不用拷快照。`BoomSquadRunner.Update` 轮不到本地席位先 `BeginThink`，
@@ -2988,6 +2996,33 @@ hash=0x88dcf6b939e1ec11 turns=7 winner=0 decisions=8` 一模一样、`on-thread=
 干净。写测试时踩的一脚：`on-thread` 和决策数先按字符串比（`"38" < "8"`），测试红在自己的比较上 —— 比数先 `Atoi`。跳过的：Runner 这条路
 只编过、没在编辑器里跑过（本机没 Unity）；变异脚本没写（新测试一条）；线程上想的异常只走 `GetResult` 抛到主线程这一条路，没造出来过；
 Linux / wasm 列等 CI 第 127 次。
+
+**放录像能拖进度条**（2026-12-21，`3a91b78`；`unity/Assets/BoomSquad/ReplayPlayer.cs` / `BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs` /
+`UnityEngineStub.cs`、`hosts/matchd/csharp_test.go`）：路线图 M3 剩下的"播放器 UI（时间轴、拖拽、逐 tick 单步）"的 Unity 那一半。
+`ReplayPlayer.Seek(uint to)`：录像确定，"倒回去"只有一条路 —— `Match.Dispose()`、新开一份 `SimMatch(spec, mapSeed, content)`、
+一路 `Step()` 到 `to`（往前拖也走同一条路，几千 tick 几毫秒）；`CarvedThisFrame` 先清空再记下 0..to 之间挖过的每一块（画画的要么
+一块一块画、要么整张重画），`CarvedTotal` 重头数，`Done` / `Winner` / `Verified` 和一路放过来的意思一样（`to == Ticks` 才 `Verified`）；
+`to > Ticks` 什么都不动、回 false；`to == Tick` 回 true 不动。Unity 那边：空格暂停 / 继续，`.` 前进一个 tick，`,` 退一个 tick；
+`OnGUI` 在状态框下面画一条 `GUI.HorizontalSlider`（拖了只把 tick 记进 `replayWant` —— `OnGUI` 一帧跑好几次，不在那里动 sim）
+和暂停 / 单步两个 `GUI.Button`，`Update` 里再 `Seek`；状态行暂停时标 `[paused]`。写的时候踩的一脚：第一版把 `CarvedThisFrame.Clear()`
+放在单步 `Step()` **之后**，刚记下的块被清掉（单步那一下地形不挖）—— 清空要放在按时间走 / 单步**之前**、`Seek` 之后不能再清。
+冒烟 `-play-replay FILE -seek-check 1`（`SeekCheck`）：放到 2/3 处、`Seek(1/3)`，哈希要和一份**新开的** `ReplayPlayer` 一路放到 1/3 的
+一样（这是"倒回去重建的局面是对的"的独立对照）；`Seek(Ticks)` 要 `Done` 且 `Verified`；`Seek(0)` 要 `Tick == 0`、`CarvedTotal == 0`，
+再放到底要 `Verified`。验了的：`TestCSharpClientPlaysARecordedReplay` 多比三行 + 块数和第一遍一样（先红在 `unknown flag -seek-check`、
+退出码 2；绿 24 秒）；`TestUnityShellCompiles` 绿（替身多了 `HorizontalSlider` / `Button` / `Period` / `Comma`）；`TestCSharpSmokeNamesTheHats` 绿。
+跳过的：进度条、按钮、暂停只在替身下编过，没在编辑器里拖过（本机没 Unity）；`Seek` 往前拖没有单独的快路（几千 tick 几毫秒，
+量过再说）；变异脚本没写。
+
+**热座里两个人共用一个键盘**（2026-12-21，`221f43e`；`unity/Assets/BoomSquad/BoomSquadRunner.cs`、`unity/Tests/NetBridgeSmoke.cs`、
+`hosts/matchd/csharp_test.go`）：路线图 M2 说的"两队本地热座"在 Unity 壳里原来只有"一个人 + bot / 替对手结束回合"，现在有真正的热座：
+`hotSeatTwoHumans`（默认不勾）勾了就不起 `BotSeat`、也不调 `AutoPass`，`Update` 里 `Seat.Poll(Local, 轮到的那一方, …)` ——
+`HotSeat` 本来就没有自己的状态（基准全取自此刻的 `Turn`），席位只是帧上的一个数，所以一套按键两个人轮着用是免费的；状态框在对手的
+回合里是 `(opponent's turn, player 2 has the keys)`。冒烟 `-hotseat 7 -two-humans 1`：同一份按键表，`onTurn = 轮不到席位 0 而席位 1 能
+输入 ? 1 : 0`，席位 1 的帧一行 `client   hotseat  tick 227  keys seat 1 Move x=1`（按键表在对手的回合里只按着 →，所以只有这一帧），
+没有 `auto-pass`，收场 `ticks=2207 frames=20 hash=0xda51f56de54c5e53 turns=4 two-humans=1`；和 `-opponent bot` / `-autopass` 互斥（退出码 2）。
+验了的：`TestCSharpHotSeatTwoHumansShareTheKeyboard` 先红在 `unknown flag -two-humans`（退出码 2），绿时有席位 1 的键盘帧、没有
+`auto-pass`、帧数 = 席位 0 的 19 + 席位 1 的 1；热座另外三条 + `TestUnityShellCompiles` 绿。跳过的：没在编辑器里两个人按过（本机没
+Unity）；不钉哈希（按键表是给席位 0 的回合写的，对手的回合里它按出来的东西没有第二份实现可以对）。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
