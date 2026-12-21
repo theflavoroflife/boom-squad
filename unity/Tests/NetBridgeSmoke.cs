@@ -11,7 +11,12 @@ using BoomSquad;
 //
 // 退出码同 roomcli：0 全绿；1 这个客户端自己的某条断言不成立；2 没跑起来，或者握手级拒绝。
 //
-// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync]
+// 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
+//
+// `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
+// `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
+// 也试着拿一次 —— 没有录像的局 apid 回 404，要打印成"被拒"而不是失败。结算和落盘在收场之后一会儿才到，问到
+// settled / 拿到为止（最多 10 秒）。
 //
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
@@ -25,7 +30,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null;
+        string gate = null, match = null, name = null, api = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -36,6 +41,7 @@ internal static class NetBridgeSmoke
                 case "-gate": gate = args[i + 1]; break;
                 case "-match": match = args[i + 1]; break;
                 case "-name": name = args[i + 1]; break;
+                case "-api": api = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -65,7 +71,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port]");
             return 2;
         }
 
@@ -130,11 +136,89 @@ internal static class NetBridgeSmoke
             }
             Console.WriteLine("client   seat {0}  {1} turns  OK  ({2:F1}s)", session.Seat, session.Room.ComparedTurns,
                 session.Elapsed.TotalSeconds);
+            if (api != null)
+                return AskApid(api, session);
             return 0;
         }
         finally
         {
             session.Dispose();
+        }
+    }
+
+    // 打完之后问 apid：战绩三行、最近的局、最近一局的录像。每个答案一行；答案解析不了（WireException）是失败（1），
+    // 被拒（GateRefusedException）是"没跑起来"那类（2）—— 和 `StartupFailure` 同一个约定。
+    static int AskApid(string api, OnlineSession session)
+    {
+        var client = GateClient.ForApi(api);
+        try
+        {
+            // 结算在收场之后一会儿才到：问到第一局不再是 running 为止（最多 10 秒）。战绩（局数、胜场）要等在
+            // 这之后问 —— 它数的是结算过的局，先问会少数刚打的这一局。
+            MatchRecord[] ms = null;
+            for (var wait = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(200))
+            {
+                ms = client.Matches(session.Who.Session, 5);
+                if ((ms.Length > 0 && ms[0].Status != "running") || wait.ElapsedMilliseconds > 10000)
+                    break;
+            }
+            if (ms.Length == 0)
+            {
+                Console.WriteLine("client   FAIL  no matches although this client just finished one");
+                return 1;
+            }
+            Console.WriteLine("client   matches {0} first={1} {2} {3}", ms.Length, ms[0].Battle, ms[0].Status, ms[0].Result);
+            Profile p = client.Profile(session.Who.Session);
+            Console.WriteLine("client   profile mmr={0} games={1} wins={2}", p.MMR, p.Games, p.Wins);
+            if (ms[0].Players.Length <= session.Seat || ms[0].Players[session.Seat] != session.Who.Player)
+            {
+                Console.WriteLine("client   FAIL  the first match lists players {0} on seat {1}, but this client is player {2}",
+                    string.Join(",", ms[0].Players), session.Seat, session.Who.Player);
+                return 1;
+            }
+            byte[] replay = WaitReplay(client, session, ms[0].Battle);
+            Console.WriteLine("client   replay {0} {1} bytes", ms[0].Battle, replay.Length);
+            // 第二局（有的话）也拿一次：没有录像的局 apid 回 404，要说成"被拒"。
+            if (ms.Length > 1)
+            {
+                try
+                {
+                    byte[] more = client.FetchReplay(session.Who.Session, ms[1].Battle);
+                    Console.WriteLine("client   replay {0} {1} bytes", ms[1].Battle, more.Length);
+                }
+                catch (GateRefusedException e)
+                {
+                    Console.WriteLine("client   replay {0} refused: {1}", ms[1].Battle, e.Message);
+                }
+            }
+            return 0;
+        }
+        catch (WireException e)
+        {
+            Console.WriteLine("client   FAIL  " + e.Message);
+            return 1;
+        }
+        catch (GateRefusedException e)
+        {
+            Console.WriteLine("client   refused: " + e.Message);
+            return 2;
+        }
+    }
+
+    // 录像在收场之后才落盘：404 就再问一会儿（最多 10 秒），别的拒绝原样抛。
+    static byte[] WaitReplay(GateClient client, OnlineSession session, string battle)
+    {
+        for (var wait = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(200))
+        {
+            try
+            {
+                return client.FetchReplay(session.Who.Session, battle);
+            }
+            catch (GateRefusedException e)
+            {
+                if (!e.Message.StartsWith("404", StringComparison.Ordinal) || wait.ElapsedMilliseconds > 10000)
+                    throw;
+            }
         }
     }
 

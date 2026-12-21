@@ -32,6 +32,8 @@ namespace BoomSquad
         volatile Phase state;
         public Phase State { get { return state; } private set { state = value; } }
         public RoomClient Room { get; private set; }
+        // 登录成了谁（账号和会话）：打完之后问战绩、拿录像要用这个会话（`GateClient.Profile` 等）。
+        public SignIn Who { get; private set; }
         // 自己坐的席位（= 队伍）。
         public byte Seat { get; private set; }
         // Failed 的原因；Running / Finished 时是 null。
@@ -87,6 +89,7 @@ namespace BoomSquad
             var client = new GateClient(gate, match);
             SignIn who = client.SignIn(name);
             if (log != null) log("signed in as \"" + name + "\": player " + who.Player);
+            Who = who;
             QueuedSeat seat = client.Queue(who.Session);
             if (log != null)
                 log("queued as player " + who.Player + ": room " + seat.Room + " seat " + seat.Seat + " at " + seat.Addr);

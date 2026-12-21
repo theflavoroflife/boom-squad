@@ -12,7 +12,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +22,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -149,6 +153,133 @@ func TestTwoCSharpClientsPlayGoldenOnBattled(t *testing.T) {
 		if strings.Contains(bl, bad) {
 			t.Errorf("battled's log says a C# client's hash reports are off:\n%s\n--- clients:\n%s\n--- battled:\n%s", bad, strings.Join(outs, "\n--- client:\n"), bl)
 		}
+	}
+}
+
+// 打完一局之后，C# 客户端自己问战绩和录像（`GateClient.Profile / Matches / FetchReplay`，apid 的三条 GET）：apid 的
+// 替身只认带会话的 GET，回两行战绩和一份录像；第二局没有录像（404），客户端要把它说成"被拒"而不是失败。
+// 顺序也是玩家会做的顺序：先等这一局结算（matches 问到不是 running），再读战绩（局数要算上刚打的这一局），再拿录像。
+//
+// 替身而不是真 apid：CI 的 Windows 列有 csc 没有 PostgreSQL，闸表作业反过来 —— 真库的那一条在下面，只在本机跑。
+func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
+	gate, match, c := csharpChain(t, "1000", "1s")
+	// 替身要知道这个玩家是谁：战绩那一行的"玩家"一栏要列他的账号（客户端会核对坐在自己席位上的是自己）。
+	// 同一个名字再登录一次拿到的是同一个账号（`-db memory` 的 gated）。
+	resp, err := http.Post(gate+"/v1/signin?platform=dev&id=csharp", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	who := regexp.MustCompile(`player (\d+)`).FindStringSubmatch(string(body))
+	if resp.StatusCode != http.StatusOK || who == nil {
+		t.Fatalf("signing in as csharp: %s %q", resp.Status, body)
+	}
+	player := who[1]
+	var mu sync.Mutex
+	var asked []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || len(r.Header.Get("Authorization")) < 8+32 ||
+			!strings.HasPrefix(r.Header.Get("Authorization"), "Session ") {
+			http.Error(w, "a session is required", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/profile":
+			fmt.Fprint(w, "mmr 1000\ngames 2\nwins 1\n")
+		case "/v1/matches":
+			fmt.Fprintf(w, "battle b-new settled win 0 %s,0 2026-12-21T00:00:00Z 2026-12-21T00:00:41Z 20000\n"+
+				"battle b-old aborted aborted 1 456,%s 2026-12-20T00:00:00Z 2026-12-20T00:00:03Z -\n", player, player)
+		case "/v1/replay":
+			if r.URL.Query().Get("battle") != "b-new" {
+				http.Error(w, "no such battle", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte("WRPL\x00\x01\x02"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	exe := buildCSharp(t, c)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "-gate", gate, "-match", match, "-name", "csharp", "-api", api.URL).CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", err, out, c.log("matchd"), c.log("battled"))
+	}
+	for _, want := range []string{"client   profile mmr=1000 games=2 wins=1", "client   matches 2 first=b-new settled win",
+		"client   replay b-new 7 bytes", "client   replay b-old refused: 404"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# client did not print %q:\n%s", want, out)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 4 || asked[0] != "/v1/matches?limit=5" || asked[1] != "/v1/profile?" ||
+		asked[2] != "/v1/replay?battle=b-new" || asked[3] != "/v1/replay?battle=b-old" {
+		t.Fatalf("the C# client asked apid for %v, want matches?limit=5, profile, replay b-new, replay b-old", asked)
+	}
+}
+
+// 同一件事对着真的 apid + PostgreSQL（只在本机跑，CI 的 Windows 列没有库）：`GET /v1/matches` 的第一行是刚打完的
+// 这一局、状态 settled；`GET /v1/profile` 的局数是 1（和 bot 打的一局不动等级分）；`GET /v1/replay` 拿到的录像和
+// battled 落盘的那份一样长。结算和落盘在收场之后一会儿才到，客户端要等一等再问 —— 先等到 settled 再读战绩，
+// 反过来（先问战绩）会赶在结算入库之前，数出 0 局。
+func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
+	db := pgschema.TestURL(t)
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
+	c.gated = "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key,
+		"-listen", host(c.gated))
+	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
+	c.api = "http://" + freePort(t)
+	records := filepath.Join(c.dir, "records")
+	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api),
+		"-record-dir", records)
+	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
+	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
+	c.match = "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-gate", c.gated, "-ticket-key", key+".pub", "-listen", host(c.match),
+		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
+
+	exe := buildCSharp(t, c)
+	name := "csharp-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "-gate", c.gated, "-match", c.match, "-name", name, "-api", c.api).CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", err, out, c.log("matchd"), c.log("battled"))
+	}
+	c.awaitLog(t, "battled", `settle\s+\S+: settled`)
+	m := regexp.MustCompile(`settle\s+(\S+): settled`).FindStringSubmatch(c.log("battled"))
+	if m == nil {
+		t.Fatalf("battled never settled:\n%s", c.log("battled"))
+	}
+	battle := m[1]
+	var file []byte
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if file, err = os.ReadFile(filepath.Join(records, battle+".wrpl")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("battled did not record %s:\n%s", battle, c.log("battled"))
+		}
+	}
+	for _, want := range []string{"client   matches 1 first=" + battle + " settled ",
+		fmt.Sprintf("client   replay %s %d bytes", battle, len(file))} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# client did not print %q:\n%s\n--- battled:\n%s", want, out, c.log("battled"))
+		}
+	}
+	if !strings.Contains(string(out), "client   profile mmr=1000 games=1 ") {
+		t.Fatalf("a match against a bot must not move the MMR; the profile line is off:\n%s", out)
 	}
 }
 

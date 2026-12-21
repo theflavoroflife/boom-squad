@@ -20,24 +20,55 @@ namespace BoomSquad
         public byte[] Ticket;
     }
 
-    // gated / matchd 回了非 200：登录被拒、重复排队、房间没开起来。这是"这个客户端答不上来"，
-    // 对应 roomcli 的退出码 2。
+    // gated / matchd / apid 回了非 200：登录被拒、重复排队、房间没开起来、要的录像不是自己的。这是"这个客户端
+    // 答不上来"，对应 roomcli 的退出码 2。
     public sealed class GateRefusedException : Exception
     {
         public GateRefusedException(string message) : base(message) { }
     }
 
-    // 登录和排队：两条 HTTP（hosts/roomcli/main.go 的 signIn / queueAt）。
+    // 等级分和战绩（`GET /v1/profile` 的三行）。
+    public struct Profile
+    {
+        public int MMR;
+        public int Games;
+        public int Wins;
+    }
+
+    // 一局的记录（`GET /v1/matches` 的一行）：`battle <id> <status> <result> <seat> <players> <started> <ended> <end_tick>`。
+    // `Result` 是对这个人来说的（ongoing / win / loss / draw / aborted）；`Players` 按席位，0 = bot；时间是 RFC 3339，
+    // 没有的（没结束 / 没 tick）是 "-"。
+    public struct MatchRecord
+    {
+        public string Battle;
+        public string Status;
+        public string Result;
+        public byte Seat;
+        public ulong[] Players;
+        public string Started, Ended, EndTick;
+    }
+
+    // 登录和排队：两条 HTTP（hosts/roomcli/main.go 的 signIn / queueAt）。带了 apid 的地址还能问战绩、拿录像
+    // （profile / matches / fetchReplay，和 roomcli 的 `-fetch-replay` 同三条 GET）。
     //
     // 用 `HttpWebRequest` 而不是 `HttpClient`：前者在 Unity 的每个脚本运行时里都有。
     public sealed class GateClient
     {
-        readonly string gate, match;
+        readonly string gate, match, api;
 
-        public GateClient(string gate, string match)
+        public GateClient(string gate, string match) : this(gate, match, null) { }
+
+        // 只问 apid 的那一个：打完之后拿战绩 / 录像的客户端，不登录、不排队（`gate` / `match` 留空）。
+        public static GateClient ForApi(string api)
         {
-            this.gate = gate.TrimEnd('/');
-            this.match = match.TrimEnd('/');
+            return new GateClient(null, null, api);
+        }
+
+        public GateClient(string gate, string match, string api)
+        {
+            this.gate = gate == null ? null : gate.TrimEnd('/');
+            this.match = match == null ? null : match.TrimEnd('/');
+            this.api = api == null ? null : api.TrimEnd('/');
         }
 
         // 以 `dev` 平台登录：`POST {gate}/v1/signin?platform=dev&id=<name>` 回 "player N\nsession <hex>"。
@@ -101,6 +132,80 @@ namespace BoomSquad
             return q;
         }
 
+        // 等级分和战绩：`GET {api}/v1/profile`，带会话，回 "mmr N\ngames N\nwins N"。
+        public Profile Profile(byte[] session)
+        {
+            NeedApi();
+            string body = Text(Get(api + "/v1/profile", Session(session), TimeSpan.FromSeconds(30)));
+            var p = new Profile();
+            bool haveMMR = false, haveGames = false, haveWins = false;
+            foreach (string raw in body.Split('\n'))
+            {
+                string[] kv = raw.Trim().Split(new[] { ' ' }, 2);
+                if (kv.Length != 2)
+                    continue;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                switch (kv[0])
+                {
+                    case "mmr": p.MMR = int.Parse(kv[1], inv); haveMMR = true; break;
+                    case "games": p.Games = int.Parse(kv[1], inv); haveGames = true; break;
+                    case "wins": p.Wins = int.Parse(kv[1], inv); haveWins = true; break;
+                }
+            }
+            if (!haveMMR || !haveGames || !haveWins)
+                throw new WireException("the profile answer does not parse: \"" + body + "\"");
+            return p;
+        }
+
+        // 这个玩家最近的局，新到旧：`GET {api}/v1/matches?limit=N`，一行一局（见 `MatchRecord`）。
+        public MatchRecord[] Matches(byte[] session, int limit)
+        {
+            NeedApi();
+            string body = Text(Get(api + "/v1/matches?limit=" + limit, Session(session), TimeSpan.FromSeconds(30)));
+            var list = new System.Collections.Generic.List<MatchRecord>();
+            foreach (string raw in body.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+                // 玩家一栏按逗号拆，其余按空格：九栏，一栏不多不少。
+                string[] f = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length != 9 || f[0] != "battle")
+                    throw new WireException("a matches line does not parse: \"" + line + "\"");
+                string[] ids = f[5].Split(',');
+                var players = new ulong[ids.Length];
+                for (int i = 0; i < ids.Length; i++)
+                    players[i] = ulong.Parse(ids[i], System.Globalization.CultureInfo.InvariantCulture);
+                list.Add(new MatchRecord
+                {
+                    Battle = f[1], Status = f[2], Result = f[3],
+                    Seat = byte.Parse(f[4], System.Globalization.CultureInfo.InvariantCulture),
+                    Players = players, Started = f[6], Ended = f[7], EndTick = f[8],
+                });
+            }
+            return list.ToArray();
+        }
+
+        // 一局的录像：`GET {api}/v1/replay?battle=ID`，`.wrpl` 的字节原样。不是自己打过的局（或者没有这一局）
+        // apid 回 404，这里回 GateRefusedException、正文原样带上（"no such battle"）。
+        public byte[] FetchReplay(byte[] session, string battle)
+        {
+            NeedApi();
+            return Get(api + "/v1/replay?battle=" + Uri.EscapeDataString(battle), Session(session), TimeSpan.FromSeconds(60));
+        }
+
+        static string Session(byte[] session)
+        {
+            return "Session " + Wire.Hex(session);
+        }
+
+        // 没带 apid 的地址就问不了战绩：说清楚，而不是拿着 null 去拼一个 URL。
+        void NeedApi()
+        {
+            if (api == null)
+                throw new InvalidOperationException("this GateClient was built without apid's address; profile / matches / fetchReplay need it");
+        }
+
         // 一条空正文的 POST。非 200 回 GateRefusedException，正文原样带上。
         static string Post(string url, string authorization, TimeSpan timeout)
         {
@@ -124,6 +229,45 @@ namespace BoomSquad
                     throw new GateRefusedException(((int)r.StatusCode).ToString() + " " + r.StatusDescription + "  " + ReadAll(r));
                 }
             }
+        }
+
+        // 一条带会话的 GET，回正文的字节（录像是二进制的，所以到这一层还不当文本）。非 200 回 GateRefusedException，
+        // 正文原样带上。
+        static byte[] Get(string url, string authorization, TimeSpan timeout)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.Timeout = req.ReadWriteTimeout = (int)timeout.TotalMilliseconds;
+            if (authorization != null)
+                req.Headers.Set(HttpRequestHeader.Authorization, authorization);
+            try
+            {
+                using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+                using (Stream s = r.GetResponseStream())
+                using (var buf = new MemoryStream())
+                {
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    while ((n = s.Read(chunk, 0, chunk.Length)) > 0)
+                        buf.Write(chunk, 0, n);
+                    return buf.ToArray();
+                }
+            }
+            catch (WebException e)
+            {
+                HttpWebResponse r = e.Response as HttpWebResponse;
+                if (r == null)
+                    throw new GateRefusedException("cannot reach " + url + ": " + e.Message);
+                using (r)
+                {
+                    throw new GateRefusedException(((int)r.StatusCode).ToString() + " " + r.StatusDescription + "  " + ReadAll(r));
+                }
+            }
+        }
+
+        static string Text(byte[] utf8)
+        {
+            return Encoding.UTF8.GetString(utf8);
         }
 
         static string ReadAll(HttpWebRequest req)
