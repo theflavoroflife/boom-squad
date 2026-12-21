@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**验证债：版本 2 的录像**（`4c0a431`）：装饰物之前落的局是版本 2 的 `.wrpl`，C# 那条分支
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
+   （`wind`，`[-wind_max, +wind_max]` 里重抽，在哈希里），只是 `RenderView` 没带它；新加一个只读导出 `sim_wind(state) → (wind, wind_max)`
+   （不动布局、不升版本），`Hud.ReadClock` 顺带读进 `Clock.WindBits / WindMaxBits`，回合那一行末尾多一段 `wind=-22%`（占上限的几成，
+   往右吹为正；没有风 `wind=-`），`Hud.BarPixels` 是开发窗口那条条的长度，`WormDrawer` 照它在场地上沿画一条底 + 一条亮条。冒烟多三行
+   `client   wind  tick T  bits= max= bar=` + 三段定死的 `hudwind`，`TestCSharpHudShowsTheWind` 先红后绿（第 1 tick 的 `bits` = Rust 单元测试
+   钉死的 -433，两边各自读一次 `State.wind`），三处变异各红一次。编辑器里没看过（本机没 Unity）。再前面是 **验证债：版本 2 的录像**（`4c0a431`）：装饰物之前落的局是版本 2 的 `.wrpl`，C# 那条分支
    从没放过一份 —— `TestCSharpClientPlaysARecordedReplay` 现在把版本 3 那份切掉末尾、头部改成 2 放一遍（`content=N`、`verified=True`、谁都不戴），
    变异（C# 不认版本 2）红；顺手补了收场那两条变异（`target/hv/mut-debt.py`），第二批八条（热座键盘 / 替对手结束回合 / 两个人共用键盘 / 线程上想 / 个人页 / 商城两条 /
    装饰物）全红（`target/hv/mut-debt2.py`，只动 `target/`；§5），第三批四条（HUD 数活虫 / "戴着什么"那一块 / `Seek` 两条）全红
@@ -76,7 +81,9 @@
    矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
    macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）；和 §6 第 24 条同一种（runner 紧张、排队到点
    被取消）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的 macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）
-   排到了、绿了，矩阵也绿了。CI 第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）**又红在 macOS 那一格**（同样排队 15 分钟没排到、被取消；
+   排到了、绿了，矩阵也绿了。CI 第 136 次（`f9d6900`，准星线那刀的代码）**又红在 macOS 那一格**（16:40:17 → 16:55:19Z，正好 15 分钟、
+   空 runner、矩阵 skipped；同 §6 第 24 条；没重跑），同一份代码的第 137 次（`f320100`，那刀的交接）全绿；第 138 次（`2bf00f0`）/
+   第 139 次（`3722956`）全绿；第 140 次（`76f78b0`，只改 HANDOFF.md）写这段时还在排队。CI 第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）**又红在 macOS 那一格**（同样排队 15 分钟没排到、被取消；
    这两个提交只改 HANDOFF.md / README.md；没重跑），中间的第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（macOS 各排了 5 分钟；134 的闸表
    13 分 51 秒、bot-noise 8,435 tick；Windows 列 5 分 47 秒；§3）。CI 第 130 次（`fa61c33`，个人页那刀的交接）/ 第 131 次（`3ad91db`，HUD 那刀的交接）**全绿**
    （macOS 那一格分别排了 10 分钟 / 5 分钟才排到；131 的闸表 14 分 12 秒、45 条，bot-noise 8,429 tick；Windows 列 3 分 56 秒；§3）。
@@ -244,7 +251,8 @@
 （CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿、第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）红在 macOS 那一格
 （排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）、第 130 次（`fa61c33`）/ 第 131 次（`3ad91db`）全绿
 （macOS 那一格排了 10 / 5 分钟才排到）、第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）红在 macOS 那一格（同 128 / 129，排队到点被取消；
-没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）。2026-12-21，见 §5）。
+没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）、第 136 次（`f9d6900`）红在 macOS 那一格（同上，没重跑）、
+   第 137 次（`f320100`）/ 第 138 次（`2bf00f0`）/ 第 139 次（`3722956`）全绿。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -708,6 +716,14 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`f9d6900`（准星线）/ `f320100`（交接：准星线）/ `2bf00f0`（交接：版本 2 的录像）/ `3722956`（交接：变异脚本第二批）
+  在 GitHub Actions 上：第 136 次红在 macOS 那一格，第 137 / 138 / 139 次全绿**（run id 50848644543 / 50848849908 / 50849836049 / 50850990305）：
+  136 的 `aarch64-apple-darwin` 16:40:17 排队 → 16:55:19Z 被取消（15 分 02 秒，`runner` 空、没有日志），12 格矩阵跟着 skipped；其余五列
+  全绿（Windows 5 分 22 秒，准星线那条 `TestCSharpAimGuidePointsWhereTheShotGoes` 在里面；闸表 14 分 17 秒）。和 §6 第 24 条同一种
+  （`f9d6900` 只改 Rust 的一个只读导出 + C#，macOS 那一列不编 C#）；没重跑。同一份代码的 137 全绿：macOS 16:41:22 → 16:43:15Z（排到就跑，
+  1 分 53 秒），闸表 16:41:26→16:55:28Z（14 分 02 秒），Windows 3 分 51 秒，Linux 2 分 21 秒，wasm 46 秒，lint 23 秒。138 / 139（只改文档）
+  全绿（138 的 macOS 排了 5 分钟：16:46:18 → 16:51:19Z 开跑；闸表 14 分 40 秒 / 13 分 36 秒）。第 140 次（`76f78b0`，只改 HANDOFF.md）
+  写这段时还在排队。
 - **2026-12-21（UTC），`10df812` / `8da8082`（交接：回合计时）/ `7632901`（交接：收场）/ `8b32cb3`（交接：文档）在 GitHub Actions 上：
   第 132 / 135 次红在 macOS 那一格，第 133 / 134 次全绿**（run id 50843844528 / 50843954313 / 50844672608 / 50844959844）：132 的
   `aarch64-apple-darwin`（`macos-latest`）16:16:16 排队 → 16:31:18Z 被取消（15 分 02 秒，`runner` 空、没有日志），135 的 16:21:46 →
@@ -1338,7 +1354,7 @@ bot 那几刀不碰 `sim`。
 | M0–M3 | 规则模拟、可破坏地形、回合制、确定性验收、录像 | 全部完成 |
 | M4 / M4.5 | 联机对战、bot | 全部完成 |
 | M5 | 身份票据、撮合、账号、经济、结算、等级分 | 功能都有；几处还是简化版（见下） |
-| M6 | 美术 / UI / 音效 / 打磨 | 玩法和 C# 模拟桥已实现；Unity 壳（MonoBehaviour）2026-12-21 有了第一版 —— 热座 / 联机 / 放录像（拖进度条）/ 商城 / 个人页 / HUD（血、轮到谁、回合计时、收场）都是 OnGUI 的文字版，场景里另有准星线（一串小方块），只编过、没在编辑器里跑过。贴图、场景文件、音效、手感待开发 |
+| M6 | 美术 / UI / 音效 / 打磨 | 玩法和 C# 模拟桥已实现；Unity 壳（MonoBehaviour）2026-12-21 有了第一版 —— 热座 / 联机 / 放录像（拖进度条）/ 商城 / 个人页 / HUD（血、轮到谁、回合计时、收场、风力）都是 OnGUI 的文字版，场景里另有准星线（一串小方块）和风力条，只编过、没在编辑器里跑过。贴图、场景文件、音效、手感待开发 |
 | M7 | Steam 发布 | 没开始（只有服务端的 Steam 登录做了） |
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
@@ -3178,6 +3194,27 @@ HUD 数活虫（死虫也数 → `TestCSharpHudCountsTheLiving` 红在 `1=0/4` �
 的 `.wrpl`（帧后有内容块、没有"戴着什么"），C# 那条分支（`Replay.Parse` 的 `format == 2`）一直有、但从没放过一份。现在测试把版本 3 那份
 切掉末尾的 `wornLen` 字节、头部 `ReplayFormatOffset` 改成 `ReplayFormatWithContent`，`-play-replay` 放一遍：`content=N`、`verified=True`、
 没有 `seat … wears` 那几行（`Worn` 是 null）。变异（`target/hv/mut-debt.py`）：C# 把版本 2 当成不认的格式 → 那一份被拒、测试红。
+
+**风力**（2026-12-22，`b9570f6`；`crates/sim-ffi/src/lib.rs`、`unity/Assets/BoomSquad/SimNative.cs` / `SimMatch.cs` / `Hud.cs` / `WormDrawer.cs`、
+`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：HUD 的第四块。风每回合开始时重抽一次（`turn.rs` 的 `advance_turn`：
+`s.wind = rng.range(-w, w)`，`w = wind_max` 的绝对值；本地一局 `wind_max = 3/100` = 1,966 个 Q16.16 位），只有带 `W_WIND` 的武器吃它；
+它在 `State` 里、在哈希里（`hash.rs` 的分段注释里有它），只是 `RenderView` 从来没带它 —— 所以不用升 `SIM_VERSION`，加一个只读导出
+`sim_wind(state, out Vec2)`（`x = State.wind`、`y = State.wind_max`，原样交出来；空指针 `ERR_NULL`）。Rust 单元测试
+`sim_wind_hands_out_the_turns_wind`：开局四步走宿主那几个导出（`sim_init` / `sim_load_test_map` / `sim_load_default_weapons` /
+`sim_place_worms`，缓冲是一块普通字节），走一步之后 `sim_wind` 给的和直接读 `State` 一样、上限 = `spec.wind_max`、|风| ≤ 上限、同一个
+种子再开一局走一步是同一个风，seed 7 第 1 tick 钉死 **-433**（写测试时第一次跑出来的数，之后它钉住"同种子同风"）。C# 这边：
+`SimMatch.Wind()` → `Vec2Fx`；`Hud.Clock` 多 `WindBits / WindMaxBits`（`ReadClock` 顺带读 `match.Wind()`；`ClockOf` 只看 `TurnView`，两个留 0 =
+没有风可显示），`DescribeWind(bits, max)` = 占上限的几成、截断、带符号（`+16%` / `-22%` / `0%`；上限 0 是 `-`），`BarPixels` = 开发窗口那条
+条的长度（`draw.rs`：`wind × 80 / wind_max`，-80..80）；`DescribeClock` 末尾多 `wind=`、`Lines()` 的回合行末尾多 `wind -22%`（没有风的一局
+没有这一段）。`WormDrawer.Sync` 第一次建两个方块：一条 160 × 4 格的底（格子 16..176 × 32..36，和 `draw.rs` 同一个位置）+ 一条亮条，每帧
+按 `BarPixels` 把亮条摆到 `96 + bar / 2`、拉成 |bar| 格；上限 0 整条不画。冒烟 `-hotseat-bot 7` 和 hud 同一扇门各一行
+`client   wind  tick 1  bits=-433 max=1966 bar=-17`（tick 517：`bits=326 … bar=13`；tick 1181：`bits=-126 … bar=-5`），开头三段定死的
+`hudwind`（-433/1966 → `-22%` / -17；1966/1966 → `+100%` / 80；0/0 → `-` / 0）。验了的：Go 的 `TestCSharpHudShowsTheWind` 先红（0 行
+`hudwind`）后绿 —— 核三段定死的、第 1 tick 的 `bits` = Rust 钉的 -433、`max` = 1966、|bits| ≤ max、`bar` = bits × 80 / max、同一 tick 的
+回合行以 `wind=` + Go 自己算的 `bits × 100 / max` 结尾、三行里至少两个不同的风；`target/hv/mut-wind.py` 三处变异各红一次（`ReadClock`
+不读风 → 红在"tick 1 的回合行要以 wind=-22% 结尾"；条的上限 +1 → 红在定死的 `bar=79` 想要 80；符号丢了 → 红在 `wind=100%` 想要
+`+100%`）；`cargo test -p sim-ffi` / clippy / fmt、全部 `TestCSharp*` + `TestUnityShellCompiles`（`WormDrawer` 那一段只编过）绿。
+跳过的：没在编辑器里看过（本机没 Unity）；条贴在场地上沿会不会被地形 / HUD 挡住没看过；Go 宿主那边没有读风的入口（它不需要画）。
 
 **准星线**（2026-12-21，`f9d6900`；`crates/sim-ffi/src/lib.rs`、`unity/Assets/BoomSquad/AimGuide.cs`（新）/ `SimNative.cs` / `SimMatch.cs` /
 `WormDrawer.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：Unity 壳里开发窗口那条瞄准虚线（`draw.rs`）的对应物。
