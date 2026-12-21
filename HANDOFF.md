@@ -6,8 +6,17 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**把戴着的装饰物带进房间（`GET /v1/battle/roster`）**（`48e2302`）：
-   拉的模式 —— 房间协议不动，客户端排到之后拿对局号向 apid 换名册。matchd 开局前替每个席位问一次 apid
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像里带上每个席位开局戴的（容器版本 3）**（`4a7fbb1`）：
+   `.wrpl` 的 `format_ver = 3` —— 内容块之后再附一块"每个席位开局戴的装饰物"（`u8 席位数 | 每席 u8 件数 |
+   每件 u8 长度 + ASCII id`，自描述、不超过 8 席 × 8 件、id `^[A-Za-z0-9_-]{1,32}$`），长度在头部第 96 字节的 u16
+   （`_reserved[0..2]`）。matchd `record()` 问 apid 来的 `seating.worn` 递给 roomd（`-worn "hat_party:grave_cross,"`，
+   `worms.WornList` → `InputOnlyRecorder.SetWorn`）或写进开局契约（JSON `worn` / gRPC `repeated string worn = 11`，battled
+   `SetWorn`）；默认内容的房间也把 320 字节默认内容写进去。读的人三家切在同一处：Go `worms.SplitReplay`（`ReplayOutcome` /
+   对账 / `roomcli -replay` 一席一行 `replay   seat 0 wears hat_party,grave_cross`）、Rust `sim::replay::WornBlock`（`sim-dev --replay`
+   打 `-- replay seat 0 wears …`）、C# `Replay.Worn`（冒烟 `-play-replay` 一席一行）。先红后绿：sim 3 条、sim-dev 1 条、worms 2 条、
+   matchd 链路 3 条（roomd / battled HTTP / gRPC）、C# 冒烟那条多两行；闸 38 的录像那一半手工重跑不变。本机 `go test ./...`
+   （PG 开着）、clippy 全绿。**Unity 场景里按 `RosterSeat.Worn` / `Replay.Worn` 画帽子还没做**（§8）。CI 第 114 次全绿（§3）。
+   再前面是 **把戴着的装饰物带进房间（`GET /v1/battle/roster`）**（`48e2302`）：拉的模式 —— 房间协议不动，客户端排到之后拿对局号向 apid 换名册。matchd 开局前替每个席位问一次 apid
    `GET /v1/cosmetic/worn`（`wornOf`，走 `gateDo`、5 秒；拿不到记一行日志、当作没戴，不挡开局），`POST /v1/battle/start`
    多一个 `worn=`（一席一项、项内 id 用 `:` 连），econ 存进 `battle_record.worn`（`TEXT[]`，迁移 009，`ErrWornPerSeat`）；
    `GET /v1/battle/roster?battle=ID` 一席一行 `<席位> <账号> <id,id… | ->`，只有打过这一局的人拿得到（不是自己的局 404，同录像）。
@@ -19,7 +28,7 @@
    sim-dev 1 条、C# 替身 + 真 apid 两条），变异 `target/hv/mut-apid-roster.py` 3 条 / `mut-rust-roster.py` 5 条 /
    `mut-csharp-roster.py` 2 条 / `mut-gate-timeout.py`（四类请求）全红；本机端到端 `target/hv/roster-e2e.sh` 对着真 gated +
    apid + PG + matchd（roomd + bot 补位）两局：roomcli 和 sim-dev 打的名册、curl 问的 `0 1 hat_party,grave_cross` 一致，
-   别人的会话 404、坏对局号 400。**画在对手身上 / 录像里带戴着什么还没做**（见 §8）。CI 第 113 次全绿（§3）。
+   别人的会话 404、坏对局号 400。画在对手身上还没做（§8）。
    再前面是 **装饰物戴上（`--wear` / `POST /v1/cosmetic/wear`）**（`679f40e`）：
    买了之后戴上的服务端一半 + 三个客户端：戴的存成第二个 bitset `player_cosmetic.worn`（迁移 008），只能戴已有的（404
    `not owned` / `no such cosmetic`），种类 = id 第一个 `_` 前面那截（帽子 / 墓碑 / 皮肤）每种只戴一件、再戴一件就是换；
@@ -100,7 +109,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -564,6 +573,12 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`30de1d8`（交接：戴着的装饰物带进房间，和 `48e2302` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
+  第 114 次运行，run id 50750055377）：闸表作业 07:18:27→07:32:17Z（13 分 50 秒）；`go test` 那一步到 07:25:07，matchd 342.9 /
+  battled 75.1 / botworker 24.9 / taskqueue 18.9 秒；`-race` 那一步到 07:27:01，worms 9.2 / battled 70.2 / taskqueue 19.5 /
+  botworker 20.5 秒，没有报告；闸表 45 条 07:27:17→07:32:14Z（4 分 57 秒），第 45 条 `bot-noise`：8,675 tick、席位 1 赢、
+  `shaken c0=14 of 25 c1=17 of 23`、`0xbf44f9c60103144a` ≠ 稳态 `0xd1bb7df21fc08acd`；Windows 列 07:18:23→07:22:36Z（4 分 13 秒）、
+  Apple 108 秒、Linux 111 秒、wasm 39 秒、fmt + clippy 20 秒、矩阵 5 秒。
 - **2026-12-21（UTC），`be90f13`（交接：装饰物戴上，和 `679f40e` 同一次推送）在 GitHub Actions 上全绿**（7 个作业，
   第 113 次运行，run id 50741987586）：闸表作业 06:19:40→06:33:41Z（14 分 1 秒）；`go test` 那一步到 06:26:24，matchd 341.6 /
   battled 76.6 / botworker 29.9 / taskqueue 18.9 秒；`-race` 那一步到 06:28:23，worms 9.2 / battled 72.7 / taskqueue 19.6 /
@@ -2185,7 +2200,7 @@ apid 那条先红在缺 `Worn` / `Wear`（编译错），绿后期望 `client   
 `/v1/cosmetic/worn` = `hat_crown grave_cross` 而 `/v1/cosmetics` 还是三件、不带 id → `id is required`、中文 `-- 戴着
 hat_crown、grave_cross` / 目录 `戴着` / `已拥有`、apid 日志 `cosmetic player=1 wear=…`。跳过的：`shop::run` 的 `--wear` 分支
 没有单元测试（登录 + HTTP，由端到端盖着）；`clearBit` 越过字节长度只顺带；两个玩家同时戴同一行的 `FOR UPDATE` 只在代码里、
-没做过并发测试；戴着的带进房间见下一段（同日）；画在对手身上、录像里带戴着什么还没做。
+没做过并发测试；戴着的带进房间见下一段（同日）；画在对手身上还没做，录像里带戴着什么再下一段。
 
 **把戴着的装饰物带进房间（`GET /v1/battle/roster`）**（2026-12-21，`48e2302`，`hosts/matchd/main.go`（`wornOf` /
 `startBattle` 带 `worn=` / 排队回答第五行 `battle`）、`hosts/matchd/queue.go`（`Assignment.Battle`）、`hosts/matchd/redisqueue.go`
@@ -2224,7 +2239,47 @@ S2 空的不打 `-`）、`mut-csharp-roster.py` 2 条（C1 不读 `battle`、C2 
 跳过的：`wornOf` 的超时只在那条"永远不答"的测试里（真 apid 卡住 5 秒时排队的人要多等这 5 秒，没量）；两个真玩家
 （都是会话、都戴着）的名册只在替身 apid 的链路测试里见过，本机端到端是一人一 bot；`roomcli` 的 `-match` 没有 `-api` 时
 不打名册（静默）只在代码里；mmr_test 的替身 apid 对 `worn` 的 GET 回 404（matchd 记一行日志、照打）；Redis 队列那条
-（`redisqueue.go` 的 `battle`）没有 Redis 上的测试，和以前一样；录像里没有戴着什么、Unity 场景里还没画（§8）。
+（`redisqueue.go` 的 `battle`）没有 Redis 上的测试，和以前一样；Unity 场景里还没画（§8；录像里带戴着什么是下一段）。
+
+**录像里带上每个席位开局戴的（容器版本 3）**（2026-12-21，`4a7fbb1`，`crates/sim/src/replay.rs`（`FORMAT_WITH_WORN` / `WornBlock` /
+`encode_worn_block` / `worn_block_bytes` / `ReplayHeader::worn_len`，`ReplayErrorKind::WornBlock = 13`）、`crates/sim/tests/replay.rs`、
+`crates/sim-dev/src/replay_view.rs`（`Recording::decode` 先切块再切内容、`worn_lines`）、`crates/sim-dev/src/shop.rs`（`joined` 改
+`pub(crate)`）、`crates/loc/src/lib.rs`（`DevReplayWorn`）、`worms/worn.go`（`EncodeWornBlock` / `ParseWornBlock` / `WornList` /
+`SplitReplay`）、`worms/record.go`（`SetWorn`、`End` 写版本 3）、`worms/replay.go`（`ReplayOutcome` 走 `SplitReplay`）、
+`worms/simhost/simhost.go`（`ReplayFormatPlain` / `ReplayFormatWithWorn` / `ReplayWornLenOffset = 96`）、`hosts/roomd/main.go`
+（`-worn`）、`hosts/matchd/main.go`（`seating.worn` / `wornParts`，`wornOf` 回一揽 id）、`hosts/matchd/battle.go`
+（`startRequest.Worn`、gRPC 的 `Worn`）、`proto/battle/v1/battle.proto`（`repeated string worn = 11`，`battle.pb.go` 重新生成）、
+`hosts/battled/{main,grpc}.go`（`prepare` 查席位数 → `roomParams.worn` → `SetWorn`）、`hosts/roomcli/main.go`（`playReplay` 走
+`SplitReplay`、`replayWorn`）、`unity/Assets/BoomSquad/ReplayPlayer.cs`（`Replay.Worn` / `ParseWornBlock`）、`unity/Tests/NetBridgeSmoke.cs`
+（`-play-replay` 一席一行）、`README.md`「换内容：`roomd -rules`」「装饰物」和 C# 放录像那两段）：格式 —— 版本 3 = 头部 + 帧 +
+内容块（320 字节；默认内容的房间也把默认内容写进去，放的时候 `Open` 拿到的是同一份）+ "戴着什么"块（`u8 席位数 | 每席
+u8 件数 | 每件 u8 长度 + ASCII id`；自描述：必须刚好读完；不超过 8 席、每席不超过 8 件、id `^[A-Za-z0-9_-]{1,32}$`），块的 u16
+长度在头部第 96 字节（`_reserved[0..2]`），`format_ver = 3`。Rust `validate` 认 1 / 2 / 3：版本 3 的长度为 0 是 `WornBlock` 错、
+缺内容块是 `ContentBlock` 错；将来的版本仍是 `FormatVersion` 错（报"期望 3"）。戴着什么不参与物理：同一局放出来还是同一个哈希。
+链路：matchd `record()`（带 `-api` 时）把每个席位 `wornOf` 的一揽存进 `seating.worn`（`worn=` 的正文由 `wornParts` 拼：一席一段、
+id 用 `:`，段用 `,` —— 和 roomd `-worn`、开局契约 `worn` 是同一种写法）；拉 roomd 时 `recordDir != "" && s.worn != nil` 就递
+`-worn "hat_party:grave_cross,"`，`-battle` 时写进 `startRequest.Worn []string`（JSON `worn`；gRPC `StartBattleRequest.worn`）。
+roomd `worms.WornList(strings.Split(…, ","))`，写不成块（席位太多、id 带空格 / 超长）就记 `worn     -worn … cannot be recorded,
+ignored`、照录版本 1 / 2；battled `prepare` 先拒 `len(worn) > seats`（400 / INVALID_ARGUMENT），再 `WornList`。读者三家同一个顺序
+（先按头部长度切"戴着什么"并验块，再切内容块）：Go `SplitReplay`（版本 1 / 2 / 3，`ReplayOutcome` / `apid -reconcile` /
+`roomcli -replay` 都走它；`roomcli` 放之前一席一行 `replay   seat 0 wears hat_party,grave_cross`，没戴 `-`）、Rust
+`sim::replay::WornBlock::parse`（sim-dev `--replay` 打 `-- replay seat 0 wears hat_party, grave_cross`，中文 `-- 录像 席位 0：戴着 …`）、
+C# `Replay.Parse`（`Replay.Worn string[][]`；冒烟 `-play-replay` 一席一行 `client   replay   seat 0 wears hat_party,grave_cross`）。
+先红后绿：`crates/sim/tests/replay.rs` 3 条（块的往返、8 种坏块、版本 3 的头部要有内容和块）、sim-dev
+`the_window_reader_reads_what_each_seat_wore`、`worms/worn_test.go` 2 条（`WornList` 的三种 nil；录出来的版本 3 切开来席 0 戴两件、
+`ReplayOutcome` 和房间报的一样、头部长度少一字节 / 席位数 9 都拒、没说的是版本 1）、matchd `roster_test.go` 多 3 条（roomd、
+battled HTTP、battled gRPC：替身 apid 说他戴着 `hat_party` / `grave_cross`，`records/<battle>.wrpl` 切开来席 0 戴两件、席 1 空、
+放出来有赢家）、C# `TestCSharpClientPlaysARecordedReplay` 多两行（先红：版本 3 的录像 C# 放不了）。写的时候踩到两处：C# 第一版
+仍从文件末尾数内容块，拿到的是错位的 320 字节，冒烟报 `sim_content_set failed (-4)`；worms 测试第一版按 tick 数猜帧数（120），
+实际只有带输入的 tick 才有帧（2）。闸 38 的录像那一半手工重跑（`target/hv/g38-check.sh`）：版本 2 的 848 字节放出来哈希一样、
+截了头的退出 2 并报 `replay content block`；`roomcli -replay` 放版本 3（`roomd -worn` 录的 873 字节）打两行 `wears`、哈希 OK ——
+这要先重编 wasm：老 wasm 里 `sim_replay_run` 只认到版本 2，报 `FormatVersion header says 0x2, sim computed 0x3`（Go 的测试
+不经 `ReplayRun`，所以没拦住）。本机 `go test ./...`（PG 开着；`matchd` 581 秒，`-timeout 30m` —— 默认 10 分钟在几个包并跑时
+超时过一次，不是测试红）、clippy、`cargo test -p sim -p sim-dev -p loc` 全绿。跳过的：闸表里没有版本 3 的录像（`roomcli -replay`
+打 `wears` 那两行只手工跑过）；链路测试里都是一人一 bot，两个真人都戴着的录像没造过；`roomd -worn` 的坏表（`-worn "a b,"` →
+记一行、录版本 1）只手工跑过；Redis 队列那条不传 worn、没动；`sim-dev --fetch-replay` 拿一份版本 3 的录像回来看没手工跑
+（窗口要人关）；Unity 场景里还没按 `Replay.Worn` 画帽子（§8）；变异脚本没写（三条新测试红的原因各不相同：`undefined: WornList`、
+录像是版本 1、C# 放不了版本 3）。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
@@ -3155,10 +3210,10 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
 - **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
 - ~~**把戴着的装饰物带进房间**~~ ✅（2026-12-21，`48e2302`：拉的模式，`GET /v1/battle/roster`，三个客户端都能拿到名册，见 §5）。
-  接着的两刀，按这个顺序：(a) **录像里带上每个席位开局戴的**（`.wrpl` 头部加一块、容器版本 3；`Replay.Parse`（C#）和
-  `sim-dev --replay` 两边一起改，`worms.ReplayOutcome` / 对账要认新版本）；(b) **Unity 场景里按 `RosterSeat.Worn` 给对手的虫子
-  挑帽子的贴图**（M6 的 UI；`OnlineSession.Battle` 已有，`Roster` 在握手之前问得到）。开发窗口（minifb）里把对手戴的画出来
-  可以顺手做（形状就行，不用字体）
+  (a) ~~**录像里带上每个席位开局戴的**~~ ✅（2026-12-21，`4a7fbb1`：容器版本 3，三家读者都认，见 §5）。接着的一刀：
+  (b) **Unity 场景里按 `RosterSeat.Worn` / `Replay.Worn` 给对手的虫子挑帽子的贴图**（M6 的 UI；`OnlineSession.Battle` 已有，`Roster`
+  在握手之前问得到，放录像时 `ReplayPlayer.Replay.Worn` 也有）。开发窗口（minifb）里把对手戴的画出来可以顺手做（形状就行，
+  不用字体）
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
 - **欠下的验证**：见 §5
