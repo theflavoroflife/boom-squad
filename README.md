@@ -2605,7 +2605,9 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
 
 - [x] 第一次 CI：`svc/econ` 的三条 PG 测试（并发扣款 / 重复投递 / 对账）——
       2026-11-30 在 GitHub Actions 上第一次跑，绿（run 46422454543）
-- [ ] 等级分：`TestSettleRates` 要 PG（CI 和本机 `scripts/pg-local.sh` 都跑；`TestElo` 不用 PG）
+- [x] ~~等级分：`TestSettleRates` 要 PG（CI 和本机 `scripts/pg-local.sh` 都跑；`TestElo` 不用 PG）~~（✅ 2026-12-21 对账：
+      CI 的闸表作业每次都跑它 —— `PG_REQUIRED=1`，没有 `PG_TEST_URL` 是失败不是跳过（`svc/pgschema.TestURL`）；第 131 次运行
+      `svc/econ` 绿。本机 `scripts/pg-local.sh` 也跑；`TestElo` 不用 PG）
 - [x] 对局结算：端到端那条链路有了 `hosts/matchd/settle_test.go`（2026-12-18；替身 apid 的
       那条本机绿，三处变异各红一次）；真 apid + PostgreSQL 的 `TestSettlementReachesTheDatabase`
       第 43 次运行在 CI 里过了，2026-12-18 起本机 `scripts/pg-local.sh` 也跑（绿）
@@ -2640,7 +2642,8 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
 - [x] ~~迁移搬家（`hosts/gated/schema` → `svc/pgschema`）之后没重跑闸表（本机闸表用内存
       存储，不经过它；CI 的闸表会经过）~~（✅ CI 的闸表作业每次都经过它：第 70 / 72 / 73 / 75 次运行 43 条全过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
-- [ ] 装饰物：`TestBuyCosmetic` / `TestWearCosmetic` 要 PG（CI 和本机都跑）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
+- [ ] 装饰物：~~`TestBuyCosmetic` / `TestWearCosmetic` 要 PG（CI 和本机都跑）~~（✅ 2026-12-21 对账：和 `TestSettleRates` 同一个
+      包、同一条机制，CI 第 131 次运行 `svc/econ` 绿）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
       之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过
 
 ### 装饰物（§20.6）
