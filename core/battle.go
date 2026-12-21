@@ -63,7 +63,7 @@ type StartRequest struct {
 	// Arg 是宿主自己的开房参数，原样交给 `RoomOpener`（见那里）。
 	Arg any
 	// OnAbandoned 见 `RoomHost.OnAbandoned`：在房间那个 goroutine 里调，不许阻塞。
-	OnAbandoned func(seat int)
+	OnAbandoned func(seat int, started bool)
 	// OnDone 在这一局收场**之后**调一次：房间已经从 `Rooms()` 里撤掉了，所以
 	// 在这里用同一个房间号再 `Start` 是可以的。`err != nil` 表示这一局没有正常
 	// 打完（被 `Abort`、被闸收掉、录像落盘失败……）。

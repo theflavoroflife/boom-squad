@@ -62,7 +62,8 @@ func main() {
 			"then send a ticket signed by it, for this room and its own seat")
 	abandonAfter := flag.Duration("abandon-after", 0,
 		"hand a seat to a bot once it has been disconnected this long after the match "+
-			"started (0 = never). Needs a -bot ticket for every seat, and turns on -allow-takeover")
+			"started, or never showed up after the room opened (0 = never). Needs a -bot "+
+			"ticket for every seat, and turns on -allow-takeover")
 	botSeatExe := flag.String("bot-seat", "", "the bot-seat binary this room launches its bots with")
 	// 前奏和应着都默认开（2026-12-18，用户定）：托管 bot 开火前会先走或跳一步，动之前算一遍
 	// 对手的回击。粗网格上量过是正的（560 : 464），代价是一次决策最长约 83 ms（只站着打是
@@ -235,7 +236,8 @@ func main() {
 	if len(bots) > 0 {
 		workers = roomutil.NewBots(*botSeatExe, ln.Addr().String(), cfg.RoomID, bots,
 			roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes}, logf)
-		host.OnAbandoned(func(seat int) { workers.Spawn(seat, true) })
+		// 开局之后断开的席位，bot 接手时要等快照；开局之前就没来的，bot 要说 `Ready`。
+		host.OnAbandoned(func(seat int, started bool) { workers.Spawn(seat, started) })
 		for s := range fillSeats {
 			workers.Spawn(s, false)
 		}

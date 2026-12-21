@@ -186,7 +186,7 @@ type RoomHost struct {
 	// 已经交出去了。它是"这个席位在等人"的**唯一**记录：入座清掉它，
 	// 交出去也清掉它（于是同一次断开不会每 tick 再交一次）。
 	goneAt      []time.Time
-	onAbandoned func(seat int)
+	onAbandoned func(seat int, started bool)
 	rejects     int
 	dropped     int
 
@@ -225,7 +225,11 @@ func NewRoomHost(spec RoomSpec, logic RoomLogic, driver TickDriver, rec Recorder
 // OnAbandoned 设置"一个席位被放弃了"的回调（见 `RoomSpec.AbandonAfter`）。
 // **必须在 Run 之前调。** 回调在 Run 那个 goroutine 里被调用（§7.2 层 1），
 // 所以它不许阻塞：拉起一个进程可以，等它坐下来不行 —— 房间的时钟不等人。
-func (h *RoomHost) OnAbandoned(f func(seat int)) { h.onAbandoned = f }
+//
+// `started` 说这一局有没有在打：true = 开局之后断开的席位（接手的人要一份快照），
+// false = 排到了席位却一直没来（`waitReady` 交出来的；接手的人要像新玩家一样说 `Ready`）。
+// 两种情况交出去的是同一个席位，所以是同一个回调；区别只由知道答案的这一边说出来。
+func (h *RoomHost) OnAbandoned(f func(seat int, started bool)) { h.onAbandoned = f }
 
 // Join 把一条新连接交给房间。**从 accept goroutine 调。**
 //
@@ -343,6 +347,15 @@ func (h *RoomHost) Run(ctx context.Context) (out BattleOutcome, err error) {
 // waitReady 等到每个席位都 `Ready`。
 func (h *RoomHost) waitReady(ctx context.Context) error {
 	deadline := time.After(ReadyTimeout)
+	// 开局前也有"不来了"这一说：排到了席位却不连进来的人（排完队客户端就崩了），
+	// 等一个 `AbandonAfter` 就把席位交出去 —— 和开局之后断开走同一个回调、同一张 bot 票，
+	// 只是 `started = false`：接手的 bot 得说 `Ready`，不是等快照。不然另外已经坐下的人
+	// 要陪他等满 ReadyTimeout，然后看着这一局作废。只交一次：没有 bot 票的房间交不出去，
+	// 再等也是白等，照旧等到 ReadyTimeout。
+	var noShow <-chan time.Time
+	if h.spec.AbandonAfter > 0 {
+		noShow = time.After(h.spec.AbandonAfter)
+	}
 	for {
 		if h.allReady() {
 			return nil
@@ -350,6 +363,18 @@ func (h *RoomHost) waitReady(ctx context.Context) error {
 		select {
 		case ev := <-h.in:
 			h.handle(ev)
+		case <-noShow:
+			noShow = nil
+			for s := range h.seats {
+				if h.seatReady(s) {
+					continue
+				}
+				h.logf("room     %d: seat %d was not ready %v after the room opened, handing it over",
+					h.spec.RoomID, s, h.spec.AbandonAfter)
+				if h.onAbandoned != nil {
+					h.onAbandoned(s, false)
+				}
+			}
 		case <-deadline:
 			return fmt.Errorf("core: only %d of %d seats were ready within %v",
 				h.readyCount(), h.spec.Seats, ReadyTimeout)
@@ -764,7 +789,7 @@ func (h *RoomHost) checkAbandoned() {
 		h.logf("room     %d: seat %d abandoned at tick %d (gone for %v), handing it over",
 			h.spec.RoomID, s, h.logic.Tick(), h.spec.AbandonAfter)
 		if h.onAbandoned != nil {
-			h.onAbandoned(s)
+			h.onAbandoned(s, true)
 		}
 	}
 }
@@ -782,10 +807,15 @@ func (sc *seatConn) who() string {
 
 func (h *RoomHost) allReady() bool { return h.readyCount() == h.spec.Seats }
 
+// seatReady 说一个席位此刻算不算"准备好了"：说过 `Ready`，**而且**人还在。
+// 开局之前掉线的人没有快照可接，所以他说过的 `Ready` 不算数（`evGone` 清掉席位，
+// 这里跟着不算）—— 不然房间会带着一个空席位开局，而那个人永远回不来。
+func (h *RoomHost) seatReady(s int) bool { return h.ready[s] && h.seats[s] != nil }
+
 func (h *RoomHost) readyCount() int {
 	n := 0
-	for i, r := range h.ready {
-		if r && h.seats[i] != nil {
+	for i := range h.ready {
+		if h.seatReady(i) {
 			n++
 		}
 	}

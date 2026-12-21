@@ -83,8 +83,9 @@ type startRequest struct {
 	BattleID string `json:"battle_id"`
 	Settle   string `json:"settle"`
 
-	// AbandonAfter 是"开局之后一个席位断开多久算被放弃"（比如 "15s"）；空或 "0" =
-	// 不判定。判定了就要求每个席位都有 bot 票（和 `roomd -abandon-after` 一样）。
+	// AbandonAfter 是"开局之后一个席位断开多久算被放弃"（比如 "15s"），也是开局之前
+	// "排到了席位却多久没来算被放弃"；空或 "0" = 不判定。判定了就要求每个席位都有
+	// bot 票（和 `roomd -abandon-after` 一样）。
 	AbandonAfter string `json:"abandon_after"`
 	// Bots 是每个席位的 bot：它的票（hex）和它是不是从开局就坐着。
 	Bots []botRequest `json:"bots"`
@@ -449,7 +450,8 @@ func (s *server) openRoom(req startRequest) (string, error) {
 		} else {
 			workers = roomutil.NewBots(s.botSeat, s.game, req.Room, p.tickets, s.opts, logf)
 		}
-		sr.OnAbandoned = func(seat int) { workers.Spawn(seat, true) }
+		// 开局之后断开的席位，bot 接手时要等快照；开局之前就没来的，bot 要说 `Ready`。
+		sr.OnAbandoned = func(seat int, started bool) { workers.Spawn(seat, started) }
 	}
 	// live 在 Start 之前加一：收场的 drain 不许在"房间已经在跑、还没人数它"的缝里退出。
 	s.live.Add(1)

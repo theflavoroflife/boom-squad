@@ -78,8 +78,11 @@ type RoomSpec struct {
 	// 只有房间知道一个席位断了多久。被放弃之后谁来坐，是
 	// `RoomHost.OnAbandoned` 那个回调的事（§6.5 的 botworker）。
 	//
-	// 开局**之前**的断开不算：那时没有快照可给（`Resume` 走不通），而
-	// 没坐满的房间自有 `ReadyTimeout` 收场。
+	// 开局**之前**的断开不算：那时没有快照可给（`Resume` 走不通）。但开局之前
+	// "排到了席位却一直没来"算：`waitReady` 等满一个 `AbandonAfter` 就把还没
+	// 准备好的席位交出去（同一个回调，`started = false`：接手的 bot 要说 `Ready`，
+	// 不是等快照）—— 不然坐下的人要陪他等到 `ReadyTimeout`，然后这一局作废。
+	// 交不出去的房间（没有 bot 票）照旧等 `ReadyTimeout`。
 	AbandonAfter time.Duration
 }
 

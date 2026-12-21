@@ -396,7 +396,7 @@ func main() {
 	fillAfter := flag.Duration("fill-after", 10*time.Second,
 		"fill the empty seats with bots once the first person has waited this long (0 = never)")
 	abandon := flag.Duration("abandon-after", 15*time.Second,
-		"rooms hand a seat to a bot once it has been disconnected this long (0 = never)")
+		"rooms hand a seat to a bot once it has been disconnected this long, or never showed up after the room opened (0 = never)")
 	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
 	mapSeed := flag.String("map-seed", "",
 		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map")
