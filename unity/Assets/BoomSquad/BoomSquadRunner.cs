@@ -71,6 +71,10 @@ namespace BoomSquad
         readonly List<TerrainRect> carvedThisFrame = new List<TerrainRect>();
         // 没凑够一个 tick 的零头（按真实时间攒）。
         float carry;
+        // 放录像：空格暂停 / 继续；`.` 前进一个 tick、`,` 退一个 tick（`ReplayPlayer.Seek`）；进度条拖到哪（OnGUI 只记下来，
+        // `Update` 里去 Seek —— OnGUI 一帧跑好几次，不在那里动 sim）。
+        bool replayPaused, replayStep;
+        int replayWant = -1;
         string replayError;
         bool errorLogged;
 
@@ -84,7 +88,7 @@ namespace BoomSquad
                 if (Player != null)
                 {
                     if (!Player.Done)
-                        return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks;
+                        return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks + (replayPaused ? "  [paused]  Space play   . +1 tick   , -1 tick" : "  Space pause");
                     return "Replay  tick " + Player.Replay.Ticks + "  winner " + Player.Winner +
                         (Player.Verified ? "  OK" : "  FAIL (end hash differs from the header)");
                 }
@@ -155,19 +159,45 @@ namespace BoomSquad
         {
             if (Player != null)
             {
-                // 一帧喂几步按真实时间攒（480 Hz、60 FPS 是一步 8 个 tick），帧长了零头留到下一帧；放完了就不再动。
-                carry += replayTicksPerSecond * Time.deltaTime;
-                int steps = (int)carry;
-                // 卡过一帧之后不追：一帧最多放两秒的 tick，多出来的零头丢掉（不然下一帧更长、越追越卡）。
-                int cap = Math.Max(1, (int)(replayTicksPerSecond * 2f));
-                if (steps > cap)
+                if (Input.GetKeyDown(KeyCode.Space))
+                    replayPaused = !replayPaused;
+                // 进度条拖了（OnGUI 记下的）：拖到哪就从头重放到哪；`,` 退一个 tick（倒回去只有从头重放一条路）。两样都是 `Seek`，
+                // 它自己把 `CarvedThisFrame` 清空、再记下 0..to 挖过的每一块 —— 这一帧不再按时间走。
+                bool scrubbed = replayWant >= 0;
+                if (scrubbed)
                 {
-                    steps = cap;
-                    carry = 0f;
+                    Player.Seek((uint)Math.Max(0, Math.Min(replayWant, (int)Player.Replay.Ticks)));
+                    replayWant = -1;
                 }
-                else
-                    carry -= steps;
-                Player.CarvedThisFrame.Clear();
+                bool back = Input.GetKeyDown(KeyCode.Comma) && Player.Tick > 0;
+                if (back)
+                    Player.Seek(Player.Tick - 1);
+                scrubbed |= back;
+                // 按时间走 / 单步之前清一次（`Step` 只往里加）。
+                if (!scrubbed)
+                    Player.CarvedThisFrame.Clear();
+                int steps = 0;
+                if (!replayPaused && !scrubbed && !(replayStep || Input.GetKeyDown(KeyCode.Period)))
+                {
+                    // 一帧喂几步按真实时间攒（480 Hz、60 FPS 是一步 8 个 tick），帧长了零头留到下一帧；放完了就不再动。
+                    carry += replayTicksPerSecond * Time.deltaTime;
+                    steps = (int)carry;
+                    // 卡过一帧之后不追：一帧最多放两秒的 tick，多出来的零头丢掉（不然下一帧更长、越追越卡）。
+                    int cap = Math.Max(1, (int)(replayTicksPerSecond * 2f));
+                    if (steps > cap)
+                    {
+                        steps = cap;
+                        carry = 0f;
+                    }
+                    else
+                        carry -= steps;
+                }
+                // 单步：`.` 一个 tick（按钮和键都算）。
+                if (!scrubbed && (replayStep || Input.GetKeyDown(KeyCode.Period)))
+                {
+                    replayStep = false;
+                    Player.Step();
+                }
                 bool more = true;
                 for (int i = 0; i < steps && more; i++)
                     more = Player.Step();
@@ -302,9 +332,20 @@ namespace BoomSquad
         }
 
         // 左上角一个框：Idle / Running / Finished / Failed，tick，收场那一行（哈希、赢家、几个回合、几条被拒）。
+        // 放录像的时候框下面一条进度条（拖到哪 `Update` 里就 `Seek` 到哪）和一个暂停 / 继续的按钮。
         void OnGUI()
         {
             GUI.Box(new Rect(10, 10, 1100, 90), Status);
+            if (Player != null)
+            {
+                float want = GUI.HorizontalSlider(new Rect(20, 96, 700, 16), Player.Tick, 0f, Player.Replay.Ticks);
+                if ((uint)want != Player.Tick)
+                    replayWant = (int)want;
+                if (GUI.Button(new Rect(740, 92, 70, 24), replayPaused ? "play" : "pause"))
+                    replayPaused = !replayPaused;
+                if (GUI.Button(new Rect(820, 92, 90, 24), "step"))
+                    replayStep = true;
+            }
         }
     }
 }

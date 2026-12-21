@@ -116,6 +116,7 @@ namespace UnityEngine
         LeftArrow, RightArrow, UpArrow, DownArrow, LeftShift, RightShift,
         X, Z, J, B, Space, Return,
         Alpha1, Alpha2, Alpha3, Alpha4, Alpha5, Alpha6, Alpha7, Alpha8, Alpha9,
+        Period, Comma,   // 放录像：`.` 前进一个 tick，`,` 退一个 tick
     }
 
     public static class Input
@@ -133,6 +134,9 @@ namespace UnityEngine
     {
         public static void Label(Rect position, string text) { }
         public static void Box(Rect position, string text) { }
+        // 放录像的进度条和两个按钮。
+        public static float HorizontalSlider(Rect position, float value, float leftValue, float rightValue) { return value; }
+        public static bool Button(Rect position, string text) { return false; }
     }
 
     public class SerializeField : Attribute { }

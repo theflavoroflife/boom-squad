@@ -499,6 +499,13 @@ turns= rejects=`）。`NetBridgeSmoke` 现在只是它外面的一层壳：解�
 `client   replay … ticks= frames= carved= content= hash= winner= verified=`（`content=` 是内容块的字节数，自定义规则的
 录像才有、默认内容是 0；版本 3 的录像在放之前先一席一行
 `client   replay   seat 0 wears hat_party,grave_cross`，没戴 `-`），退出码 0 对得上 / 1 坏了或对不上 / 2 读不到。
+**拖进度条**（2026-12-21 起）：`ReplayPlayer.Seek(to)` 把录像放到第 `to` 个 tick —— 录像确定，"倒回去"只有一条路：
+从一份新开的局一路重放到 `to`（往前拖也走同一条路，几千 tick 几毫秒）；它自己把 `CarvedThisFrame` 清空、再记下 0..to 之间
+挖过的每一块（画画的要么就这么一块一块画，要么整张重画），`CarvedTotal` 重头数，`to == Ticks` 时 `Done` / `Verified` /
+`Winner` 和一路放过来的意思一样，`to` 超过总 tick 数什么都不动、回 false。冒烟 `-play-replay recording.wrpl -seek-check 1`
+核对这条路：放到 2/3 处再倒回 1/3 处，哈希要和一份新开的、一路放到 1/3 处的一样（`client   replay  seek  step-to= seek=
+hash=0x… fresh=0x… ok`）；直接拖到末尾要 `Done` 且 `Verified`（`client   replay  seek  to=end ticks= … verified=True`）；拖回 0
+再放到底，挖过的块数和一路放过来的一样多、还是 `Verified`（`TestCSharpClientPlaysARecordedReplay` 比块数）。
 
 热座（2026-12-21 起，`HotSeat.cs`，纯 C#）：不联机、不要服务端，`new SimMatch(SimMatch.LocalSpec(seed), seed)` 本地开一局
 （2 队 × 4 虫、一回合 1800 tick），键盘照开发窗口 `crates/sim-dev/src/controls.rs` 的那一份映射变成帧：`HotSeat.Poll(match, slot, keys)`
@@ -563,7 +570,9 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
   控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick
   （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧
   `terrain.Sync(player.Match, player.CarvedThisFrame, false)`、`worms.Sync(player.Match)` + `SetWorn(player.Replay.Worn)`
-  （版本 3 才有，老录像谁都不戴）；读不到 / 解析不了记一次异常、状态框里留着那一行，不去联机。
+  （版本 3 才有，老录像谁都不戴）；读不到 / 解析不了记一次异常、状态框里留着那一行，不去联机。**控制**（2026-12-21 起）：
+  空格暂停 / 继续，`.` 前进一个 tick，`,` 退一个 tick（`ReplayPlayer.Seek`），框下面一条进度条可以拖（`OnGUI` 只记下拖到哪，
+  `Update` 里才 `Seek`）、一个暂停 / 继续、一个单步的按钮；状态行暂停时是 `Replay  tick N / T  [paused] …`。
   **热座的入口**（2026-12-21）：勾了 `hotSeat`（没填录像）也不联机 —— `Start` 本地开一局（`hotSeatSeed`，默认 7），`Update` 按
   真实时间攒 tick（`hotSeatTicksPerSecond`，默认 60 = 开发窗口的节奏），每个 tick `ReadKeys(Input.GetKey / GetKeyDown)` →
   `Seat.Poll(Local, 0, …)` → `Local.Step`，"刚按下"只算这一帧的第一个 tick（一次性动作一次按键只发一次）；每帧

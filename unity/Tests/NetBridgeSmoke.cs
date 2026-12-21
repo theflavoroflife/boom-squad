@@ -36,7 +36,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -49,6 +49,7 @@ internal static class NetBridgeSmoke
                 case "-name": name = args[i + 1]; break;
                 case "-api": api = args[i + 1]; break;
                 case "-play-replay": playReplay = args[i + 1]; break;
+                case "-seek-check": seekCheck = args[i + 1]; break;
                 case "-hats": hats = args[i + 1]; break;
                 case "-hotseat": hotSeat = args[i + 1]; break;
                 case "-autopass": autoPass = args[i + 1]; break;
@@ -85,7 +86,14 @@ internal static class NetBridgeSmoke
         if (hats != null)
             return NameHats(hats);
         if (playReplay != null)
-            return PlayReplay(playReplay);
+        {
+            if (seekCheck != null && seekCheck != "0" && seekCheck != "1")
+            {
+                Console.Error.WriteLine("netsmoke: -seek-check wants 0 or 1, got \"" + seekCheck + "\"");
+                return 2;
+            }
+            return PlayReplay(playReplay, seekCheck == "1");
+        }
         if (hotSeatBot != null)
         {
             ulong seed;
@@ -124,7 +132,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED [-threaded 1]]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot]] [-hotseat-bot SEED [-threaded 1]]");
             return 2;
         }
 
@@ -618,7 +626,10 @@ internal static class NetBridgeSmoke
         return 0;
     }
 
-    static int PlayReplay(string path)
+    // `-seek-check 1`：不从头放到底，核对拖进度条那条路（`ReplayPlayer.Seek`）：先放到 2/3 处、倒回 1/3 处，哈希要和一份新开的、
+    // 一路放到 1/3 处的一样；直接拖到末尾要 Done 且 Verified；拖回 0 再放到底，挖过的块数和一路放过来的一样多、还是 Verified。
+    // 哪一条不成立就 `client   FAIL` 退出 1；hosts/matchd 的 `TestCSharpClientPlaysARecordedReplay` 比块数。
+    static int PlayReplay(string path, bool seekCheck)
     {
         byte[] file;
         try
@@ -647,6 +658,8 @@ internal static class NetBridgeSmoke
                     player.Replay.Worn[seat].Length == 0 ? "-" : string.Join(",", player.Replay.Worn[seat]));
         using (player)
         {
+            if (seekCheck)
+                return SeekCheck(player, file);
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (player.Step()) { }
             // carved = 放的这一路数到的 TerrainCarved：要和联机打同一局时数到的一样多（Go 测试比）；content = 内容块的字节数
@@ -657,6 +670,48 @@ internal static class NetBridgeSmoke
                 player.Match.StateHash(), player.Winner, player.Verified, clock.Elapsed.TotalSeconds);
             return player.Verified ? 0 : 1;
         }
+    }
+
+    static int SeekCheck(ReplayPlayer player, byte[] file)
+    {
+        uint total = player.Replay.Ticks, far = total * 2 / 3, back = total / 3;
+        while (player.Tick < far && player.Step()) { }
+        if (!player.Seek(back) || player.Tick != back)
+        {
+            Console.WriteLine("client   FAIL  seek to {0} did not land there (tick {1})", back, player.Tick);
+            return 1;
+        }
+        ulong h = player.Match.StateHash(), freshHash;
+        using (ReplayPlayer fresh = new ReplayPlayer(file))
+        {
+            while (fresh.Tick < back && fresh.Step()) { }
+            freshHash = fresh.Match.StateHash();
+        }
+        if (h != freshHash)
+        {
+            Console.WriteLine("client   FAIL  seek to {0} gives 0x{1:x16}, a fresh play to {0} gives 0x{2:x16}", back, h, freshHash);
+            return 1;
+        }
+        Console.WriteLine("client   replay  seek  step-to={0} seek={1} hash=0x{2:x16} fresh=0x{3:x16} ok", far, back, h, freshHash);
+        if (!player.Seek(total) || !player.Done || !player.Verified)
+        {
+            Console.WriteLine("client   FAIL  seek to the end: done={0} verified={1}", player.Done, player.Verified);
+            return 1;
+        }
+        Console.WriteLine("client   replay  seek  to=end ticks={0} hash=0x{1:x16} winner={2} verified={3}", player.Tick, player.Match.StateHash(), player.Winner, player.Verified);
+        if (!player.Seek(0) || player.Tick != 0 || player.Done || player.CarvedTotal != 0)
+        {
+            Console.WriteLine("client   FAIL  seek to 0: tick={0} done={1} carved={2}", player.Tick, player.Done, player.CarvedTotal);
+            return 1;
+        }
+        while (player.Step()) { }
+        if (!player.Verified)
+        {
+            Console.WriteLine("client   FAIL  playing again after a seek to 0 did not verify");
+            return 1;
+        }
+        Console.WriteLine("client   replay  seek  to=0 then played: carved={0} hash=0x{1:x16} verified={2}", player.CarvedTotal, player.Match.StateHash(), player.Verified);
+        return 0;
     }
 
     // 一局没跑起来（或者中途被握手级拒绝、连接死掉）：roomcli 同样的三类，退出码 2。

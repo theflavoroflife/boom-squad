@@ -747,6 +747,19 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
 		}
 	}
+	// 拖进度条（`ReplayPlayer.Seek`：录像确定，"倒回去"只有一条路 —— 从头重放到那个 tick）：先放到 2/3 处再倒回 1/3 处，
+	// 哈希要和一份新开的、一路放到 1/3 处的一样；直接拖到末尾要 Done 且 Verified（终局哈希等于头部的）；拖回 0 再放到底，
+	// 挖过的块数和第一遍一样多（`CarvedTotal` 重头数）、还是 Verified。
+	seek := play("-play-replay", recording, "-seek-check", "1")
+	for _, want := range []string{"client   replay  seek  step-to=", " hash=0x", " ok", "client   replay  seek  to=end ticks=", " verified=True",
+		"client   replay  seek  to=0 then played: carved=" + carved[1] + " ", " verified=True"} {
+		if !strings.Contains(seek, want) {
+			t.Fatalf("the C# client did not print %q while seeking in %s:\n%s", want, recording, seek)
+		}
+	}
+	if n := strings.Count(seek, "client   FAIL"); n != 0 {
+		t.Fatalf("the C# client reported %d failure(s) while seeking in %s:\n%s", n, recording, seek)
+	}
 	// 头部记的格式是 3，末尾那一块说的就是开局那刻每个席位戴的（人两件、bot 没戴）。
 	if format := binary.LittleEndian.Uint16(file[simhost.ReplayFormatOffset:]); format != simhost.ReplayFormatWithWorn {
 		t.Fatalf("%s says container format %d, want %d", recording, format, simhost.ReplayFormatWithWorn)

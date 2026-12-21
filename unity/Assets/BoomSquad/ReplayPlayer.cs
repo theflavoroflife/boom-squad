@@ -198,6 +198,30 @@ namespace BoomSquad
             return false;
         }
 
+        // 拖到第 `to` 个 tick（Unity 里的进度条、单步退回去）。录像确定，所以"倒回去"只有一条路：从一份新开的局一路重放到
+        // `to`；往前拖也走同一条路（几千 tick 几毫秒，不值得分两条路）。`CarvedThisFrame` 先清空，再记下 0..to 之间挖过的
+        // 每一块（调的人要么就这么一块一块画，要么整张重画），`CarvedTotal` 重头数。`to` 大于总 tick 数：什么都不动、回 false。
+        // 回 true 之后 `Tick == to`；`to == Ticks` 时 `Done` / `Verified` / `Winner` 和一路放过来的意思一样。
+        public bool Seek(uint to)
+        {
+            if (to > Replay.Ticks)
+                return false;
+            if (to == tick)
+                return true;
+            Match.Dispose();
+            Match = new SimMatch(Replay.Spec, Replay.MapSeed, Replay.Content);
+            tick = 0;
+            next = 0;
+            Done = false;
+            Winner = -1;
+            Verified = false;
+            CarvedTotal = 0;
+            CarvedThisFrame.Clear();
+            while (tick < to)
+                Step();
+            return true;
+        }
+
         public void Dispose()
         {
             if (Match != null)
