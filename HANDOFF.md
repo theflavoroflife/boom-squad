@@ -6,7 +6,10 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**准星线**（`f9d6900`）：Unity 壳里开发窗口那条瞄准虚线的
+   对应物 —— `AimGuide.Read` 给出炮口（`sim_muzzle`）到线尾（方向走新导出的 `sim_dir`、长 `48 + power >> 9`）那一段，`WormDrawer` 画成一串白方块；
+   冒烟 `-hotseat-bot 7` 多四行 `aimline` + 两行 `aim` + 收场后 `hidden`，`TestCSharpAimGuidePointsWhereTheShotGoes` 先红后绿、三处变异各红一次。
+   编辑器里没看过（本机没 Unity）。再前面是 **收场**（`ce28d30`）：HUD 的 `Over` / `Winner`（收场之后还有虫子活着的那一队），hud 行末多 `over=队号`，
    `Lines()` 多一行 `game over   team 0 wins`；`TestCSharpHudNamesTheWinner` 先红后绿（第一版 `Winner` 忘了初始化成 `Nobody`，开局那行成了
    `over=0`，测试抓到）。编辑器里没看过（本机没 Unity）。再前面是 **回合计时**（`3a360d6`）：HUD 多一行 —— 第几回合、武器槽、瞄准相位还剩几秒（本地 1,800 tick 一回合、
    60 tick 一秒、向上取整）、瞄准角、力度；冒烟 `-hotseat-bot 7` 多三行 `turn` + 六行定死的 `hudclock`，`TestCSharpHudCountsDownTheTurn`
@@ -69,7 +72,9 @@
    矩阵跟着 skipped；拿到 runner 的六列全绿（129 的闸表 14 分 19 秒、45 条，bot-noise 8,267 tick；Windows 列 5 分 20 秒）。仓库是公开的、
    macOS 不记分钟，githubstatus.com 当时没有事故；和代码无关（这两刀只改 HANDOFF.md）；和 §6 第 24 条同一种（runner 紧张、排队到点
    被取消）。没重跑（重跑要你点头）；后面的推送自己再排：第 131 次（`3ad91db`）的 macOS 那一格排了 5 分钟（16:02:39 → 16:07:38Z）
-   排到了、绿了，矩阵也绿了。CI 第 130 次（`fa61c33`，个人页那刀的交接）/ 第 131 次（`3ad91db`，HUD 那刀的交接）**全绿**
+   排到了、绿了，矩阵也绿了。CI 第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）**又红在 macOS 那一格**（同样排队 15 分钟没排到、被取消；
+   这两个提交只改 HANDOFF.md / README.md；没重跑），中间的第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（macOS 各排了 5 分钟；134 的闸表
+   13 分 51 秒、bot-noise 8,435 tick；Windows 列 5 分 47 秒；§3）。CI 第 130 次（`fa61c33`，个人页那刀的交接）/ 第 131 次（`3ad91db`，HUD 那刀的交接）**全绿**
    （macOS 那一格分别排了 10 分钟 / 5 分钟才排到；131 的闸表 14 分 12 秒、45 条，bot-noise 8,429 tick；Windows 列 3 分 56 秒；§3）。
    CI 第 127 次（`ba0b4b0`，线程上想那刀的交接）**全绿**（闸表 14 分 07 秒、45 条，bot-noise 8,441 tick；Windows 列 4 分 48 秒，
    线程上想的那条 C# 测试过了；§3）。CI 第 126 次（`f4eb906`，HTTP 端口那刀的交接）**全绿**（闸表 13 分 35 秒、45 条，bot-noise 8,045 tick；Windows 列 5 分 24 秒，
@@ -234,7 +239,8 @@
 和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿、第 123 次（`5fbbe53`）全绿、第 124 次（`982c71a`）全绿、第 125 次（`653c0a2`）红在 Windows 列的 C# 桥冒烟
 （CS0246，`08dc32c` 修：`BotDecision` 挪进 SimNative.cs；其余六列绿）、第 126 次（`f4eb906`）/ 第 127 次（`ba0b4b0`）全绿、第 128 次（`ec0efab`）/ 第 129 次（`c0529ea`）红在 macOS 那一格
 （排队 15 分钟没排到 runner、被平台取消，矩阵 skipped；其余六列绿；没重跑）、第 130 次（`fa61c33`）/ 第 131 次（`3ad91db`）全绿
-（macOS 那一格排了 10 / 5 分钟才排到）（见 §3）。2026-12-21，见 §5）。
+（macOS 那一格排了 10 / 5 分钟才排到）、第 132 次（`10df812`）/ 第 135 次（`8b32cb3`）红在 macOS 那一格（同 128 / 129，排队到点被取消；
+没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -698,6 +704,15 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`10df812` / `8da8082`（交接：回合计时）/ `7632901`（交接：收场）/ `8b32cb3`（交接：文档）在 GitHub Actions 上：
+  第 132 / 135 次红在 macOS 那一格，第 133 / 134 次全绿**（run id 50843844528 / 50843954313 / 50844672608 / 50844959844）：132 的
+  `aarch64-apple-darwin`（`macos-latest`）16:16:16 排队 → 16:31:18Z 被取消（15 分 02 秒，`runner` 空、没有日志），135 的 16:21:46 →
+  16:36:48Z 同一个样子，两次的 12 格矩阵跟着 skipped；其余五列（fmt + clippy、wasm、Windows、Linux、闸表）两次全绿（132 的闸表 13 分 15 秒）。
+  和 §6 第 24 条同一种（runner 紧张、排队到点被取消）：这四个提交只改 HANDOFF.md / README.md 和 C#，macOS 那一列不编 C#。中间的 133 / 134
+  排到了：macOS 各排了 5 分钟（133：16:16:47 → 16:21:52Z 开跑，2 分 07 秒绿；134：16:20:21 → 16:25:25Z，1 分 48 秒绿），矩阵跟着绿。
+  134 的闸表作业 16:20:28→16:34:19Z（13 分 51 秒），第 45 条 `bot-noise`：8,435 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0x6b33a1e0576b4c21` ≠ 稳态 `0x889acb7c81064d5a`、重放 OK；Windows 5 分 47 秒（收场那条 `TestCSharpHudNamesTheWinner` 在里面），Linux
+  2 分 06 秒，wasm 33 秒，lint 24 秒。133 的闸表 16:16:56→16:31:43Z（14 分 47 秒），Windows 4 分 43 秒。没重跑（重跑要你点头）。
 - **2026-12-21（UTC），`fa61c33`（交接：个人页）/ `3ad91db`（交接：HUD）在 GitHub Actions 上全绿**（第 130 / 131 次运行，run id
   50838988438 / 50841049412）：两次的 macOS 作业都排了一阵才排到 runner（130：15:52:08 排队 → 16:02:13 开跑，10 分钟；131：16:02:39 →
   16:07:38Z，5 分钟），排到之后各 2 分 11 秒 / 2 分 32 秒绿，12 格矩阵跟着绿（16:04:30→16:04:32Z / 16:10:17→16:10:21Z）。130 的闸表作业
@@ -1319,7 +1334,7 @@ bot 那几刀不碰 `sim`。
 | M0–M3 | 规则模拟、可破坏地形、回合制、确定性验收、录像 | 全部完成 |
 | M4 / M4.5 | 联机对战、bot | 全部完成 |
 | M5 | 身份票据、撮合、账号、经济、结算、等级分 | 功能都有；几处还是简化版（见下） |
-| M6 | 美术 / UI / 音效 / 打磨 | 玩法和 C# 模拟桥已实现；Unity 壳（MonoBehaviour）2026-12-21 有了第一版 —— 热座 / 联机 / 放录像（拖进度条）/ 商城 / 个人页 / HUD（血、轮到谁、回合计时、收场）都是 OnGUI 的文字版，只编过、没在编辑器里跑过。贴图、场景文件、音效、手感待开发 |
+| M6 | 美术 / UI / 音效 / 打磨 | 玩法和 C# 模拟桥已实现；Unity 壳（MonoBehaviour）2026-12-21 有了第一版 —— 热座 / 联机 / 放录像（拖进度条）/ 商城 / 个人页 / HUD（血、轮到谁、回合计时、收场）都是 OnGUI 的文字版，场景里另有准星线（一串小方块），只编过、没在编辑器里跑过。贴图、场景文件、音效、手感待开发 |
 | M7 | Steam 发布 | 没开始（只有服务端的 Steam 登录做了） |
 
 **做完的**：M0–M4.5 全部；M5（票据身份、撮合 + 托管编排、账号存储、L1b 经济、对局结算、
@@ -3139,6 +3154,24 @@ left=Ss aim=D power=P`。写的时候踩的两脚：① 断言写了"队 1 的�
 `TestCSharpBotSeatPlaysAMatch` / `TestCSharpThreadedBotSeatPlaysTheSameGame`（同一个冒烟多九行）和 `TestUnityShellCompiles` 绿。
 跳过的：没在编辑器里看过（本机没 Unity）；风没画（`RenderView` 里没有风，要加得动 FFI 布局 —— 而布局一变 `SIM_VERSION` 就要
 跟着变，它是协议的一部分，所以单独一刀）；回合计时只是文字，没有画成条。
+
+**准星线**（2026-12-21，`f9d6900`；`crates/sim-ffi/src/lib.rs`、`unity/Assets/BoomSquad/AimGuide.cs`（新）/ `SimNative.cs` / `SimMatch.cs` /
+`WormDrawer.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：Unity 壳里开发窗口那条瞄准虚线（`draw.rs`）的对应物。
+Rust 那边只多一个导出 `sim_dir(steps, out Vec2)`（瞄准角 → `trig::dir`，炮弹初速度用的那一个；`Angle::from_steps` 取模，负数 / 超过一圈
+都行），单元测试 `sim_dir_is_the_launch_direction` 核 0 / 256 / 512 / 1024 步各是哪个方向、空指针 `ERR_NULL`；`sim_muzzle` 原来就有。C# 这边：
+`Vec2Fx`（一对 Q16.16）、`SimMatch.Muzzle()` / `SimMatch.LaunchDirection(steps)`、`AimGuide.Read(match)`（瞄准相位才 `Visible`；`From` = 炮口整格，
+`To` = `From` + 方向 × `48 + power >> 9`，`>> 16` 向下取整和 `draw.rs` 的 `floor_int` 一样；`LengthOf` / `Extend` 是纯函数）；`WormDrawer.Sync`
+第一次建 23 个白方块（满力 175 格 ÷ 8 + 1），每帧把第 k 个放在炮口到线尾的 k / n 处，不在瞄准相位整串藏起来（联机时对手瞄准也画，先不分会席）。
+冒烟 `-hotseat-bot 7` 开头四段定死的 `aimline`（0 / 45 / 90 / 180 度：`to 48,0` / `to 123,123` / `to 0,48` / `to -64,0`）、同 hud 那扇门的两行
+`aim`（tick 1：`from 120,305  to 199,225  len 112  aim=896 power=32768  body 113,317`；tick 517：`from 901,365  to 821,285  … aim=640`）、收场后
+`client   aim  tick 1181  hidden`。验了的：Go 的 `TestCSharpAimGuidePointsWhereTheShotGoes` 先红（没有 `aimline` 行）后绿 —— 拿 `aim` 用浮点
+cos / sin 另算一遍方向核 `To`（±2 格）、核炮口离身体中心（脚底上方 4 格 = `WORM_H` / 2）正好 10 格、核长度那一项和收场后那一行；
+`target/hv/mut-aim.py` 三处变异各红一次（力度那一项 `>> 8`：红在 `len 175`；方向偏 32 步：红在 `to (213,242)` 想要 (79,−79)；永远不 hidden：
+红在"要正好一行 hidden"）；`cargo test -p sim-ffi` / clippy / fmt、`scripts/unity-bridge-smoke.ps1`、`TestUnityShellCompiles`、三条 HUD 测试 +
+两条 bot-seat 测试绿。写的时候踩的一脚：冒烟用的是 `target/unity-bridge/sim_ffi.dll` 这份缓存，`cargo build --release` 编的是
+`target/release` —— 第一次跑是 `EntryPointNotFoundException: sim_dir`，`--target-dir target/unity-bridge` 重编再拷一份才对（以后每加一个 FFI
+导出都要记得这一步；`nativeSim` 只在缓存不在时才编）。跳过的：没在编辑器里看过（本机没 Unity）；小方块的疏密 / 大小 / 颜色没调过；
+`WormDrawer` 那一段只有 `TestUnityShellCompiles` 编过。
 
 **收场**（2026-12-21，`ce28d30`；`unity/Assets/BoomSquad/Hud.cs`、`unity/Tests/NetBridgeSmoke.cs`、`hosts/matchd/csharp_test.go`）：
 HUD 的第三块。`Hud.Over` = `IsOver`，`Hud.Winner` = 收场之后还有虫子活着的那一队（收场之后至多一队，从低号找；和 sim
