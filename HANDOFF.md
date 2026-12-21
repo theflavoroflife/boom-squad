@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 壳里的商城面板**（`0778299`）：`ShopPanel`（不靠 Unity 的普通类）`OpenAsync(gate, api, name)` =
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 壳里的个人页**（`8e2012b`）：`ProfilePanel`（和商城面板共用抽出来的 `GatePanel`）= 登录 + 战绩三行 +
+   最近 10 局；点开一局 `LoadReplayAsync` 把录像从 apid 拿来（新开一份 `ReplayPlayer`，tick 0），`BoomSquadRunner.Update` 看到
+   `page.Replay != null` 就 `TakeReplay()` 交给 `Player`（进度条 / 暂停 / 单步都在）；没有录像的一局是 404，面板上的一句话。冒烟
+   `-profile 1 -gate … -api … -name csharp` 对着录过一局的替身 apid：先点一局没有的（`refused: 404`），再点第一局放到底（`verified=True`）；
+   `TestCSharpClientPlaysARecordedReplay` 多比这几行（先红后绿）。编辑器里没点过（本机没 Unity）。
+   再前面是 **Unity 壳里的商城面板**（`0778299`）：`ShopPanel`（不靠 Unity 的普通类）`OpenAsync(gate, api, name)` =
    登录 + 钱包（新的 `GateClient.Wallet`）+ 目录 + 戴着的一览，四次请求都在线程池上、主线程只看 `Busy` / `State`；`BuyAsync` /
    `WearAsync`，被拒（402 / 409）留在 `Error` 里、面板还是 Ready，只有打不开才是 Failed；`BoomSquadRunner` 按 Tab 开 / 关，右上角一块
    OnGUI（只编过）。冒烟 `-shop 1 -gate … -api … -name shopper`（真 gated + 替身 apid），`TestCSharpShopPanelOpensBuysAndWears`
@@ -3054,6 +3059,22 @@ Worn / Wear`，冒烟打完之后问一遍），场景里没有入口。`ShopPan
 目录、戴）和 apid 不在家（`http://127.0.0.1:1`）那一遍的 `client   shop  failed …` + 退出 2；`TestUnityShellCompiles` 绿（替身加
 `KeyCode.Tab`）；真 apid 的 `/v1/wallet` 只核了对格式（`hosts/apid/main.go` 的 `wallet`：`coins %d\ngems %d`），冒烟没对真 apid 跑过。
 跳过的：面板没在编辑器里点过（本机没 Unity）；`Worn` 没和 `Buy` 之后的目录对账（买了一件不会自动戴上，和 apid 一样）；变异脚本没写。
+
+**Unity 壳里的个人页**（2026-12-21，`8e2012b`；`unity/Assets/BoomSquad/GatePanel.cs`（新，从 `ShopPanel` 抽出来的那一半：登录、
+线程上的请求、`Busy` / `State` / `Error` / `Revision`、`Dispose` 等在飞的落地）/ `ProfilePanel.cs`（新）/ `ShopPanel.cs` / `BoomSquadRunner.cs`、
+`unity/Tests/NetBridgeSmoke.cs` / `UnityEngineStub.cs`、`hosts/matchd/csharp_test.go`）：商城面板落地之后个人页是同一个形状，所以先把共用的
+那一半抽成 `GatePanel`（商城那条测试照旧绿，`ShopPanel.Phase` → `GatePanel.Phase`）。`ProfilePanel.OpenAsync` = 登录 + `Profile` +
+`Matches(10)`；`LoadReplayAsync(battle)` = `FetchReplay` → `new ReplayPlayer(bytes)`（tick 0，一帧都没放），手里的旧录像先放掉；404 是
+`Error`、`Replay` 还是 null；`TakeReplay()` 把录像交给放像的那一路之后面板不再管它（`Release` 只放手里还剩的）。Unity 那边：`profileKey`
+（默认 P）`ToggleProfile()`，左边、状态框下面一块 OnGUI（一局一行 + `watch`，`Session` 在 Running 时不给点 —— 放像和打局不能同时占着
+`Player` / `Session`），`Update` 看到 `page.Replay != null` 就把 `Player` 换成它、放像的状态归零（暂停 / 单步 / 进度 / 零头）。冒烟
+`-profile 1`：先点 `no-such-battle`（必须 `refused: 404`、面板 Ready、手里没录像），再点第一局：`Tick == 0` → 放到底 → `Done` 且
+`Verified`，打 `client   profile-page  replay <局号> ticks=… winner=… verified=True carved=…`。写的时候踩的一脚：替身 apid
+（`c.fakeApid`）没有战绩 / 局数 / 录像三条 GET，冒烟一开就 404 → 测试前面挂了一层 `httputil.NewSingleHostReverseProxy` 的壳：这三条自己答
+（录像就是落盘的那份）、别的转给替身；局数那一行的"玩家"一栏是**账号**不是名字（`GateClient.Matches` 拆成 `ulong`，写 `csharp,0` 是
+FormatException），要在 Go 里先登录一次拿到账号。验了的：`TestCSharpClientPlaysARecordedReplay` 多比四行（先红在 `unknown flag
+-profile`，退出码 2；绿 18 秒）；`TestCSharpShopPanelOpensBuysAndWears`（抽基类之后）和 `TestUnityShellCompiles`（替身加 `KeyCode.P`）绿。
+跳过的：没在编辑器里点过（本机没 Unity）；"联机打着的时候不给点"只在代码里，没有测试；变异脚本没写。
 
 **battle 分流的变异**（2026-12-21，`dd7eb15`；`core/battle.go` 的 `route`、`worms/battle_test.go`）：分流那一层原来只有绿的，
 `target/hv/mut-join.py` 四条变异各红一次：不看 Hello 里的房间号一律塞给 7 号房 → `TestBattleRoutesByRoom` 红在"room 9's client failed"；
