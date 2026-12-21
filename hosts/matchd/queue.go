@@ -49,11 +49,19 @@ type entry struct {
 // RatingFunc 给出一个排队者的等级分（matchd 问的是 apid 的 `GET /v1/profile`，带这个人的会话）。
 type RatingFunc func(account uint64, session []byte) (int, error)
 
-// 等级分差在窗口里的两个人才算同伴；窗口随排在最前面的那个人等的时间变宽（等得越久越愿意将就）。
-const (
-	mmrWindow    = 200
-	mmrPerSecond = 100
-)
+// mmrPolicy 是配对窗口的两个数（`-mmr-window` / `-mmr-widen`）：等级分差在窗口里的两个人才算同伴，窗口随排在
+// 最前面的那个人等的时间变宽 —— 等得越久越愿意将就。`DefaultMMR` 是占位值，没按真人数过。
+type mmrPolicy struct {
+	window    int // 一开始允许的等级分差
+	perSecond int // 每等一秒再放宽多少
+}
+
+var DefaultMMR = mmrPolicy{window: 200, perSecond: 100}
+
+// at 是等了这么久之后允许的差。
+func (p mmrPolicy) at(waited time.Duration) int {
+	return p.window + p.perSecond*int(waited/time.Second)
+}
 
 type result struct {
 	a   Assignment
@@ -76,7 +84,8 @@ type line interface {
 	// Leave 把一个还在队里的人拿出来。
 	Leave(account uint64) error
 	// Take 决定下一局是谁、把他们从队里拿走、给一个房间号；没人能凑就回空的。
-	Take(seats int, fillAfter time.Duration, now time.Time) (room uint64, group []entry, err error)
+	// 挑人的策略是 `pick`，`mmr` 是它的窗口。
+	Take(seats int, fillAfter time.Duration, now time.Time, mmr mmrPolicy) (room uint64, group []entry, err error)
 }
 
 // mailbox 是"你被分到哪了"怎么送到**别的进程**里排队的人手里。进程内的撮合器
@@ -106,6 +115,7 @@ type Matcher struct {
 	line      line
 	mail      mailbox
 	rating    RatingFunc // nil = 不问，谁的等级分都不知道
+	mmr       mmrPolicy  // 配对窗口（-mmr-window / -mmr-widen）
 
 	mu       sync.Mutex
 	stopping bool               // 收场开始了（`Stop`）：不再凑新的局、不再收排队的人
@@ -113,7 +123,7 @@ type Matcher struct {
 }
 
 func NewMatcher(seats int, fillAfter time.Duration, open OpenFunc) *Matcher {
-	return &Matcher{seats: seats, fillAfter: fillAfter, open: open, now: time.Now,
+	return &Matcher{seats: seats, fillAfter: fillAfter, open: open, now: time.Now, mmr: DefaultMMR,
 		logf: func(string, ...any) {}, line: &memLine{nextRoom: 1}, waiting: map[uint64]*waiter{}}
 }
 
@@ -199,7 +209,7 @@ func (m *Matcher) Tick() {
 			m.mu.Unlock()
 			break
 		}
-		room, group, err := m.line.Take(m.seats, m.fillAfter, m.now())
+		room, group, err := m.line.Take(m.seats, m.fillAfter, m.now(), m.mmr)
 		if err != nil {
 			m.mu.Unlock()
 			m.logf("queue    %v", err)
@@ -299,8 +309,8 @@ func (l *memLine) Leave(account uint64) error {
 	return nil
 }
 
-func (l *memLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint64, []entry, error) {
-	group := pick(l.queue, seats, fillAfter, now)
+func (l *memLine) Take(seats int, fillAfter time.Duration, now time.Time, mmr mmrPolicy) (uint64, []entry, error) {
+	group := pick(l.queue, seats, fillAfter, now, mmr)
 	if len(group) == 0 {
 		return 0, nil, nil
 	}
@@ -321,18 +331,18 @@ func (l *memLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint6
 }
 
 // pick 是撮合的策略本身（进程内的队和 Redis 里的队共用它）：排在最前面的那个人当锚 —— 他等得最久，
-// 他等的时间决定他愿意和差多少分的人一局（`mmrWindow` 起步、每秒宽 `mmrPerSecond`）；合得来的人按
-// 分数差从小到大挑。凑不满一局、锚也没等够 `fillAfter`：谁也不动（回空）。等级分不知道的（0）
-// 和谁都合得来，那样就是先来后到 —— `-dev` 模式下和从前一模一样。
+// 他等的时间决定他愿意和差多少分的人一局（`mmr.at`）；合得来的人按分数差从小到大挑。凑不满一局、
+// 锚也没等够 `fillAfter`：谁也不动（回空）。等级分不知道的（0）和谁都合得来，那样就是先来后到 ——
+// `-dev` 模式下和从前一模一样。
 //
 // 只看锚和别人的差，不看被挑中的人彼此的差：锚 1000、窗口 300 的时候 700 和 1300 都合得来，
 // 他们俩差 600。先这样：三个以上真人同时排队的情形现在本来就少。
-func pick(q []entry, seats int, fillAfter time.Duration, now time.Time) []entry {
+func pick(q []entry, seats int, fillAfter time.Duration, now time.Time, mmr mmrPolicy) []entry {
 	if len(q) == 0 {
 		return nil
 	}
 	head := q[0]
-	window := mmrWindow + mmrPerSecond*int(now.Sub(head.since)/time.Second)
+	window := mmr.at(now.Sub(head.since))
 	near := make([]entry, 0, len(q)-1)
 	for _, e := range q[1:] {
 		if e.mmr == 0 || head.mmr == 0 || abs(e.mmr-head.mmr) <= window {

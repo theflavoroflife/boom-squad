@@ -65,13 +65,13 @@ func TestFarRatingsWaitForTheWindowToWiden(t *testing.T) {
 	m.Enqueue(21, nil)
 	m.Enqueue(22, nil)
 	c.t = c.t.Add(2 * time.Second)
-	_, group, err := m.line.Take(m.seats, m.fillAfter, c.now())
+	_, group, err := m.line.Take(m.seats, m.fillAfter, c.now(), m.mmr)
 	if err != nil || len(group) != 0 {
 		t.Fatalf("Take at 2 s gave %v (%v), want nobody: the window is only %d wide and they are 500 apart",
-			group, err, mmrWindow+2*mmrPerSecond)
+			group, err, DefaultMMR.at(2*time.Second))
 	}
 	c.t = c.t.Add(time.Second)
-	_, group, err = m.line.Take(m.seats, m.fillAfter, c.now())
+	_, group, err = m.line.Take(m.seats, m.fillAfter, c.now(), m.mmr)
 	if err != nil || len(group) != 2 || group[0].account != 21 || group[1].account != 22 {
 		t.Fatalf("Take at 3 s gave %v (%v), want [21 22] once the window reached 500", group, err)
 	}
@@ -328,5 +328,71 @@ func TestClosestCompanionsFirst(t *testing.T) {
 	recv(t, d)
 	if got := f.rooms[0]; len(got) != 3 || got[0] != 71 || got[1] != 74 || got[2] != 72 {
 		t.Fatalf("room opened with %v, want [71 74 72] (closest first; 73 waits)", got)
+	}
+}
+
+// 窗口的两个数是撮合器的参数（`-mmr-window` / `-mmr-widen`）：定成 0 / 0 的话差 1 分的两个人也永远凑不上，
+// 窗口 1 就马上凑上。
+func TestWindowIsTunable(t *testing.T) {
+	m, _, c := newTest(0)
+	m.mmr = mmrPolicy{}
+	rated(m, map[uint64]int{81: 1000, 82: 1001})
+	m.Enqueue(81, nil)
+	m.Enqueue(82, nil)
+	c.t = c.t.Add(time.Hour)
+	_, group, err := m.line.Take(m.seats, m.fillAfter, c.now(), m.mmr)
+	if err != nil || len(group) != 0 {
+		t.Fatalf("Take with a zero window gave %v (%v), want nobody even after an hour", group, err)
+	}
+	m.mmr = mmrPolicy{window: 1}
+	_, group, err = m.line.Take(m.seats, m.fillAfter, c.now(), m.mmr)
+	if err != nil || len(group) != 2 {
+		t.Fatalf("Take with a window of 1 gave %v (%v), want [81 82]", group, err)
+	}
+}
+
+// `-mmr-window -1`：按等级分配对整个关掉 —— matchd 不问 apid 要等级分，排队的人照旧先来后到。
+func TestNegativeWindowTurnsRatingsOff(t *testing.T) {
+	c, bin := buildHosts(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("matchd:\n%s", c.log("matchd"))
+		}
+	})
+	key, token := gateKeys(t, bin, c.dir)
+	raw, err := os.ReadFile(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.service = strings.TrimSpace(string(raw))
+	gate := "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
+		"-listen", host(gate))
+	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
+	fake := &ratingApid{gate: gate, service: c.service, mmr: map[uint64]int{1: 1000}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	c.api = srv.URL
+	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", filepath.Join(c.dir, "records"))
+	match := "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0",
+		"-ticks", "6000", "-mmr-window", "-1")
+	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+	c.awaitLog(t, "matchd", `queue\s+ratings are off \(-mmr-window -1\)`)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin["roomcli"], "-wasm", c.wasm, "-match", match, "-gate", gate,
+		"-signin", "dave", "-expect", "").CombinedOutput()
+	if err != nil {
+		t.Fatalf("roomcli: %v\n%s\n--- matchd:\n%s", err, out, c.log("matchd"))
+	}
+	if strings.Contains(c.log("matchd"), "(mmr ") {
+		t.Fatalf("ratings were asked for although -mmr-window is -1:\n%s", c.log("matchd"))
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.asked) != 0 {
+		t.Fatalf("apid's stand-in was asked for %d ratings (%v), want none", len(fake.asked), fake.asked)
 	}
 }

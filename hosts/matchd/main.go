@@ -415,6 +415,11 @@ func main() {
 			"also where a queueing player's rating comes from (GET /v1/profile) — close ratings pair first")
 	queueURL := flag.String("queue", "",
 		"redis://host:port: keep the queue in Redis so that several matchd share it (empty = in this process)")
+	mmrWindow := flag.Int("mmr-window", DefaultMMR.window,
+		"with -api: two queueing players whose ratings differ by at most this pair at once; wider gaps wait until the window widens "+
+			"(-mmr-widen); -1 = do not ask for ratings at all (pairing in arrival order)")
+	mmrWiden := flag.Int("mmr-widen", DefaultMMR.perSecond,
+		"with -api: how many more rating points the pairing window allows per second the longest-waiting player has waited")
 	shutdownGrace := flag.Duration("shutdown-grace", 30*time.Second,
 		"on Ctrl-C / SIGTERM / POST /v1/shutdown: no new matches; wait this long for running rooms to finish, then kill them")
 	flag.Parse()
@@ -543,10 +548,13 @@ func main() {
 	}
 	m := NewMatcher(*seats, *fillAfter, l.open)
 	m.logf = logf
-	if *api != "" {
+	if *api != "" && *mmrWindow >= 0 {
 		// 有人排队就问 apid 他的等级分：撮合按分数相近优先（`pick`）；没给 -api（-dev）谁的等级分都不知道，
-		// 还是先来后到。
+		// 还是先来后到；-mmr-window -1 也不问（按等级分配对整个关掉）。
 		m.rating = ratingFrom(*api)
+		m.mmr = mmrPolicy{window: *mmrWindow, perSecond: *mmrWiden}
+	} else if *mmrWindow < 0 {
+		logf("queue    ratings are off (-mmr-window %d): close ratings do not pair first", *mmrWindow)
 	}
 	if *queueURL != "" {
 		opts, err := redis.ParseURL(*queueURL)

@@ -134,7 +134,7 @@ func (l *redisLine) snapshot(ctx context.Context) ([]entry, error) {
 	return q, nil
 }
 
-func (l *redisLine) Take(seats int, fillAfter time.Duration, now time.Time) (uint64, []entry, error) {
+func (l *redisLine) Take(seats int, fillAfter time.Duration, now time.Time, mmr mmrPolicy) (uint64, []entry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
 	defer cancel()
 	for attempt := 0; attempt < 5; attempt++ {
@@ -142,7 +142,7 @@ func (l *redisLine) Take(seats int, fillAfter time.Duration, now time.Time) (uin
 		if err != nil {
 			return 0, nil, err
 		}
-		group := pick(q, seats, fillAfter, now)
+		group := pick(q, seats, fillAfter, now, mmr)
 		if len(group) == 0 {
 			return 0, nil, nil
 		}
