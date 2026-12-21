@@ -2,15 +2,25 @@ package testutil
 
 import "testing"
 
-// 连续要很多个空端口，不许有重号：CI 第 91 次运行里"听一下、关掉、还回去"的拿法让 battled 的 game 和
-// control 拿到了同一个号（45177），进程 `bind: address already in use`。
+// 连要 200 个不能重号（CI 第 94 次运行：Linux 内核把给出去过的号又发了回来）。
 func TestFreePortHandsOutDistinctPorts(t *testing.T) {
-	seen := map[string]bool{}
-	for i := 0; i < 200; i++ {
-		p := FreePort(t)
-		if seen[p] {
-			t.Fatalf("FreePort handed out %s twice (call %d): a second process would get bind: address already in use", p, i)
+	seen := map[string]int{}
+	for i := 1; i <= 200; i++ {
+		addr := FreePort(t)
+		if call, again := seen[addr]; again {
+			t.Fatalf("FreePort handed out %s twice (call %d, first at %d): a second process would get bind: address already in use", addr, i, call)
 		}
-		seen[p] = true
+		seen[addr] = i
+	}
+}
+
+// 内核把给出去过的号再发回来（Linux 会）时不要，换下一个：这里用假的"内核"把它变成每次都能复现的事。
+func TestFreePortRefusesARepeatedOffer(t *testing.T) {
+	if got := freePort(func() string { return "p" }); got != "p" {
+		t.Fatalf("the first offer was refused: got %q", got)
+	}
+	offers := []string{"p", "p", "q"}
+	if got := freePort(func() string { s := offers[0]; offers = offers[1:]; return s }); got != "q" {
+		t.Fatalf("a port that was already handed out was handed out again: got %q, want q", got)
 	}
 }
