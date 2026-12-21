@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**Unity 场景里看录像的入口**（`47ba797`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**C# 放一份带自定义内容的录像 + 四条拒收**（`deb48bf`）：
+   `TestCSharpClientPlaysARecordedReplay` 里 battled 带 `-rules content/rules-example.txt`，录下来的是版本 3 **带 320 字节的内容块**
+   （之前放的只有默认内容，C# 切内容块那一段没被真文件走过）：Go 拿 wasm 问出长度核对文件，C# 放到同一个哈希、摘要多 `content=320`
+   （先红：没有这个数）；再造四份坏文件（截了尾、帧数多一帧、tick 乱序、"戴着什么"的块坏了）要求退出 1 + `client   FAIL`。
+   CI 第 118 次（`56ac439`）**全绿**（闸表 13 分 7 秒、45 条，bot-noise 8,129 tick；Apple 1 分 25 秒、矩阵 12 格；§3）。
+   再前面是 **Unity 场景里看录像的入口**（`47ba797`）：
    `BoomSquadRunner` 多一个 `replayFile`：填了就不联机，`Start` 读文件、`new ReplayPlayer`，`Update` 按真实时间攒 tick
    （`replayTicksPerSecond`，默认 480）喂 `ReplayPlayer.Step()`，地形 / 虫子 / 装饰物走和联机时同一个两个画画的组件
    （`WormDrawer.Sync(SimMatch)`、`TerrainPainter.Sync(SimMatch, carved, dirty)`，联机那一路的 `Sync(session)` 变成壳），
@@ -134,7 +139,7 @@
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
    第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 / 97 / 98 / 99 / 100 / 101 / 102 / 103 / 105 / 107 / 108 / 109 / 110 / 111 / 112 / 113 / 114 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑、第 104 / 106 次红在按负载挑的两条端到端写死了"开在哪个 battle 上"、第 115 次红在 `cargo fmt --all --check`（上一刀三个文件没过 rustfmt，`f9ee4bb` 补上）、第 116 次红在 Apple 列没排到机器
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
-全绿（Apple 列排到了机器、矩阵 12 格跑了）（见 §3）。2026-12-21，见 §5）。
+全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -598,6 +603,12 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`56ac439`（交接：Unity 场景里看录像的入口，和 `47ba797` 同一次推送）在 GitHub Actions 上全绿**（第 118 次运行，
+  run id 50771366995）：闸表作业 09:35:42→09:48:49Z（13 分 7 秒），`go test` 那一步 09:36:20 起、到 09:42:05，matchd 329.8 /
+  battled 65.4 / botworker 18.4 / taskqueue 18.9 秒；`-race` 到 09:43:38，worms 9.6 / battled 63.6 / taskqueue 19.4 / botworker 18.3 秒；
+  闸表 45 条 09:43:50→09:48:44Z（4 分 54 秒），第 45 条 `bot-noise`：8,129 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0x7bcda9cf5eb5cd82` ≠ 稳态 `0x51fd4643534eb146`；lint 09:35:31→09:35:54Z，Apple 09:35:27→09:36:52Z（1 分 25 秒），Windows
+  09:35:27→09:39:28Z（4 分 1 秒），Linux 1 分 17 秒，wasm 36 秒，矩阵 12 格 09:39:35→09:39:38Z。
 - **2026-12-21（UTC），`f570b84`（交接：Unity 场景里戴装饰物，和 `2161a21` 同一次推送）在 GitHub Actions 上全绿**（第 117 次运行，
   run id 50768431765）：`native aarch64-apple-darwin` 这次排到了机器（09:18:47→09:21:07Z，2 分 20 秒）；`fmt + clippy + append-only content`
   09:18:51→09:19:11Z；闸表作业 09:18:52→09:33:19Z（14 分 27 秒），`go test` 那一步到 09:26:05，matchd 372.6 / battled 75.1 /
@@ -2385,6 +2396,16 @@ API（`CreatePrimitive` / `Transform` / `Renderer.material` / `Material.color`�
 先写 Runner 再编 → CS1501（`TerrainPainter.Sync` 没有三个参数的）/ CS1503（`WormDrawer.Sync` 不吃 `SimMatch`），加重载之后绿。
 三条 C# 测试 + 编译 14.7 秒绿，`go vet` 干净。跳过的：**场景里的播放没跑过**（攒 tick 那几行、放出来的画面、状态框都没看过）；
 放录像那一路的 `CarvedThisFrame` 只比了总数，矩形没和联机那一路逐块比（两条路都是 `Match.CarvedRect(i)`）；变异脚本没写。
+
+**C# 放带自定义内容的录像 + 四条拒收**（2026-12-21，`deb48bf`，`hosts/matchd/csharp_test.go`（`TestCSharpClientPlaysARecordedReplay`：
+battled `-rules`、长度核对、`content=`、四条拒收）、`unity/Tests/NetBridgeSmoke.cs`（摘要多 `content=`）、`README.md`「放录像」）：
+battled 带 `-rules content/rules-example.txt` 打出来的那局录成版本 3 **带内容块** —— 之前放的只有默认内容，C# 切内容块那一段
+（从"戴着什么"前面切）没被真文件走过。Go 这边先拿 wasm 问出 `ReplayFileSize(frames)` 和 `Sizes.Content`，核对文件长度 =
+头部 + 帧 + 320 + "戴着什么"；C# 摘要多 `content=320`（先红：没有这个数）；放到同一个哈希（这一局 2,130 tick、29 帧、`carved=6`）。
+四条拒收各造一份坏文件：截了尾（当成版本 1 的文件少 7 字节 → `not a multiple of`）、头部帧数多一帧（`frames, its header says`）、
+帧的 tick 乱了序（第 1 帧排到第 0 帧前面；第 0 帧的 tick 是 0 就反过来把第 0 帧推后 → `before frame`）、席位数写成 9
+（`worn block does not parse`）—— 都是退出 1 + `client   FAIL` + 各自那句话（这几条 C# 原本就会拒，这里只是把它钉住）。
+18.5 秒绿，`go vet` 干净。跳过的：版本 2（只有内容块、没有"戴着什么"）的录像没单独造；每条拒收只试一种坏法。
 
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
