@@ -6,7 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**测试里期望的终局哈希补零到 16 位**（`e174cbc`）：CI 第 119 次 Windows 列红在上一刀的测试 ——
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座：本地一局用键盘打**（`ca3de4e`）：`HotSeat.cs`（纯 C#）照 sim-dev `controls.rs` 的映射把按键
+   变成帧，`SimMatch.LocalSpec(seed)` 开局、每个 tick `Poll` → `Step`，不要服务端；冒烟 `-hotseat 7` 按一份写死的按键表打一局，
+   `TestCSharpHotSeatMapsKeys` 逐行核对 19 帧（走路 / 瞄准跟着朝向翻 / 力度 / 选武器 / 跳 / 开火 / 结束回合，对手的回合一帧不发）；
+   `BoomSquadRunner` 多一个 `hotSeat` 开关（`ReadKeys(Input.GetKey / GetKeyDown)`），替身补 `KeyCode` / `Input`。**编辑器里没按过
+   一个键**（本机没 Unity）。CI 第 120 次（`26ea6c5`）**全绿**（闸表 13 分 37 秒、45 条，bot-noise 8,423 tick；Windows 列 3 分 22 秒 ——
+   第 119 次红的那条放录像测试补零之后绿了；§3）。再前面是 **测试里期望的终局哈希补零到 16 位**（`e174cbc`）：CI 第 119 次 Windows 列红在上一刀的测试 ——
    C# 摘要是 `{5:x16}`，Go 这边用的 `%x`，终局哈希最高一位是 0 的局（`0x098414ea806ef047`）对不上；录像本身放得对
    （`verified=True`、`content=320`）。改成 `%016x`。同一轮闸表作业红在 `TestMatchdRunsSeveralRoomsAtOnce`：room 4 的端口
    `bind: address already in use`（§6 第 34 条那种，不是这一刀的），没重跑。
@@ -15,7 +20,7 @@
    （之前放的只有默认内容，C# 切内容块那一段没被真文件走过）：Go 拿 wasm 问出长度核对文件，C# 放到同一个哈希、摘要多 `content=320`
    （先红：没有这个数）；再造四份坏文件（截了尾、帧数多一帧、tick 乱序、"戴着什么"的块坏了）要求退出 1 + `client   FAIL`。
    CI 第 118 次（`56ac439`）**全绿**（闸表 13 分 7 秒、45 条，bot-noise 8,129 tick；Apple 1 分 25 秒、矩阵 12 格；§3）；
-   第 119 次（`f55fe68`，这一刀的测试）红在上面说的两处。
+   第 119 次（`f55fe68`，这一刀的测试）红在上面说的两处；第 120 次（`26ea6c5`）全绿。
    再前面是 **Unity 场景里看录像的入口**（`47ba797`）：
    `BoomSquadRunner` 多一个 `replayFile`：填了就不联机，`Start` 读文件、`new ReplayPlayer`，`Update` 按真实时间攒 tick
    （`replayTicksPerSecond`，默认 480）喂 `ReplayPlayer.Step()`，地形 / 虫子 / 装饰物走和联机时同一个两个画画的组件
@@ -146,7 +151,7 @@
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
-和代码无关；没重跑）（见 §3）。2026-12-21，见 §5）。
+和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -610,6 +615,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`26ea6c5`（交接：期望的哈希补零，和 `e174cbc` 同一次推送）在 GitHub Actions 上全绿**（第 120 次运行，
+  run id 50775990839）：闸表作业 10:02:34→10:16:11Z（13 分 37 秒），`go test` 那一步 10:03:21 起、到 10:09:18，matchd 344.3 /
+  battled 68.7 / botworker 23.1 / taskqueue 18.8 秒；`-race` 到 10:10:59，worms 9.8 / battled 65.9 / taskqueue 19.4 / botworker 19.4 秒；
+  闸表 45 条 10:11:14→10:16:07Z（4 分 53 秒），第 45 条 `bot-noise`：8,423 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、
+  `0x55471f96b5ac2945` ≠ 稳态 `0x6e476dc7e16e0150`、重放 OK；lint 10:02:34→10:02:57Z，Apple 10:02:31→10:04:37Z（2 分 6 秒），
+  Windows 10:02:30→10:05:52Z（3 分 22 秒，第 119 次红在放录像那条测试的 `%016x` 这次绿了），Linux 2 分 3 秒，wasm 33 秒，
+  矩阵 12 格 10:05:59→10:06:02Z。
 - **2026-12-21（UTC），`f55fe68`（交接：C# 放带自定义内容的录像，和 `deb48bf` 同一次推送）在 GitHub Actions 上红两处**
   （第 119 次运行，run id 50774056675）：**Windows 列** 09:51:06→09:55:15Z，红在 `C# client against real servers` 那一步 ——
   `TestCSharpClientPlaysARecordedReplay` 期望 `hash=0x98414ea806ef047 `（`%x`，15 位），C# 打的是 `0x098414ea806ef047`（`{5:x16}`）：
@@ -2423,6 +2435,21 @@ battled 带 `-rules content/rules-example.txt` 打出来的那局录成版本 3 
 （`worn block does not parse`）—— 都是退出 1 + `client   FAIL` + 各自那句话（这几条 C# 原本就会拒，这里只是把它钉住）。
 18.5 秒绿，`go vet` 干净。跳过的：版本 2（只有内容块、没有"戴着什么"）的录像没单独造；每条拒收只试一种坏法。
 
+**热座：本地一局用键盘打**（2026-12-21，`ca3de4e`，`unity/Assets/BoomSquad/HotSeat.cs`（新）、`unity/Tests/NetBridgeSmoke.cs`（`-hotseat`）、
+`hosts/matchd/csharp_test.go`（`TestCSharpHotSeatMapsKeys`）、`unity/Assets/BoomSquad/BoomSquadRunner.cs`（`hotSeat` 入口）、
+`unity/Tests/UnityEngineStub.cs`（`KeyCode` / `Input`）、`README.md`「Unity 场景里的壳」）：不联机、不要服务端 ——
+`new SimMatch(SimMatch.LocalSpec(seed), seed)` 开一局（2 队 × 4 虫、一回合 1800 tick），`HotSeat.Poll(match, slot, keys)` 照
+`crates/sim-dev/src/controls.rs` 的映射把按键变成帧，纯函数（基准全取自 `Turn`，没有联机那一路的合成缓冲 —— 那是给 100 ms 延迟
+用的，热座每个 tick 读一次立刻 step）：走路 ±1 / 0、瞄准绝对值跟着朝向翻（Shift ×8）、力度 ±400 / ±2000、数字键选武器
+（5 键对槽 5）、J / B 跳、空格开火、回车结束回合；轮不到本地席位一帧不发（`Match.AcceptsInput`）；帧的 tick = 此刻的 tick
+（sim 自己不看它，`apply_inputs` 只看 kind / slot / 字段）。先红后绿：`TestCSharpHotSeatMapsKeys`（冒烟 `-hotseat 7` 按一份写死的
+按键表打，Go 逐行核对 19 帧 + 状态行 + 收场 `ticks=2207 frames=19 hash=0xd7decdd381a6d138 turns=4`；期望值按 controls.rs 手算）；
+`TestUnityShellCompiles` 先红在 CS0246（替身没有 `KeyCode`）再绿。过程中学到的：sim 的开局状态**刻意**是 Settling（`state.rs`），
+第 0 tick 轮不到任何人、`Turn` 是占位（worm 15、aim 0），空走一步之后第 1 tick 才是第一个 Aiming 回合（`Turn.Index` = 1）——
+冒烟第一版在第 0 tick 断言开局就红在这里；EndTurn 先进 Settling（至少 60 tick）才换手，所以回车之后要多走一截才看得到回合数变了。
+`TestCSharp*` 十条 116.7 秒全绿，gofmt / `go vet` 干净。跳过的：哈希没有第二份实现可以对（Go 没有"喂帧给 wasm"的入口），钉的是
+"同样的按键 → 同样的局"；只跑了 seed 7；变异脚本没写；**编辑器里没按过一个键**（`Input.GetKey` / `KeyCode` 的签名是照手册写的替身）。
+
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
 `hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
@@ -3333,7 +3360,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了 —— 但都没在编辑器里跑过；
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了，热座（本地一局用键盘打，`hotSeat`）也有了 —— 但都没在编辑器里跑过；
 还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
@@ -3359,7 +3386,8 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
   (a) ~~**录像里带上每个席位开局戴的**~~ ✅（2026-12-21，`4a7fbb1`：容器版本 3，三家读者都认，见 §5）。接着的一刀：
   (b) ~~**Unity 场景里按 `RosterSeat.Worn` 给对手的虫子戴装饰物**~~ ✅ 第一版（2026-12-21，`2161a21`：几何体不是贴图，
   `WormDrawer.SetWorn`，只编过没在编辑器里跑过，见 §5）；~~场景里"看录像"的入口~~ ✅（2026-12-21，`47ba797`：`replayFile`，
-  帽子按 `Replay.Worn` 戴，只编过，见 §5）。还差的：换成贴图 —— 归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
+  帽子按 `Replay.Worn` 戴，只编过，见 §5）；~~Unity 场景里的热座（本地一局用键盘打）~~ ✅（2026-12-21，`ca3de4e`：
+  `HotSeat.cs` + Runner 的 `hotSeat`，映射有冒烟核对，编辑器里没按过一个键，见 §5）。还差的：换成贴图 —— 归 M6 的 UI。~~开发窗口（minifb）里把对手戴的画出来~~ ✅（2026-12-21，
   `f9ee4bb`：形状，`draw::Worn`，见 §5）。
 - **窗口里的商店界面**（M6 的 UI；控制台里 `--shop` / `--buy` / `--wear` 已有，Unity 的商店界面读 `GET /v1/catalog`、
   `GateClient.Wear / Worn` 已有）
