@@ -2679,8 +2679,10 @@ E4 的替换要带 `$1::bigint` 这样的类型标注，不然 pgx 推不出参�
       存储，不经过它；CI 的闸表会经过）~~（✅ CI 的闸表作业每次都经过它：第 70 / 72 / 73 / 75 次运行 43 条全过）
 - [x] §20.10 的 bitset 闸：`scripts/append-only.sh`，CI 的 lint job 里跑（见下面「装饰物」）
 - [ ] 装饰物：~~`TestBuyCosmetic` / `TestWearCosmetic` 要 PG（CI 和本机都跑）~~（✅ 2026-12-21 对账：和 `TestSettleRates` 同一个
-      包、同一条机制，CI 第 131 次运行 `svc/econ` 绿）；`append-only.sh` 在 GitLab 的默认克隆深度（20）
-      之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过
+      包、同一条机制，CI 第 131 次运行 `svc/econ` 绿）；~~`append-only.sh` 在 GitLab 的默认克隆深度（20）
+      之外的那种推送会因为拿不到基准提交而红 —— 那是"失败而不是跳过"，但还没在 CI 上验过~~（✅ 2026-12-21 对账：GitHub 的 lint 作业
+      用 `fetch-depth: 0` 拿全历史、基准是 `${{ github.event.before }}`，第 139 次运行的日志里有 `append-only: content/cosmetics.txt
+      5 → 5 ids, the old ones untouched  OK`；GitLab 那边不再推，浅克隆红的那一支不用再等）
 
 ### 装饰物（§20.6）
 
