@@ -14,6 +14,9 @@ namespace BoomSquad
     // 准星线（`AimGuide`，2026-12-21 起）：轮到的那只虫子的炮口到线尾一串小方块（虚线，和开发窗口一样），力度越大越长；
     // 不在瞄准相位整串藏起来。两端也是 sim 说的（`sim_muzzle` / `sim_dir`），壳里只负责把它们之间的点摆出来。
     //
+    // 风力条（2026-12-22 起）：场地上沿一条底 + 一条从正中往风的那个方向长出来的亮条（`sim_wind` + `Hud.BarPixels`，
+    // 和开发窗口同一条、同一个长度）；没有风的一局不画。
+    //
     // 位置全部来自 `Match.Worm(i)` / `Match.Projectile(i)`（sim 写出来的视图，不是猜的）；"每帧调一次"是
     // `BoomSquadRunner.Update` 的事。联机那一路喂的是 `session.Match`，放录像那一路（`BoomSquadRunner` 填了
     // `replayFile`）直接喂 `ReplayPlayer.Match` —— 同一个 sim 视图，画法一样。本机没装 Unity，这个文件没有在
@@ -27,6 +30,8 @@ namespace BoomSquad
         const float WormZ = -0.2f, ShotZ = -0.3f, AimZ = -0.25f;
         // 准星线上相邻两个小方块隔几格。
         const int AimDotGap = 8;
+        // 风力条：宽 160 格，正中在第 96 格、离场地上沿 34 格（`sim-dev` 的 `draw.rs`）。
+        const int WindBarWidth = 160, WindBarCentreX = 96, WindBarY = 34;
 
         static readonly Color[] TeamColors =
         {
@@ -42,6 +47,8 @@ namespace BoomSquad
         GameObject[][] hats;
         // 准星线的那串小方块：第一次 `Sync` 建够满力那么长（175 格 ÷ 间隔 + 1），每帧只用前面那几个。
         GameObject[] aimDots;
+        // 风力条（和开发窗口 `draw.rs` 同一条）：一条 160 格宽的底、一条从正中往左 / 右长出来的亮条（`Hud.BarPixels` 格）。每帧只挪亮条。
+        GameObject windBack, windFill;
         readonly List<Material> materials = new List<Material>();
 
         // 联机那一路。
@@ -114,6 +121,25 @@ namespace BoomSquad
                     aimDots[k].SetActive(true);
                     aimDots[k].transform.localPosition = Board.CellToWorld(match, x, y, cellSize) + Vector3.forward * AimZ;
                 }
+            }
+            // 风力条贴在场地上沿（格子 16..176 × 32..36，和开发窗口同一个位置）；这一局没有风（上限 0）就整条不画。
+            if (windBack == null)
+            {
+                windBack = SpawnBox("Wind", new Vector3(WindBarWidth * cellSize, 4 * cellSize, cellSize * 0.2f), new Color(0.25f, 0.25f, 0.3f));
+                windFill = SpawnBox("Wind fill", new Vector3(cellSize, 4 * cellSize, cellSize * 0.2f), new Color(0.3f, 0.9f, 1f));
+            }
+            Vec2Fx wind = match.Wind();
+            int bar = Hud.BarPixels(wind.X, wind.Y);
+            bool windy = wind.Y > 0;
+            windBack.SetActive(windy);
+            windFill.SetActive(windy && bar != 0);
+            if (windy)
+            {
+                Vector3 c = Board.CellToWorld(match, WindBarCentreX, WindBarY, cellSize) + Vector3.forward * AimZ;
+                windBack.transform.localPosition = c;
+                // 亮条从正中（格子 96）往风的那个方向长：中心落在 96 + bar / 2，长度 |bar| 格。
+                windFill.transform.localPosition = Board.CellToWorld(match, WindBarCentreX + bar * 0.5f, WindBarY, cellSize) + Vector3.forward * AimZ;
+                windFill.transform.localScale = new Vector3(System.Math.Abs(bar) * cellSize, 4 * cellSize, cellSize * 0.2f);
             }
             for (int i = 0; i < shots.Length; i++)
             {

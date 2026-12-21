@@ -758,6 +758,10 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   hudclock  ticks=1799 left={0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 1799 }, 1800)));
         Console.WriteLine("client   hudclock  unlimited {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 1, PhaseTicks = 999999 }, 0)));
         Console.WriteLine("client   hudclock  settling {0}", Hud.DescribeClock(Hud.ClockOf(new TurnView { Phase = 3, PhaseTicks = 5 }, 1800)));
+        // 风力那一段（`Hud.DescribeWind` / `Hud.BarPixels`，定死的几个点）：占上限的几成、截断、带符号；没有风（上限 0）是 `wind=-`、条长 0。
+        Console.WriteLine("client   hudwind  bits=-433 max=1966 wind={0} bar={1}", Hud.DescribeWind(-433, 1966), Hud.BarPixels(-433, 1966));
+        Console.WriteLine("client   hudwind  bits=1966 max=1966 wind={0} bar={1}", Hud.DescribeWind(1966, 1966), Hud.BarPixels(1966, 1966));
+        Console.WriteLine("client   hudwind  bits=0 max=0 wind={0} bar={1}", Hud.DescribeWind(0, 0), Hud.BarPixels(0, 0));
         // 准星线的几段定死的（`AimGuide.Extend`，从原点出发）：方向表和力度那一项。
         PrintAimLine(0, 0);
         PrintAimLine(128, 65535);
@@ -775,6 +779,10 @@ internal static class NetBridgeSmoke
                 sawTeam1 |= match.AcceptsInput(1);
                 Console.WriteLine("client   botseat  tick {0}  hud {1}", tick, Hud.Read(match).Describe());
                 Console.WriteLine("client   botseat  tick {0}  turn {1}", tick, Hud.Read(match).DescribeTurn());
+                // 风力：同一扇门各一行 `client   wind  tick T  bits=W max=M bar=B`（`sim_wind` 的原始位；B = `W × 80 / M`，开发窗口那条的长度），
+                // 回合那一行末尾的 `wind=±N%` 由它算出来；hosts/matchd 的 `TestCSharpHudShowsTheWind` 核。
+                Vec2Fx wind = match.Wind();
+                Console.WriteLine("client   wind  tick {0}  bits={1} max={2} bar={3}", tick, wind.X, wind.Y, Hud.BarPixels(wind.X, wind.Y));
                 // 准星线（`AimGuide.Read`）：同一扇门各一行 `client   aim  tick T  from x,y  to x,y  len L  aim=A power=P  body x,y`
                 // （body 是轮到的那只虫子的脚底，sim 格子），收场之后一行 `client   aim  tick T  hidden`；hosts/matchd 的
                 // `TestCSharpAimGuidePointsWhereTheShotGoes` 拿 aim 角用浮点三角函数另算一遍方向，核这两端。
@@ -834,6 +842,8 @@ internal static class NetBridgeSmoke
             return Fail("GameOver named winner " + winner);
         Console.WriteLine("client   botseat  tick {0}  hud {1}", match.Tick, Hud.Read(match).Describe());
         Console.WriteLine("client   botseat  tick {0}  turn {1}", match.Tick, Hud.Read(match).DescribeTurn());
+        Vec2Fx lastWind = match.Wind();
+        Console.WriteLine("client   wind  tick {0}  bits={1} max={2} bar={3}", match.Tick, lastWind.X, lastWind.Y, Hud.BarPixels(lastWind.X, lastWind.Y));
         // 收场之后 OnGUI 会画的几行（`Hud.Lines()`，一队一行 + 回合那一行 + 收场那一行）。
         foreach (string line in Hud.Read(match).Lines())
             Console.WriteLine("client   hudlines  {0}", line);

@@ -120,6 +120,15 @@ namespace BoomSquad
             Check("sim_dir", SimNative.sim_dir(steps, out dir));
             return dir;
         }
+
+        // 此刻的风（Q16.16 原始位）：`X` 往右为正，`Y` 是这一局的上限（本地一局是 3/100）。每个回合开始时重抽，所以一个回合里
+        // 每一帧问都是同一个数。HUD 的风力条 / `wind +22%` 从这儿来。`sim_wind`。
+        public Vec2Fx Wind()
+        {
+            Vec2Fx wind;
+            Check("sim_wind", SimNative.sim_wind(StateBuffer, out wind));
+            return wind;
+        }
         // 这一份 State 的原生缓冲，只给同样走 `sim_ffi` 的调用用（`BotSeat`：它拷一份去推演，不改这份）。
         internal SimBuffer StateBuffer
         {

@@ -151,6 +151,8 @@ namespace BoomSquad
         // 炮口和发射方向（`AimGuide` 画准星线用）：交回来的都是 Q16.16 的定点数对（`Vec2Fx`）。
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_muzzle(SimBuffer state, out Vec2Fx muzzle);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_dir(int steps, out Vec2Fx dir);
+        // 此刻的风：`X` = 本回合的风（往右为正）、`Y` = 这一局的上限（`State.wind` / `State.wind_max` 原样）。只读。
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_wind(SimBuffer state, out Vec2Fx wind);
         // 对手（bot）：原生库才有这一段（wasm 那一列不编它）。
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr sim_bot_new(byte slot);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_bot_think(

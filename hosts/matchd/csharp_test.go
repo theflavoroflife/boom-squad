@@ -460,6 +460,72 @@ func TestCSharpHudCountsDownTheTurn(t *testing.T) {
 	}
 }
 
+// 风力（`Hud.ReadClock` 顺带读只读导出 `sim_wind`：本回合的风和这一局的上限，Q16.16 原始位；回合那一行末尾多一段 `wind=±N%`
+// = 风占上限的几成，往右为正、截断；没有风的一局是 `wind=-`）。冒烟 `-hotseat-bot 7` 在同样三处多打一行
+// `client   wind  tick T  bits=W max=M bar=B`（B 是开发窗口那条条的长度：`W × 80 / M`，-80..80）。核三件事：第 1 tick 的
+// `bits` 是 Rust 单元测试钉死的那个数（`crates/sim-ffi` 的 `sim_wind_hands_out_the_turns_wind`：seed 7、tick 1 = -433，
+// 两边各自读一次 `State.wind`，必须一样）；同一 tick 的 `wind=` 和 `bar=` 都能用 Go 整数除法从 `bits` / `max` 重算出来；
+// 风的绝对值不超过上限，而且三行里至少两个不同的风（风每个回合重抽一次）。
+func TestCSharpHudShowsTheWind(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7: %v\n%s", err, out)
+	}
+	// 定死的几个点（`Hud.DescribeWind` / `Hud.BarPixels`）：截断、带符号（`+` / `-` / 不带），上限 0 = 这局没有风（`wind=-`、条长 0）。
+	canned := regexp.MustCompile(`client\s+hudwind\s+bits=(-?\d+) max=(\d+) wind=(\S+) bar=(-?\d+)`).FindAllStringSubmatch(string(out), -1)
+	want := [][4]string{{"-433", "1966", "-22%", "-17"}, {"1966", "1966", "+100%", "80"}, {"0", "0", "-", "0"}}
+	if len(canned) != len(want) {
+		t.Fatalf("the C# bot-seat smoke printed %d canned wind lines, want %d:\n%s", len(canned), len(want), out)
+	}
+	for i, c := range canned {
+		if c[1] != want[i][0] || c[2] != want[i][1] || c[3] != want[i][2] || c[4] != want[i][3] {
+			t.Fatalf("canned wind line %d is %q, want bits=%s max=%s wind=%s bar=%s:\n%s", i, c[0], want[i][0], want[i][1], want[i][2], want[i][3], out)
+		}
+	}
+	wind := regexp.MustCompile(`client\s+wind\s+tick (\d+)\s+bits=(-?\d+) max=(\d+) bar=(-?\d+)`).FindAllStringSubmatch(string(out), -1)
+	turn := regexp.MustCompile(`client\s+botseat\s+tick (\d+)\s+turn .* wind=(\S+)`).FindAllStringSubmatch(string(out), -1)
+	if len(wind) < 3 || len(turn) != len(wind) {
+		t.Fatalf("the C# bot-seat smoke printed %d wind lines and %d turn lines, want the same count, at least 3:\n%s", len(wind), len(turn), out)
+	}
+	seen := map[string]bool{}
+	for _, w := range wind {
+		bits, _ := strconv.Atoi(w[2])
+		max, _ := strconv.Atoi(w[3])
+		bar, _ := strconv.Atoi(w[4])
+		if max != 1966 || bits < -max || bits > max {
+			t.Fatalf("wind line %q: want |bits| <= max and max 1966 (the local spec's wind_max = 3/100):\n%s", w[0], out)
+		}
+		if bar != bits*80/max {
+			t.Fatalf("wind line %q: bar %d, want %d (bits x 80 / max):\n%s", w[0], bar, bits*80/max, out)
+		}
+		percent := bits * 100 / max
+		wantWind := strconv.Itoa(percent) + "%"
+		if percent > 0 {
+			wantWind = "+" + wantWind
+		}
+		var line string
+		for _, l := range turn {
+			if l[1] == w[1] {
+				line = l[0]
+			}
+		}
+		if line == "" || !strings.HasSuffix(line, " wind="+wantWind) {
+			t.Fatalf("wind line %q (bits %d of %d): the turn line at tick %s must end with wind=%s:\n%s", w[0], bits, max, w[1], wantWind, out)
+		}
+		seen[w[2]] = true
+	}
+	if wind[0][1] != "1" || wind[0][2] != "-433" {
+		t.Fatalf("the wind at tick 1 is %q, want bits=-433 (pinned by the Rust unit test sim_wind_hands_out_the_turns_wind):\n%s", wind[0][0], out)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("the wind never changed across %d turns (%v); it is redrawn every turn:\n%s", len(wind), seen, out)
+	}
+}
+
 // 收场（`Hud.Winner`：`IsOver` 之后还有虫子活着的那一队，同归于尽是 `Nobody`）：hud 行末尾多一段 `over=队号`（没收场 / 平局 `over=-`），
 // 收场那一行的 `over=` 要等于收场那一行 `winner=` 的那个数；`Lines()` 的最后一行换成 `game over   team N wins`。
 func TestCSharpHudNamesTheWinner(t *testing.T) {

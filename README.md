@@ -614,6 +614,17 @@ C# 的 `BotSeat.BeginThink(match)` 问这一句：要，就把 `sim_bot_think` �
 正好 10 格、核长度那一项和收场后的 `hidden`（三处变异各红一次：力度那一项算密一倍、方向偏 11 度、收场后还画）。
 Rust 那边 `sim_dir` 有一条单元测试（`sim-ffi` 的 `tests::sim_dir_is_the_launch_direction`：0 / 256 / 512 / 1024 步各是哪个方向、空指针 `ERR_NULL`）。
 
+**风力**（2026-12-22 起）：风本来就每回合存在 `State` 里（`wind`，在 `[-wind_max, +wind_max]` 里重抽一次，本地一局上限 3/100 像素/tick²；
+它在哈希里），只是 `RenderView` 没带它。新加一个只读导出 `sim_wind(state) → (wind, wind_max)`（Q16.16 原始位，`ERR_NULL` 空指针；
+不改 `State`、不动布局、不升 `SIM_VERSION`），`SimMatch.Wind()` 接住；`Hud.ReadClock` 顺带把它放进 `Clock.WindBits / WindMaxBits`，
+于是回合那一行末尾多一段 `wind=-22%`（风占上限的几成，往右吹为正、截断；没有风的一局 `wind=-`；`Lines()` 的回合行是 `wind -22%`，
+没有风的一局没有这一段）。`Hud.BarPixels` 是开发窗口那条风力条的长度（`sim-dev` 的 `draw.rs`：`wind × 80 / wind_max`，-80..80），
+场景里 `WormDrawer` 照它画一条底 + 一条从正中往风的那个方向长出来的亮条（格子 16..176 × 32..36，和开发窗口同一个位置；没有风不画）。
+冒烟 `-hotseat-bot 7` 和 hud 同一扇门各一行 `client   wind  tick 1  bits=-433 max=1966 bar=-17`，加三段定死的 `client   hudwind  bits=-433
+max=1966 wind=-22% bar=-17`；`TestCSharpHudShowsTheWind` 核：第 1 tick 的 `bits` 是 Rust 单元测试钉死的同一个数（`sim-ffi` 的
+`sim_wind_hands_out_the_turns_wind`：seed 7、tick 1 = -433 —— 两边各自读一次 `State.wind`，必须一样）、同一 tick 的 `wind=` 和 `bar=`
+都能用整数除法从 `bits / max` 重算出来、|风| 不超过上限、三行里至少两个不同的风（三处变异各红一次：回合那一行不读风、条短一格、符号丢了）。
+
 场景里的接法是三个 MonoBehaviour（`unity/Assets/BoomSquad/`，要 UnityEngine，只有编辑器编得了；
 用的都是十年没变过的 API）：
 
@@ -658,7 +669,8 @@ Rust 那边 `sim_dir` 有一条单元测试（`sim-ffi` 的 `tests::sim_dir_is_t
   和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据：形状看前缀、颜色看字节和，四个颜色）；没拿到名册就什么都不戴。
   **准星线**（上面「准星线」）：`AimGuide.Read(match)` 的炮口到线尾一串白色小方块（每 8 格一个、虚线，和开发窗口一样；
   第一次 `Sync` 建够满力那么长 —— 23 个，每帧只用前面那几个），力度越大越长，不在瞄准相位整串藏起来。联机那一路对手瞄准时也画
-  （看得到他瞄哪；开发窗口只画自己那一席的 —— 这里先不分会席）。
+  （看得到他瞄哪；开发窗口只画自己那一席的 —— 这里先不分会席）。**风力条**（上面「风力」）：场地上沿一条 160 格宽的底 + 一条从正中
+  （第 96 格）往风的那个方向长出来的亮条（长 `Hud.BarPixels` 格，`sim_wind` 给的原始位），和开发窗口同一条、同一个位置；没有风的一局不画。
 
 接法：空物体挂 `TerrainPainter` + `WormDrawer`（`cellSize` 两边要一样），另一个空物体挂 `BoomSquadRunner`
 把那两个拖进去；相机在 `-z` 这边看着原点（默认相机就行）；先 `scripts/dev-match.sh` 起好服务端，再按
@@ -732,7 +744,8 @@ Shaders；炮弹位置忘了除 65536 这种错编译检查看不出来（`drawe
 "看录像"的入口（`replayFile`，2026-12-21）只编过：按真实时间攒 tick 那几行（480 Hz 下一帧 8 步、卡过之后不追）
 没跑过，放出来的画面没看过。场景里的装饰物（`WormDrawer.SetWorn`）只编过：帽子在球顶上偏不偏、皮肤调出来的
 颜色好不好看，都没看过。场景里的准星线（`WormDrawer` 那串小方块，2026-12-21）只编过：两端是对的（冒烟核过），小方块的疏密、
-大小、盖在地形上好不好看，都没看过。
+大小、盖在地形上好不好看，都没看过。场景里的风力条（`WormDrawer`，2026-12-22）只编过：条的长度是对的（冒烟核过 `bar=` 那一项），
+贴在场地上沿好不好看、会不会被地形 / HUD 挡住，都没看过。
 
 ## 投机与回滚
 

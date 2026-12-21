@@ -659,6 +659,28 @@ pub unsafe extern "C" fn sim_dir(steps: i32, out: *mut Vec2) -> i32 {
     OK
 }
 
+/// 这一刻的风：`out.x = State.wind`（本回合的，Q16.16 像素/tick²，往右为正），`out.y = State.wind_max`
+/// （这一局的上限）。给壳画风力条用 —— `sim-dev` 的 `draw.rs` 画的就是这两个数（条从中点往左 / 右长出来，
+/// 长度 = `wind × 80 / wind_max`）。
+///
+/// 只读，不改 `State`；风在 `State` 里因此在哈希里，壳算什么都不影响它。每个回合开始时重抽
+/// （`turn.rs::advance_turn`），所以同一个回合里每一帧问都是同一个数。
+///
+/// # Safety
+/// 见模块头的契约。`out` 必须指向至少 16 个可写字节（两个 `Fx`）。
+#[no_mangle]
+pub unsafe extern "C" fn sim_wind(state: *const u8, out: *mut Vec2) -> i32 {
+    if state.is_null() || out.is_null() {
+        return ERR_NULL;
+    }
+    let s = &*(state as *const State);
+    *out = Vec2 {
+        x: s.wind,
+        y: s.wind_max,
+    };
+    OK
+}
+
 /// 一个 `kind` 字节 → 它的名字（ASCII，不带结尾零），写进 `out`，
 /// 返回写入的字节数。非法 `kind` 或者 `cap` 装不下就返回 0 且不写。
 ///
@@ -1274,6 +1296,83 @@ mod tests {
             assert_eq!(sim_dir(1024, &mut d), OK);
             assert_eq!(d.x.to_bits(), 65_536);
             assert_eq!(sim_dir(0, std::ptr::null_mut()), ERR_NULL);
+        }
+    }
+
+    // 开局四步（`sim_init` 注释里那四行），走的都是宿主走的导出；缓冲和宿主一样是一块普通字节。
+    fn open(seed: u64) -> Vec<u8> {
+        unsafe {
+            let spec = SimSpec::m0_default(seed);
+            let mut state = vec![0u8; sim_state_size() as usize];
+            assert_eq!(sim_init(state.as_mut_ptr(), &spec), OK);
+            assert_eq!(
+                sim_load_test_map(state.as_mut_ptr(), golden::M0_MAP_SEED),
+                OK
+            );
+            assert_eq!(sim_load_default_weapons(state.as_mut_ptr()), OK);
+            assert_eq!(
+                sim_place_worms(state.as_mut_ptr(), &spec),
+                spec.teams as i32 * spec.worms_per_team as i32
+            );
+            state
+        }
+    }
+
+    // 空输入推一个 tick（`sim_step_ffi`；n == 0 时 `inputs` 允许为 null）。
+    fn step(state: &mut [u8]) {
+        unsafe {
+            let mut scratch = vec![0u8; sim_scratch_size() as usize];
+            let mut events = vec![0u8; sim_event_buf_size() as usize];
+            assert_eq!(
+                sim_step_ffi(
+                    state.as_mut_ptr(),
+                    scratch.as_mut_ptr(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr()
+                ),
+                OK
+            );
+        }
+    }
+
+    fn direct(state: &[u8]) -> (i32, i32) {
+        let s = unsafe { &*(state.as_ptr() as *const State) };
+        (s.wind.to_bits(), s.wind_max.to_bits())
+    }
+
+    // `sim_wind`：这一回合的风和这一局的风力上限原样交出来（`State.wind` / `State.wind_max`，Q16.16），空指针是 `ERR_NULL`。
+    // 开局那一步之后、走进第一个回合之后各读一次：两次都和直接读 `State` 一样；上限始终是 `spec.wind_max`；
+    // 风的绝对值不超过上限；同一个种子再开一局、走同一步，是同一个风（seed 7 第 1 tick 的值钉死 —— Unity 冒烟那条
+    // `client   wind  tick 1` 行报的就是这个数，两边各自读一次，必须一样）。
+    #[test]
+    fn sim_wind_hands_out_the_turns_wind() {
+        unsafe {
+            let mut w = Vec2::ZERO;
+            assert_eq!(sim_wind(std::ptr::null(), &mut w), ERR_NULL);
+            let spec = SimSpec::m0_default(7);
+            let mut a = open(7);
+            assert_eq!(sim_wind(a.as_ptr(), std::ptr::null_mut()), ERR_NULL);
+            assert_eq!(sim_wind(a.as_ptr(), &mut w), OK);
+            assert_eq!((w.x.to_bits(), w.y.to_bits()), direct(&a));
+            assert_eq!(w.y.to_bits(), spec.wind_max.to_bits());
+            step(&mut a);
+            assert_eq!(sim_wind(a.as_ptr(), &mut w), OK);
+            assert_eq!((w.x.to_bits(), w.y.to_bits()), direct(&a));
+            assert_eq!(w.y.to_bits(), spec.wind_max.to_bits());
+            assert!(
+                w.x.to_bits().abs() <= w.y.to_bits(),
+                "wind {} beyond max {}",
+                w.x.to_bits(),
+                w.y.to_bits()
+            );
+            let mut b = open(7);
+            step(&mut b);
+            let mut w2 = Vec2::ZERO;
+            assert_eq!(sim_wind(b.as_ptr(), &mut w2), OK);
+            assert_eq!(w2.x.to_bits(), w.x.to_bits());
+            assert_eq!(w2.y.to_bits(), w.y.to_bits());
+            assert_eq!(w.x.to_bits(), -433, "seed 7, tick 1: wind bits (pinned)");
         }
     }
 }
