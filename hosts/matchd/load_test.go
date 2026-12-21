@@ -125,3 +125,33 @@ func TestPickBattlesFallsBackToRoomsWithoutAnyLoad(t *testing.T) {
 		t.Errorf("nobody reports a load: order %v, want [1 0]", got)
 	}
 }
+
+// 一样忙、一样空的时候轮着开：从上一次答应的那个的后面开始（`postStart` 开成之后记的 `nextBattle`）。
+// 几个真 battled 各自采样整机的 CPU，忙不忙是机器说了算 —— 轮转只在假 battle 上能定死地验。
+func TestPickBattlesRotatesAmongEquallyIdleBattles(t *testing.T) {
+	l := &launcher{service: []byte{0x11}}
+	l.battles = []battleRef{
+		{addr: fakeBattle(t, `{"rooms":[],"load":50}`)},
+		{addr: fakeBattle(t, `{"rooms":[],"load":80}`)},
+	}
+	for i, want := range []string{"[0 1]", "[1 0]", "[0 1]"} {
+		got := l.pickBattles()
+		if s := fmt.Sprint(got); s != want {
+			t.Fatalf("pick #%d gave %s, want %s (start after the battle that answered last)", i, s, want)
+		}
+		l.nextBattle.Store(int64(got[0] + 1))
+	}
+}
+
+// 表里没人听的那个排在最后 —— 哪怕活着的那个又忙又有局；HTTP 和 gRPC 两条路的"连不上"都认得。
+func TestPickBattlesPutsABattleThatDoesNotAnswerLast(t *testing.T) {
+	l := &launcher{service: []byte{0x11}}
+	l.battles = []battleRef{
+		{addr: "http://127.0.0.1:1"},
+		{addr: fakeBattle(t, `{"rooms":[3],"load":900}`)},
+		{addr: "grpc://127.0.0.1:1"},
+	}
+	if got := fmt.Sprint(l.pickBattles()); got != "[1 0 2]" {
+		t.Errorf("a battle that does not answer must come last: order %s, want [1 0 2]", got)
+	}
+}

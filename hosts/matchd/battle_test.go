@@ -158,9 +158,11 @@ func matchOnBattled(t *testing.T, via string) {
 	c.awaitLog(t, "battled", fmt.Sprintf("room 1 ended, winner=%s hash=%s", fin[4], fin[3]))
 }
 
-// 几个 battle 进程：`-battle` 给一个逗号分隔的地址表（http 和 grpc 混着也行），一样空的
-// 时候房间轮着开；表里连不上的那个排在最后、不被开房，这一局还是开在活着的那个上面。
-func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
+// 几个 battle 进程：`-battle` 给一个逗号分隔的地址表（http 和 grpc 混着也行）；表里连不上的那个
+// 排在最后、不被开房，这一局还是开在活着的那个上面。开在活着的**哪一个**上看各自报的负载 ——
+// 几个真 battled 各自采样整机的 CPU，忙不忙是机器说了算的（CI 第 106 次：一个 11%、一个 8%，
+// 第一局就合法地开在了另一个上），所以轮转和"死的排最后"在假 battle 上定死地验（load_test.go）。
+func TestMatchdSkipsTheDeadBattlesInTheTable(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
 	gate := "http://" + freePort(t)
@@ -179,8 +181,7 @@ func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
-	// 两局，各一个人排队、bot 补位。第一局从表头开始：两个没人听的跳过，开在 B 上；
-	// 下一局从 B 的后面开始，开在 A 上。
+	// 两局，各一个人排队、bot 补位。
 	for _, account := range []string{"21", "22"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		out, err := exec.CommandContext(ctx, bin["roomcli"], "-match", match, "-account", account, "-expect", "").
@@ -191,17 +192,11 @@ func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 		}
 	}
 	ml := c.log("matchd")
-	for _, want := range []string{
-		"battle   opening rooms on " + battles,
-		"room 1 on " + b.game + " (battled), seats [21 bot]",
-		"room 2 on " + a.game + " (battled), seats [22 bot]",
-	} {
-		if !strings.Contains(ml, want) {
-			t.Errorf("matchd's log has no %q:\n%s", want, ml)
-		}
+	if !strings.Contains(ml, "battle   opening rooms on "+battles) {
+		t.Errorf("matchd's log has no the table it was given:\n%s", ml)
 	}
 	// 两个死的 battle 只在"问负载"那一行里各出现一次（=?），没有再被试着开房：活着的
-	// 那两个负载更少（或者说得出负载），排在前面、先答应了。
+	// 那两个说得出负载，排在前面、先答应了。
 	for _, want := range []string{"http://" + dead + "=?", "grpc://" + dead + "=?"} {
 		if !strings.Contains(ml, want) {
 			t.Errorf("matchd's load line has no %q:\n%s", want, ml)
@@ -210,19 +205,30 @@ func TestMatchdSpreadsRoomsAcrossBattlesAndSkipsADeadOne(t *testing.T) {
 	if n := strings.Count(ml, dead+" did not answer"); n != 0 {
 		t.Errorf("matchd tried to open a room on a dead battle %d times, want 0:\n%s", n, ml)
 	}
-	for name, want := range map[string]string{
-		"battledB": "room 1 opened by matchd: seats=2 ticks=20000 bots=2",
-		"battledA": "room 2 opened by matchd: seats=2 ticks=20000 bots=2",
-	} {
-		if bl := c.log(name); !strings.Contains(bl, want) {
-			t.Errorf("%s's log has no %q:\n%s", name, want, bl)
+	// 每一局都开在活着的两个里的一个上，那一个的日志里有这一局。
+	live := map[string]string{a.game: "battledA", b.game: "battledB"}
+	for _, room := range []string{"1", "2"} {
+		m := regexp.MustCompile(`\broom ` + room + ` on (127\.0\.0\.1:\d+) \(battled\), seats \[\d+ bot\]`).FindStringSubmatch(ml)
+		if m == nil {
+			t.Errorf("matchd's log has no room %s opened on a live battle:\n%s", room, ml)
+			continue
+		}
+		name := live[m[1]]
+		if name == "" {
+			t.Errorf("room %s was opened on %s, which is neither battledA (%s) nor battledB (%s)", room, m[1], a.game, b.game)
+			continue
+		}
+		if bl := c.log(name); !strings.Contains(bl, "room "+room+" opened by matchd: seats=2 ticks=20000 bots=2") {
+			t.Errorf("%s's log has no room %s opened by matchd:\n%s", name, room, bl)
 		}
 	}
 }
 
-// 按负载挑：表里几个 battle 的时候先问各自的 ListRooms，房间开在开着的局最少的那个上
-// （一样多才轮着开）。A 上先开着一个别的房间、表头是 A：这一局要开在人少的 B 上。
-func TestMatchdOpensTheRoomOnTheBattleWithFewestRooms(t *testing.T) {
+// 表里几个 battle 的时候开房前各问一遍 ListRooms：开着的局数和 CPU 忙碌程度都从那一边来（A 走 HTTP，
+// B 走 gRPC）。A 上先开着一个别的房间（900，没人来就一直开着）：A 报 1、B 报 0。这一局开在活着的
+// 哪一个上，看两个各自报的负载 —— 真 battled 采样的是整机的 CPU，忙不忙是机器说了算的，所以
+// "局少的先"只在假 battle 上定死地验（load_test.go）；这里验的是两条传输真的答了、数字对得上、房间真的开了。
+func TestMatchdAsksEachBattleWhatItHasOpen(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
 	gate := "http://" + freePort(t)
@@ -265,18 +271,22 @@ func TestMatchdOpensTheRoomOnTheBattleWithFewestRooms(t *testing.T) {
 	}
 	ml := c.log("matchd")
 	for _, want := range []string{
-		"battle   table: http://" + a.control + "=1 (", // A 走 HTTP：多报一个 CPU 忙碌程度
-		" grpc://" + b.grpc + "=0",                     // B 走 gRPC：没报，照旧只有局数
-		"room 1 on " + b.game + " (battled), seats [21 bot]",
+		"battle   table: http://" + a.control + "=1 (", // A 走 HTTP：开着 900，多报一个 CPU 忙碌程度
+		" grpc://" + b.grpc + "=0",                     // B 走 gRPC：没有房间
 	} {
 		if !strings.Contains(ml, want) {
 			t.Errorf("matchd's log has no %q:\n%s", want, ml)
 		}
 	}
-	if strings.Contains(ml, "room 1 on "+a.game+" (battled)") {
-		t.Errorf("the room went to A, which already had one open:\n%s", ml)
+	m := regexp.MustCompile(`\broom 1 on (127\.0\.0\.1:\d+) \(battled\), seats \[21 bot\]`).FindStringSubmatch(ml)
+	if m == nil {
+		t.Fatalf("matchd's log has no room 1 opened on a live battle:\n%s", ml)
 	}
-	if bl := c.log("battledB"); !strings.Contains(bl, "room 1 opened by matchd: seats=2 ticks=20000 bots=2") {
-		t.Errorf("battledB's log has no room 1:\n%s", bl)
+	name := map[string]string{a.game: "battledA", b.game: "battledB"}[m[1]]
+	if name == "" {
+		t.Fatalf("room 1 was opened on %s, which is neither battledA (%s) nor battledB (%s):\n%s", m[1], a.game, b.game, ml)
+	}
+	if bl := c.log(name); !strings.Contains(bl, "room 1 opened by matchd: seats=2 ticks=20000 bots=2") {
+		t.Errorf("%s's log has no room 1:\n%s", name, bl)
 	}
 }
