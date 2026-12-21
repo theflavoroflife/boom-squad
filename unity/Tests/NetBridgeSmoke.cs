@@ -14,6 +14,7 @@ using BoomSquad;
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
 //      NetBridgeSmoke -play-replay recording.wrpl
 //      NetBridgeSmoke -hotseat 7 [-autopass 60] [-opponent bot]
+//      NetBridgeSmoke -shop 1 -gate http://127.0.0.1:7900 -api http://127.0.0.1:7960 -name shopper   只开商城面板（不排队、不打）
 //      NetBridgeSmoke -hotseat-bot 7 [-threaded 1]   两个席位都由原生库里的 bot 打（BotSeat），打到 GameOver；
 //                                                 -threaded 1：想的那几步交给线程（BeginThink / Poll，想时 sim 不走），局要和同步的一模一样
 //
@@ -23,6 +24,11 @@ using BoomSquad;
 // settled / 拿到为止（最多 10 秒）。最后看商城（`GET /v1/catalog`，一件一行）并买第一件还没有的（带 `Idempotency-Key`
 // 的 `POST /v1/cosmetic/buy`）：钱不够（402）也是"被拒"。再把刚买的那件（没买成就戴目录里第一件已有的）戴上
 // （`GET /v1/cosmetic/worn` 看戴着什么、`POST /v1/cosmetic/wear`），打戴着的一览。
+//
+// `-shop 1`：不排队、不打，只开 Unity 壳里的商城面板（`ShopPanel`，`BoomSquadRunner` 的 OnGUI 画的那个）：打开（登录 + 钱包 +
+// 目录 + 戴着的一览）→ 先买目录里最贵、还没有的那件（买不起多半被拒 —— 被拒是面板上的一句话，面板还是开着的）→ 再买最便宜、
+// 还没有的那件 → 把它戴上。每一步一行 `client   shop  …`。面板等不到（15 秒）是 `client   FAIL` 退出 1；打不开（apid 不在家、
+// 登录不上）是 `client   shop  failed …` 退出 2。
 //
 // `-frame-ms` 是 Unity 主循环的缩影：每"帧"调一次 `OnlineSession.Frame`（收帧在后台线程上），两帧之间等这么久。
 // 默认 16（60 FPS）。超过 10 秒一条服务端消息都没处理到就红 —— 一条死掉的连接不能等到测试超时。
@@ -36,7 +42,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -57,6 +63,7 @@ internal static class NetBridgeSmoke
                 case "-opponent": opponent = args[i + 1]; break;
                 case "-two-humans": twoHumans = args[i + 1]; break;
                 case "-threaded": threaded = args[i + 1]; break;
+                case "-shop": shop = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -86,6 +93,20 @@ internal static class NetBridgeSmoke
         }
         if (hats != null)
             return NameHats(hats);
+        if (shop != null)
+        {
+            if (shop != "1")
+            {
+                Console.Error.WriteLine("netsmoke: -shop wants 1, got \"" + shop + "\"");
+                return 2;
+            }
+            if (gate == null || api == null || name == null)
+            {
+                Console.Error.WriteLine("netsmoke: -shop 1 wants -gate, -api and -name");
+                return 2;
+            }
+            return ShopRun(gate, api, name);
+        }
         if (playReplay != null)
         {
             if (seekCheck != null && seekCheck != "0" && seekCheck != "1")
@@ -143,7 +164,7 @@ internal static class NetBridgeSmoke
         }
         if (gate == null || match == null || name == null)
         {
-            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot | -two-humans 1]] [-hotseat-bot SEED [-threaded 1]] [-seek-check 1]");
+            Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port] [-play-replay FILE [-seek-check 1]] [-hats id,id,...] [-hotseat SEED [-autopass TICKS] [-opponent bot | -two-humans 1]] [-hotseat-bot SEED [-threaded 1]] [-seek-check 1] [-shop 1 -gate … -api … -name …]");
             return 2;
         }
 
@@ -224,6 +245,103 @@ internal static class NetBridgeSmoke
         {
             session.Dispose();
         }
+    }
+
+    // `-shop 1`：只开商城面板（`ShopPanel`）。每一步等 `Busy` 落地（最多 15 秒）；打开之后 `State` 还是 Failed 是退出 2。
+    static int ShopRun(string gate, string api, string name)
+    {
+        using (var shop = new ShopPanel())
+        {
+            shop.OpenAsync(gate, api, name);
+            if (!WaitShop(shop))
+            {
+                Console.WriteLine("client   FAIL  the shop did not open within 15 s");
+                return 1;
+            }
+            if (shop.State == ShopPanel.Phase.Failed)
+            {
+                Console.WriteLine("client   shop  failed " + shop.Error);
+                return 2;
+            }
+            Console.WriteLine("client   shop  open items={0} coins={1} gems={2} worn={3}", shop.Items.Length, shop.Money.Coins, shop.Money.Gems,
+                shop.Worn.Length == 0 ? "-" : string.Join(",", shop.Worn));
+            // 目录里还没有的那几件中最便宜 / 最贵的（`CatalogItem` 是结构，这里用可空的）。
+            CatalogItem? cheapest = null, priciest = null;
+            foreach (CatalogItem it in shop.Items)
+            {
+                Console.WriteLine("client   shop  catalog   {0} {1} {2}", it.Id, it.Price, it.Owned ? "owned" : "-");
+                if (!it.Owned)
+                {
+                    if (cheapest == null || it.Price < cheapest.Value.Price)
+                        cheapest = it;
+                    if (priciest == null || it.Price > priciest.Value.Price)
+                        priciest = it;
+                }
+            }
+            // 最贵的那件：买不起就被拒（402）—— 面板上留一句话，面板还是 Ready。
+            if (priciest != null && priciest.Value.Id != cheapest.Value.Id)
+            {
+                shop.BuyAsync(priciest.Value.Id);
+                if (!WaitShop(shop))
+                {
+                    Console.WriteLine("client   FAIL  buying {0} did not land within 15 s", priciest.Value.Id);
+                    return 1;
+                }
+                Console.WriteLine("client   shop  buy {0} {1}", priciest.Value.Id,
+                    shop.Error != null ? "refused: " + shop.Error : "coins=" + shop.Money.Coins + " gems=" + shop.Money.Gems);
+                if (shop.State != ShopPanel.Phase.Ready)
+                {
+                    Console.WriteLine("client   FAIL  a refused purchase must not close the panel (State=" + shop.State + ")");
+                    return 1;
+                }
+            }
+            // 最便宜的那件：买成之后目录重新拿过（那件 owned）。
+            if (cheapest == null)
+            {
+                Console.WriteLine("client   FAIL  the catalog has nothing left to buy; the smoke wants one affordable item");
+                return 1;
+            }
+            shop.BuyAsync(cheapest.Value.Id);
+            if (!WaitShop(shop))
+            {
+                Console.WriteLine("client   FAIL  buying {0} did not land within 15 s", cheapest.Value.Id);
+                return 1;
+            }
+            bool ownedNow = false;
+            foreach (CatalogItem it in shop.Items)
+                ownedNow |= it.Id == cheapest.Value.Id && it.Owned;
+            if (shop.Error != null || !ownedNow)
+            {
+                Console.WriteLine("client   FAIL  buying {0}: error=\"{1}\" owned={2}", cheapest.Value.Id, shop.Error, ownedNow);
+                return 1;
+            }
+            Console.WriteLine("client   shop  buy {0} coins={1} gems={2} owned={3}", cheapest.Value.Id, shop.Money.Coins, shop.Money.Gems, ownedNow);
+            // 戴上刚买的。
+            shop.WearAsync(cheapest.Value.Id);
+            if (!WaitShop(shop))
+            {
+                Console.WriteLine("client   FAIL  wearing {0} did not land within 15 s", cheapest.Value.Id);
+                return 1;
+            }
+            if (shop.Error != null)
+            {
+                Console.WriteLine("client   FAIL  wearing {0}: \"{1}\"", cheapest.Value.Id, shop.Error);
+                return 1;
+            }
+            Console.WriteLine("client   shop  wear {0} worn={1}", cheapest.Value.Id, string.Join(" ", shop.Worn));
+            return 0;
+        }
+    }
+
+    // 等面板上在飞的那一次落地（主线程每一毫秒看一眼 `Busy`）。
+    static bool WaitShop(ShopPanel shop)
+    {
+        for (var wait = System.Diagnostics.Stopwatch.StartNew(); shop.Busy; Thread.Sleep(1))
+        {
+            if (wait.ElapsedMilliseconds > 15000)
+                return false;
+        }
+        return true;
     }
 
     // 打完之后问 apid：战绩三行、最近的局、最近一局的录像。每个答案一行；答案解析不了（WireException）是失败（1），

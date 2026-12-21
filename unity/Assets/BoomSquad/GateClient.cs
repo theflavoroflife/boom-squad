@@ -269,6 +269,13 @@ namespace BoomSquad
             return list.ToArray();
         }
 
+        // 钱包：`GET {api}/v1/wallet`，带会话，回 "coins N\ngems M"（和买完的那份同一个形状）。
+        public Wallet Wallet(byte[] session)
+        {
+            NeedApi();
+            return ParseWallet(Text(Get(api + "/v1/wallet", Session(session), TimeSpan.FromSeconds(30))), "wallet");
+        }
+
         // 买一件装饰物：`POST {api}/v1/cosmetic/buy?id=ID`，带会话和 `Idempotency-Key`（同一次购买重发要带同一个键），
         // 回买完的钱包 "coins N\ngems M"。被拒（402 钱不够 / 409 已经有了 / 404 不卖）是 GateRefusedException，正文原样带上。
         public Wallet Buy(byte[] session, string id, string idempotencyKey)
@@ -277,6 +284,12 @@ namespace BoomSquad
             if (string.IsNullOrEmpty(idempotencyKey))
                 throw new ArgumentException("a purchase needs an idempotency key", "idempotencyKey");
             string body = Post(api + "/v1/cosmetic/buy?id=" + Uri.EscapeDataString(id), Session(session), idempotencyKey, TimeSpan.FromSeconds(30));
+            return ParseWallet(body, "buy");
+        }
+
+        // "coins N\ngems M" → 钱包；缺哪一行都是 WireException（`what` 说的是哪一份答案）。
+        static Wallet ParseWallet(string body, string what)
+        {
             var w = new Wallet();
             bool haveCoins = false, haveGems = false;
             foreach (string raw in body.Split('\n'))
@@ -292,7 +305,7 @@ namespace BoomSquad
                 }
             }
             if (!haveCoins || !haveGems)
-                throw new WireException("the buy answer does not parse: \"" + body + "\"");
+                throw new WireException("the " + what + " answer does not parse: \"" + body + "\"");
             return w;
         }
 

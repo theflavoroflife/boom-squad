@@ -55,6 +55,10 @@ namespace BoomSquad
         [Tooltip("两个人共用一个键盘（真正的热座）：轮到对手时同一套按键就是它的。勾了就不起 bot、也不替它结束回合。")]
         [SerializeField] bool hotSeatTwoHumans;
 
+        [Header("商城面板")]
+        [Tooltip("按一下开 / 关商城面板（登录 `playerName`，看 `api` 的目录、钱包，买、戴）。")]
+        [SerializeField] KeyCode shopKey = KeyCode.Tab;
+
         [Header("画画的（可以不挂）")]
         [SerializeField] TerrainPainter terrain;
         [SerializeField] WormDrawer worms;
@@ -79,6 +83,9 @@ namespace BoomSquad
         int replayWant = -1;
         string replayError;
         bool errorLogged;
+        // 商城面板（按 `shopKey` 才开；关了就 Dispose）。`shopSeen` 是上一次看过的 `Revision`：变了就往控制台打一行。
+        ShopPanel shop;
+        int shopSeen = -1;
 
         // 编辑器里看一眼用的：Phase / tick / 席位 / 收场那一行。
         public string Status
@@ -160,6 +167,13 @@ namespace BoomSquad
 
         void Update()
         {
+            if (Input.GetKeyDown(shopKey))
+                ToggleShop();
+            if (shop != null && shop.Revision != shopSeen)
+            {
+                shopSeen = shop.Revision;
+                Debug.Log("shop     " + ShopStatus());
+            }
             if (Player != null)
             {
                 if (Input.GetKeyDown(KeyCode.Space))
@@ -324,8 +338,37 @@ namespace BoomSquad
             return k;
         }
 
+        // 开 / 关商城面板：开 = 登录 + 钱包 + 目录 + 戴着的一览（都在线程上，`ShopPanel.OpenAsync`）；关 = 等在飞的那一次落地。
+        public void ToggleShop()
+        {
+            if (shop == null)
+            {
+                shop = new ShopPanel();
+                shopSeen = -1;
+                shop.OpenAsync(gate, api, playerName);
+            }
+            else
+            {
+                shop.Dispose();
+                shop = null;
+            }
+        }
+
+        // 面板此刻的一行（控制台用）：开到哪一步、几件、多少钱、戴着什么、最近一次被拒的话。
+        string ShopStatus()
+        {
+            if (shop.State == ShopPanel.Phase.Failed)
+                return "failed " + shop.Error;
+            if (shop.State != ShopPanel.Phase.Ready)
+                return "loading";
+            return "items=" + shop.Items.Length + " coins=" + shop.Money.Coins + " gems=" + shop.Money.Gems +
+                " worn=" + (shop.Worn.Length == 0 ? "-" : string.Join(",", shop.Worn)) + (shop.Error != null ? "  " + shop.Error : "");
+        }
+
         void OnDestroy()
         {
+            if (shop != null)
+                shop.Dispose();
             if (Session != null)
                 Session.Dispose();
             if (Local != null)
@@ -351,6 +394,46 @@ namespace BoomSquad
                 if (GUI.Button(new Rect(820, 92, 90, 24), "step"))
                     replayStep = true;
             }
+            if (shop != null)
+                DrawShop();
+        }
+
+        // 右上角一块：商城面板。每帧照属性现画（列表不长）；买 / 戴点一下发一次，在路上时按钮不响应；被拒的话（钱不够、
+        // 已经有了）写在最下面一行，面板不关。
+        void DrawShop()
+        {
+            GUI.Box(new Rect(1130, 10, 360, 440), "shop");
+            if (shop.State == ShopPanel.Phase.Failed)
+            {
+                GUI.Label(new Rect(1140, 40, 340, 60), "failed: " + shop.Error);
+                return;
+            }
+            if (shop.State != ShopPanel.Phase.Ready)
+            {
+                GUI.Label(new Rect(1140, 40, 340, 20), "loading…");
+                return;
+            }
+            GUI.Label(new Rect(1140, 36, 340, 20), "coins " + shop.Money.Coins + "  gems " + shop.Money.Gems +
+                "  wearing " + (shop.Worn.Length == 0 ? "-" : string.Join(",", shop.Worn)));
+            float y = 60;
+            foreach (CatalogItem it in shop.Items)
+            {
+                GUI.Label(new Rect(1140, y, 150, 20), it.Id);
+                GUI.Label(new Rect(1290, y, 60, 20), it.Price.ToString());
+                // OnGUI 一帧跑好几次：按钮按下的那一下才发，`Busy` 时不发。
+                if (it.Owned)
+                {
+                    if (shop.Busy)
+                        GUI.Label(new Rect(1350, y, 70, 20), "owned");
+                    else if (GUI.Button(new Rect(1350, y - 2, 70, 20), "wear"))
+                        shop.WearAsync(it.Id);
+                }
+                else if (!shop.Busy && GUI.Button(new Rect(1350, y - 2, 70, 20), "buy"))
+                    shop.BuyAsync(it.Id);
+                y += 24;
+            }
+            if (shop.Error != null)
+                GUI.Label(new Rect(1140, y + 4, 340, 60), shop.Error);
         }
     }
 }

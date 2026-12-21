@@ -277,6 +277,102 @@ func TestCSharpClientListsMatchesAndFetchesAReplay(t *testing.T) {
 	}
 }
 
+// Unity 壳里的商城面板（`ShopPanel`：不靠 Unity 的一个普通类，`BoomSquadRunner` 的 OnGUI 只是把它画出来）：打开 = 登录（gated）
+// + 钱包 + 目录 + 戴着的一览（apid，都在线程上，主线程等 `Busy` 落地）；买一件买不起的被拒（402）要留在面板上（`Error`，面板还是
+// Ready）而不是把它弄成失败的；买得起的买成之后目录再拿一遍（那件变成 owned）；再把刚买的戴上。apid 是替身（钱包多一行、crown 回
+// 402）。打不开（apid 不在家）是"失败"：面板 `Failed`，冒烟退出 2。
+func TestCSharpShopPanelOpensBuysAndWears(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	c, bin := buildHosts(t)
+	key, token := gateKeys(t, bin, c.dir)
+	gate := c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
+	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
+	var mu sync.Mutex
+	var asked []string
+	owned := map[string]bool{"hat_party": true}
+	prices := map[string]string{"crown": "5000", "grave_cross": "150", "hat_party": "200"}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method != http.MethodGet && r.Method != http.MethodPost) || len(r.Header.Get("Authorization")) < 8+32 ||
+			!strings.HasPrefix(r.Header.Get("Authorization"), "Session ") {
+			http.Error(w, "a session is required", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		id := r.URL.Query().Get("id")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/wallet":
+			fmt.Fprint(w, "coins 1000\ngems 20\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/catalog":
+			for _, item := range []string{"crown", "grave_cross", "hat_party"} {
+				o := "0"
+				if owned[item] {
+					o = "1"
+				}
+				fmt.Fprintf(w, "%s %s %s\n", item, prices[item], o)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/cosmetic/buy":
+			if r.Header.Get("Idempotency-Key") == "" {
+				http.Error(w, "Idempotency-Key header is required", http.StatusBadRequest)
+				return
+			}
+			if id == "crown" {
+				http.Error(w, "not enough coins", http.StatusPaymentRequired)
+				return
+			}
+			mu.Lock()
+			owned[id] = true
+			mu.Unlock()
+			fmt.Fprint(w, "coins 850\ngems 20\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/cosmetic/worn":
+			fmt.Fprint(w, "hat_party\n")
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/cosmetic/wear":
+			fmt.Fprint(w, "hat_party\n"+id+"\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	exe := buildCSharp(t, c)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "-shop", "1", "-gate", gate, "-api", api.URL, "-name", "shopper").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -shop: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"client   shop  open items=3 coins=1000 gems=20 worn=hat_party",
+		"client   shop  catalog   crown 5000 -",
+		"client   shop  catalog   grave_cross 150 -",
+		"client   shop  catalog   hat_party 200 owned",
+		// 最贵的那件买不起：面板还是开着的，话在 Error 里。
+		"client   shop  buy crown refused: 402",
+		// 最便宜的那件买成了：钱包是买完的，目录重新拿过（那件 owned）。
+		"client   shop  buy grave_cross coins=850 gems=20 owned=True",
+		"client   shop  wear grave_cross worn=hat_party grave_cross",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("the C# shop did not print %q:\n%s", want, out)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 打开：钱包、目录、戴着的一览；买 crown 被拒；买 grave_cross；买成之后目录再拿一遍；戴上。
+	want := []string{"GET /v1/wallet", "GET /v1/catalog", "GET /v1/cosmetic/worn", "POST /v1/cosmetic/buy",
+		"POST /v1/cosmetic/buy", "GET /v1/catalog", "POST /v1/cosmetic/wear"}
+	if strings.Join(asked, ",") != strings.Join(want, ",") {
+		t.Fatalf("the C# shop asked apid for %v, want %v", asked, want)
+	}
+	// apid 不在家：面板是 Failed（不是一直在 Loading），冒烟退出 2。
+	dead, err := exec.CommandContext(ctx, exe, "-shop", "1", "-gate", gate, "-api", "http://127.0.0.1:1", "-name", "shopper").CombinedOutput()
+	if err == nil || !strings.Contains(string(dead), "client   shop  failed ") {
+		t.Fatalf("a dead apid must fail the panel (exit 2), got %v:\n%s", err, dead)
+	}
+}
+
 // 装饰物 id → 场景里画成什么（`Hats.Of`）：形状看前缀、颜色看字节和，和开发窗口 `draw.rs` 的 `worn_glyph` 同一张判据；
 // 名册 → 一席一段的表（`Hats.Table`）按席位号放（一队一格，四队就是四格）、席位号超出队数的丢掉、没出现的席位是空的。冒烟 `-hats` 不联机，只算这几行
 // （Unity 那半 —— `WormDrawer` 按这张表给每队的球加几何体 —— 只有 `TestUnityShellCompiles` 编一遍）。
@@ -973,6 +1069,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/Hats.cs",
 	"unity/Assets/BoomSquad/HotSeat.cs",
 	"unity/Assets/BoomSquad/BotSeat.cs",
+	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }
 
