@@ -2241,9 +2241,14 @@ apid 先问库这一局里坐了谁（`BattlePlayers`）：不在任何一个席
 不在回 `404 no replay for this battle`。`battle` 直接拼成文件名，所以只认 `^[A-Za-z0-9_-]{1,64}$`（否则 400）。200 时
 `application/octet-stream`，`Content-Disposition: attachment; filename="<battle>.wrpl"`。单元：apid 的
 `TestReplayHandsOverOnesOwnRecording`（假的经济库；`svc/econ` 的 `TestBattlePlayersNamesTheSeats` 要 PG）；端到端
-`TestSettlementReachesTheDatabase` 打完一局后用同一个会话要录像，和落盘的文件逐字节相同（要 PG）。变异
+`TestSettlementReachesTheDatabase` 打完一局后用同一个会话要录像，和落盘的文件逐字节相同（要 PG）；battled 那条链路
+（`TestBattledSettlementReachesTheDatabase`）末尾也验一遍。变异
 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
 Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）。
+手上取录像的命令：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE]` —— 不打局、不装 wasm，
+登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器不留录像）就把它的话
+打出来、退 2。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
+`target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
 
 **§20.10 的配对验证**（`scripts/econ-pairs.sh`，2026-12-21；CI 的闸表作业每次都跑，本机
 `scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，

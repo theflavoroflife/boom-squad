@@ -6,9 +6,12 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**录像接口 `GET /v1/replay?battle=ID`**（`1bf7c0d`）：
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**`roomcli -fetch-replay <battle>`**（`ef5b310`）：
+   手上取录像的命令 —— 登录、向 apid 要自己那一局的 `.wrpl`、落成文件，apid 不给就把原话说出来、退 2；同一次提交里把 battled 的
+   health 测试改成"先开一局再问收场中"（CI 第 96 次运行红在探活和进程退出赛跑，见 §3）。**录像接口 `GET /v1/replay?battle=ID`**（`1bf7c0d`）：
    战绩的下一半 —— 带会话拿自己打过的那一局收场时录下的 `.wrpl`（字节和 matchd / battled 落盘的一样）；先问库这一局里坐了谁
-   （`econ.BattlePlayers`），不是自己的局和不认识的局回同一句 404；先红后绿，变异 `target/hv/mut-replay.py` 八条全红。
+   （`econ.BattlePlayers`），不是自己的局和不认识的局回同一句 404；先红后绿，变异 `target/hv/mut-replay.py` 八条全红；
+   `8cc348b` 把 battled 那条链路也验了录像。
    **拿空端口的拿法第二版**（`a5f32dd`）：CI 第 94 次运行红在第 77 次又拿到给过的号（botworker 的 battled 同样撞上），改成
    "给过的号记着、内核再发回来就不要"，并用假的"内核"把这件事变成本机每次都能复现的测试；变异两条本机全红。
    **gated / apid 的 `GET /v1/health`**（`89c8ef5`）：不查凭据的探活 —— 活着、库连得上、起了多久，库两秒内不答回 503；变异五条全红；
@@ -29,7 +32,7 @@
    CI 第 85 次运行全绿）、`e1042ba`（**按负载挑看机器忙不忙**：`runtime/metrics` 的 `/cpu/classes/*` 在 Windows 上一直是 0（§6 第 33 条），
    改成问操作系统要；第 84 次）、`48c1abb`（**matchd 向 gated / apid 的请求带超时**：都走 `gateDo`（5 秒）；第 83 次）、
    `2b2ab32`（**matchd 优雅收场**：开着的 roomd 子进程打完才退，最多等 `-shutdown-grace`；第 82 次）和 `b4acf41`（**结算卡住时收场不挂**；
-   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 次全绿，第 91 / 94 次红在测试拿空端口的撞号（见 §3）。2026-12-21，见 §5）。
+   第 81 次）。CI 第 80–90 次运行全绿、第 92 / 93 / 95 次全绿，第 91 / 94 次红在测试拿空端口的撞号、第 96 次红在 battled 探活测试的赛跑（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -493,6 +496,16 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`7eac825`（matchd / battled 的 `GET /v1/health`）在 GitHub Actions 上红**：闸表作业（run id 50703113036，第 96 次运行）
+  00:46:59→00:51:24Z，红在 `go test` 那一步只有一处：`hosts/battled` 的 `TestHealthAnswersWithoutACredential` 0.97 秒后
+  "GET /v1/health while draining: … connect: connection refused" —— 没有局的时候 drain 没有要等的，`POST /v1/shutdown` 一回来进程就退，
+  探活比退出慢就红（本机 2.0 秒绿是赛跑赢了；matchd 那条同一套写法第一次跑就撞上了，当时只修了 matchd）。`-race` 那一步没跑。
+  其余 6 个作业全绿（Windows 00:46:56→00:49:42Z、Apple 119 秒、wasm 32 秒、Linux 112 秒、fmt + clippy 22 秒、矩阵 2 秒）。修法见 §5
+  「matchd / battled 的 `GET /v1/health`」（`ef5b310`：先开一局、宽限 5 秒）。
+- **2026-12-21（UTC），`1bf7c0d`（录像接口 + 拿空端口第二版）在 GitHub Actions 上全绿**（7 个作业，第 95 次运行，run id 50701897439）：
+  闸表作业 00:36:19→00:46:23Z（10 分 04 秒）；`go test` 那一步 matchd 180.2 / battled 54.8 / botworker 18.7 / taskqueue 18.3 秒；
+  `-race` 那一步 worms 8.4 / battled 53.2 / taskqueue 18.8 / botworker 18.6 秒，没有报告；Windows 列 00:36:04→00:40:10Z、Apple 132 秒、
+  wasm 36 秒、Linux 77 秒、fmt + clippy 21 秒、矩阵 2 秒。
 - **2026-12-21（UTC），`2e01c94`（测试拿空端口：一批一起绑）在 GitHub Actions 上红**：闸表作业（run id 50699142213，第 94 次运行）
   00:11:15→00:15:32Z，红在 `go test` 那一步，两处：`hosts/internal/testutil` 的 `TestFreePortHandsOutDistinctPorts` 第 77 次又拿到给过的号
   （35091）；`hosts/botworker` 的 `TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart` 92 秒后"timed out waiting for battled's control
@@ -2011,7 +2024,11 @@ matchd / battled 写的，apid 只读。先红（编译不过：没有 `BattlePl
 不是 ErrNoSuchBattle）；端到端 `TestSettlementReachesTheDatabase` 末尾多一段（打完一局、同一个会话要录像，字节和 matchd 落盘的
 那份相同）。变异 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
 Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0；最后一条先写成编译不过的 `= 0`，改成 `0 * uint64(id)` 才算数）。
-跳过的：C# / roomcli 没加取录像的命令；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）。~~battled 那条链路上
+跳过的：C# 没加取录像的调用；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）。~~roomcli 没加取录像的命令~~
+（同日稍后补上，`ef5b310`：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE]` —— 不打局、不装 wasm，
+登录拿会话、`GET /v1/replay?battle=…`、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给就把它的话打出来、退 2。先红（flag 没定义，
+Usage 退 2）后绿：`TestSettlementReachesTheDatabase` 末尾多了这一段（16.9 秒；拿到的和 matchd 落盘的逐字节相同；`no-such-battle`
+退 2 且带 apid 的原话）；变异 `target/hv/mut-roomcli-replay.py` 四条全红。`-o` 不给时默认文件名没有测）。~~battled 那条链路上
 没加同样的末尾一段~~（同日稍后补上：`TestBattledSettlementReachesTheDatabase` 末尾也用新会话要录像、和 battled 落盘的逐字节相同 ——
 第一次跑是红的：那条链路里的 apid 原来没带 `-record-dir`，回的是 `404 replays are not kept on this host`；带上就绿（14.7 秒）。
 顺手把"再登录一次拿新会话"抽成 `c.signIn(t)`，两条链路共用）。
@@ -2075,9 +2092,11 @@ gated `TestHealthSaysWhetherTheStoreAnswers`（`stores(t)` 的每一份 —— �
 battled `/v1/rooms`）。**收场开始之后照样 200** —— 进程还活着、开着的局还在打、断线的人还能回来；`draining` 给编排器看
 （别再往这儿送人 / 开局），不当成"不健康"，免得看护把一个正在等局打完的进程重启掉。先红（404 page not found）后绿：
 battled `TestHealthAnswersWithoutACredential`（不要凭据 200、POST 405、`POST /v1/shutdown` 之后 `draining:true`、进程以 0 退出；
-本机 2.0 秒；`newTestBattle` 的"起来了"从带凭据的 `/v1/rooms` 换成它）、matchd `TestMatchdHealthAnswersWithoutACredential`
+`newTestBattle` 的"起来了"从带凭据的 `/v1/rooms` 换成它）、matchd `TestMatchdHealthAnswersWithoutACredential`
 （同一套；第一次绿在正文、红在"收场中那一问" —— 没有局的时候 matchd 一收场就退，来不及问第二遍，所以先排一个人开一局、
 宽限 5 秒；本机 13.8 秒）。变异 `target/hv/mut-host-health.py` 六条全红（两边各：收场中说没在收场、不说 ok、POST 也答）。
+battled 那条犯了同一个毛病却在本机看不出来（2.0 秒绿 = 探活赛跑赢了）：CI 第 96 次运行红在 connection refused（§3）。
+改成先开一局、宽限 5 秒（`ef5b310`），本机 7.6 秒绿，六条变异仍全红。
 botworker 没有 HTTP 口（它是个干活的进程，看护看进程就行），没加。
 
 **测试拿空端口的拿法**（2026-12-21，`hosts/internal/testutil/freeport.go`）：CI 第 91 次运行红在 battled 的 game 和 control
