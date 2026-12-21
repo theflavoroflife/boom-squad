@@ -89,6 +89,7 @@
 mod controls;
 mod draw;
 mod online;
+mod replay_fetch;
 mod replay_view;
 mod shop;
 
@@ -268,6 +269,10 @@ struct Args {
     shop: bool,
     /// `--buy ID`：登录之后买这一件，打出钱包（不打局）。
     buy: Option<String>,
+    /// `--fetch-replay BATTLE`：登录之后向 apid 拿这一局的 `.wrpl`，存成文件再打开看。
+    fetch_replay: Option<String>,
+    /// `-o FILE`：`--fetch-replay` 落到哪（默认 `<battle>.wrpl`）。
+    out: Option<String>,
 }
 
 /// 挑语言：显式 `--lang` > 环境变量 `SIM_LANG` > 英文。
@@ -312,6 +317,8 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
         api: "http://127.0.0.1:7960".to_string(),
         shop: false,
         buy: None,
+        fetch_replay: None,
+        out: None,
     };
     // `-x` 和 `--x` 都收。带值的那几个先把值取出来，于是下面那张表只做
     // 赋值 —— "忘了 `i += 1`"这类错在一张表里出现过一次就会出现三次。
@@ -332,6 +339,8 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
                 | "replay"
                 | "rules"
                 | "buy"
+                | "fetch-replay"
+                | "o"
         ) {
             i += 1;
             match args.get(i) {
@@ -353,6 +362,8 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
             "api" => a.api = value,
             "shop" => a.shop = true,
             "buy" => a.buy = Some(value),
+            "fetch-replay" => a.fetch_replay = Some(value),
+            "o" => a.out = Some(value),
             "h" | "help" => {
                 println!("{}", Msg::DevUsage.get(lang));
                 std::process::exit(0);
@@ -383,6 +394,24 @@ fn parse_rest(lang: Lang, args: Vec<String>) -> Result<Args, String> {
         // 看录像互斥。
         return Err(Msg::DevUsage.get(lang).to_string());
     }
+    if let Some(battle) = &a.fetch_replay {
+        // 对局号直接拼成文件名（默认 `<battle>.wrpl`）：带斜杠的在连网之前就拒，
+        // 和 apid 自己的规则一样。
+        if battle.is_empty()
+            || battle.len() > 64
+            || !battle
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err(fmt1(Msg::DevReplayBadId.get(lang), battle));
+        }
+        if a.name.is_none() || plays || shop {
+            return Err(Msg::DevUsage.get(lang).to_string());
+        }
+    }
+    if a.out.is_some() && a.fetch_replay.is_none() {
+        return Err(Msg::DevUsage.get(lang).to_string());
+    }
     Ok(a)
 }
 
@@ -394,9 +423,19 @@ fn num<T: std::str::FromStr>(lang: Lang, s: &str, what: &str) -> Result<T, Strin
 }
 
 fn bail(lang: Lang, msg: String) -> ! {
-    eprintln!("sim-dev: {msg}");
-    eprintln!("{}", Msg::DevUsage.get(lang));
+    eprintln!("{}", complaint(lang, &msg));
     std::process::exit(2)
+}
+
+/// 退出前打的东西：原因本身就是用法（旗子互斥、少了 `--name`）时只打一遍；别的原因
+/// 前面多一行 `sim-dev: …`，后面照旧跟一遍用法。
+fn complaint(lang: Lang, msg: &str) -> String {
+    let usage = Msg::DevUsage.get(lang);
+    if msg == usage {
+        usage.to_string()
+    } else {
+        format!("sim-dev: {msg}\n{usage}")
+    }
 }
 
 fn main() -> ExitCode {
@@ -408,6 +447,16 @@ fn main() -> ExitCode {
             &a.api,
             a.name.as_deref().unwrap_or_default(),
             a.buy.as_deref(),
+        );
+    }
+    if let Some(battle) = &a.fetch_replay {
+        return replay_fetch::run(
+            a.lang,
+            &a.gate,
+            &a.api,
+            a.name.as_deref().unwrap_or_default(),
+            battle,
+            a.out.as_deref(),
         );
     }
     if let Some(path) = &a.replay {
@@ -701,5 +750,72 @@ mod tests {
 
     fn words(s: &[&str]) -> Vec<String> {
         s.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// `--fetch-replay BATTLE` 要一个名字（登录要它），落成 `<battle>.wrpl` 或者 `-o FILE`；对局号直接拼成
+    /// 文件名，所以带斜杠的在**连网之前**就拒；它和看录像、开窗口、排队的旗子互斥，`-o` 只跟它一起用。
+    #[test]
+    fn fetch_replay_needs_a_name_and_a_safe_battle_id() {
+        let a = parse_rest(Lang::En, words(&["--fetch-replay", "b_1-x", "--name", "a"])).unwrap();
+        assert_eq!(a.fetch_replay.as_deref(), Some("b_1-x"));
+        assert_eq!(a.out.as_deref(), None);
+        let a = parse_rest(
+            Lang::En,
+            words(&["--fetch-replay", "b1", "--name", "a", "-o", "x.wrpl"]),
+        )
+        .unwrap();
+        assert_eq!(a.out.as_deref(), Some("x.wrpl"));
+        for (bad, want) in [
+            (words(&["--fetch-replay", "b1"]), "usage: sim-dev"),
+            (
+                words(&["--fetch-replay", "b1", "--name", "a", "--replay", "f.wrpl"]),
+                "usage: sim-dev",
+            ),
+            (
+                words(&[
+                    "--fetch-replay",
+                    "b1",
+                    "--name",
+                    "a",
+                    "--match",
+                    "http://127.0.0.1:1",
+                ]),
+                "usage: sim-dev",
+            ),
+            (
+                words(&["--fetch-replay", "b1", "--name", "a", "--shop"]),
+                "usage: sim-dev",
+            ),
+            (words(&["-o", "x.wrpl", "--name", "a"]), "usage: sim-dev"),
+            (
+                words(&["--fetch-replay", "a/b", "--name", "a"]),
+                "battle id",
+            ),
+            (words(&["--fetch-replay", "", "--name", "a"]), "battle id"),
+            (
+                words(&["--fetch-replay", &"x".repeat(65), "--name", "a"]),
+                "battle id",
+            ),
+        ] {
+            let err = parse_rest(Lang::En, bad).unwrap_err();
+            assert!(err.contains(want), "{err}");
+        }
+    }
+
+    /// 退出前打的东西：原因本身就是用法（旗子互斥、少了 `--name`）时只打一遍 —— 之前 `--fetch-replay`
+    /// 不带 `--name` 把用法打了两遍。别的原因前面多一行 `sim-dev: …`，后面照旧跟一遍用法。
+    #[test]
+    fn the_usage_is_printed_once_when_it_is_the_complaint() {
+        for lang in [Lang::En, Lang::Zh] {
+            let usage = Msg::DevUsage.get(lang);
+            let first = usage.lines().next().unwrap();
+            let said = complaint(lang, usage);
+            assert_eq!(said.matches(first).count(), 1, "{said}");
+            assert!(!said.contains("sim-dev: usage"), "{said}");
+        }
+        let said = complaint(Lang::En, "something else");
+        assert!(said.starts_with("sim-dev: something else\n"), "{said}");
+        let first = Msg::DevUsage.get(Lang::En).lines().next().unwrap();
+        assert_eq!(said.matches(first).count(), 1, "{said}");
     }
 }

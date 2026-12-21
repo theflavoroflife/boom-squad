@@ -252,6 +252,26 @@ pub fn buy(api: &str, session: &[u8], id: &str, idem_key: &str) -> NetResult<Wal
     Ok(w)
 }
 
+/// 拿一局的录像：`GET /v1/replay?battle=<battle>`，`.wrpl` 的字节原样（二进制，不走文本）。
+/// 不是自己打过的局、或者没有这一局，apid 回 404 —— 这里是带原文的错。
+pub fn fetch_replay(api: &str, session: &[u8], battle: &str) -> NetResult<Vec<u8>> {
+    let (status, body) = request_raw(
+        "GET",
+        api,
+        &format!("/v1/replay?battle={battle}"),
+        Some(&format!("Session {}", hex(session))),
+        "",
+        Duration::from_secs(60),
+    )?;
+    if status != 200 {
+        return Err(NetError::Protocol(format!(
+            "{api}/v1/replay?battle={battle} answered {status}: {}",
+            String::from_utf8_lossy(&body).trim()
+        )));
+    }
+    Ok(body)
+}
+
 /// 一次 HTTP/1.0 POST，返回状态码和正文。只认 `http://`。
 fn post(
     base: &str,
@@ -262,8 +282,8 @@ fn post(
     request("POST", base, path, auth, "", patience)
 }
 
-/// 一次 HTTP/1.0 请求。只认 `http://`，读到对端关连接为止。`extra` 是再加的请求头
-/// （每行以 `\r\n` 结尾，或者空）。
+/// 一次 HTTP/1.0 请求，正文当文本。只认 `http://`，读到对端关连接为止。`extra` 是再加的
+/// 请求头（每行以 `\r\n` 结尾，或者空）。
 fn request(
     method: &str,
     base: &str,
@@ -272,6 +292,19 @@ fn request(
     extra: &str,
     patience: Duration,
 ) -> NetResult<(u16, String)> {
+    let (status, body) = request_raw(method, base, path, auth, extra, patience)?;
+    Ok((status, String::from_utf8_lossy(&body).to_string()))
+}
+
+/// [`request`] 的那一半，正文不经过文本：录像是二进制的。
+fn request_raw(
+    method: &str,
+    base: &str,
+    path: &str,
+    auth: Option<&str>,
+    extra: &str,
+    patience: Duration,
+) -> NetResult<(u16, Vec<u8>)> {
     let host = base.strip_prefix("http://").ok_or_else(|| {
         NetError::Protocol(format!(
             "{base}: only http:// is spoken here (these are dev services)"
@@ -289,17 +322,18 @@ fn request(
     )?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw)?;
-    let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
+    let cut = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| NetError::Protocol(format!("{base}: the answer has no header end")))?;
+    let head = String::from_utf8_lossy(&raw[..cut]);
     let status = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|c| c.parse().ok())
         .ok_or_else(|| NetError::Protocol(format!("{base}: no status line")))?;
-    Ok((status, body.to_string()))
+    Ok((status, raw[cut + 4..].to_vec()))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -610,6 +644,59 @@ mod tests {
         assert!(
             matches!(&err, NetError::Protocol(m) if m.contains("duplicate")),
             "{err:?}"
+        );
+    }
+
+    /// 录像是二进制的：`GET /v1/replay?battle=…` 的正文字节原样回来（`0x00`、`0xff`、不是 UTF-8 的
+    /// 字节序列都不过文本那一关）；不是自己的局（404）是带原文的错。
+    #[test]
+    fn fetch_replay_returns_the_bytes_or_the_refusal() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in [
+                ("200 OK", &b"WRPL\x00\x01\xff\xfe bytes\r\n\r\ninside"[..]),
+                ("404 Not Found", &b"no such battle\n"[..]),
+            ] {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                seen.push(first.trim().to_string());
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    c,
+                    "HTTP/1.0 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                c.write_all(body).unwrap();
+            }
+            seen
+        });
+        let base = format!("http://{addr}");
+        let bytes = fetch_replay(&base, &[0xab, 0x01], "b-1").unwrap();
+        assert_eq!(bytes, b"WRPL\x00\x01\xff\xfe bytes\r\n\r\ninside");
+        let err = fetch_replay(&base, &[0xab, 0x01], "b-2").unwrap_err();
+        assert!(
+            matches!(&err, NetError::Protocol(m) if m.contains("/v1/replay?battle=b-2") && m.contains("404") && m.contains("no such battle")),
+            "{err:?}"
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "GET /v1/replay?battle=b-1 HTTP/1.0",
+                "GET /v1/replay?battle=b-2 HTTP/1.0"
+            ]
         );
     }
 

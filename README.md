@@ -2347,6 +2347,8 @@ Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）�
 登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器不留录像）就把它的话
 打出来、退 2。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
 `target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
+窗口版是 `sim-dev --fetch-replay BATTLE --name alice [-o FILE]`（下面「开发窗口里拿一局的录像回来看」）：
+同样登录、拿字节、落盘，然后直接像 `--replay` 那样打开。
 录像目录的留量：matchd / battled 的 `-record-keep 72h`（要和 `-record-dir` 一起给；默认 0 = 不删）：进程起来先扫一遍、
 之后每这么久一次，删掉目录顶层上修改时间比它老的 `*.wrpl`（别的不碰；正在写的不会被当成老的）；删掉了才写一行
 `record  sweep …`。别给得比对账的 `-reconcile-age` 短。测试：roomutil 的 `TestSweepReplaysDeletesOnlyOldRecordings` /
@@ -2475,6 +2477,30 @@ cargo run --release -p sim-dev -- --buy hat_party --name alice   # 买一件，�
 三次，10 钻石换 100 金币）。`target/hv/shop-e2e-buy.sh` 就是这一套，2026-12-21 本机跑过：
 340 金币 → 买 `hat_party` → 140 金币 20 钻石 → 再买 409 → 买 `grave_cross` 402 → 中文目录里
 `hat_party  200 金币  已拥有`。窗口里的商店界面、买了之后**戴上**（装备）是 M6 的 UI，还没做。
+
+### 开发窗口里拿一局的录像回来看（`sim-dev --fetch-replay BATTLE [-o FILE]`，2026-12-21）
+
+```bash
+cargo run --release -p sim-dev -- --fetch-replay b1797831654-1-8279bdc0873a --name alice            # 存成 <battle>.wrpl 并打开
+cargo run --release -p sim-dev -- --fetch-replay b1797831654-1-8279bdc0873a --name alice -o x.wrpl  # 存到别处
+```
+
+打完一局想回头看：以 `--name` 登录，`roomnet::fetch_replay`（`GET /v1/replay?battle=…`，带会话）
+把 `.wrpl` 的字节原样拿回来，写进 FILE（默认 `<battle>.wrpl`，就在当前目录），打一行
+`-- saved x.wrpl (N bytes); opening it`，然后像 `--replay FILE` 那样打开（退出码也照它）。对局号在
+matchd 的日志里（`api: start b…-…`，或录像目录里的文件名）。apid 不给（不是自己的局 404、这台机器
+不留录像）就把它的原话打出来、退 2；写不进文件也是 2。
+
+`request_raw` 是从 `request()` 拆出来的：正文按字节拿（`.wrpl` 里什么都有，不能先当成文本），
+`\r\n\r\n` 在字节里找。`fetch_replay` 的测试起一个假的 apid 回一段正文里带 `\r\n\r\n` 的二进制，
+验拿到的字节一个不差、路径和会话都带对、404 是带原文的错。对局号在解析参数时就查
+`^[A-Za-z0-9_-]{1,64}$`（它要拼成文件名）、要 `--name`，和 `--match` / `--connect` / `--replay` /
+`--shop` 互斥，`-o` 只跟它走（`fetch_replay_needs_a_name_and_a_safe_battle_id`）。原因本身就是用法
+（少了 `--name`、旗子互斥）时用法只打一遍（`the_usage_is_printed_once_when_it_is_the_complaint`，
+变异 `target/hv/mut-fetch-usage.py` 红）—— 之前 `--shop` 不带 `--name` 这类错都把用法打两遍。端到端
+`target/hv/fetch-e2e.sh`：真 gated + apid + matchd 打一局 bot 补位的对局，拿回来的文件和 matchd 落在
+`-record-dir` 里的那份逐字节相同；`nope`、别人的局都退 2。`apid` 要带和 matchd 同一个
+`-service-token` 文件，否则 matchd 开局那一步 401、队列直接把人拒掉（503）。
 
 ## 击退 + 手雷弹跳 + 集束炸弹 + 岛屿和水（M6 第一刀）
 

@@ -199,6 +199,10 @@ pub enum Msg {
     DevShopOwned,
     /// `{0}` = id，`{1}` = 金币，`{2}` = 钻石
     DevBought,
+    /// `{0}` = 文件，`{1}` = 字节数
+    DevReplaySaved,
+    /// `{0}` = 对局号
+    DevReplayBadId,
 }
 
 impl Msg {
@@ -243,6 +247,7 @@ impl Msg {
                  \x20      sim-dev --match http://HOST:PORT --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --shop --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --buy ID --name NAME [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20      sim-dev --fetch-replay BATTLE --name NAME [-o FILE] [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20      sim-dev --replay FILE.wrpl [--lang en|zh]\n\
                  \n\
                  Without --connect this is a local hot-seat match: one window, one\n\
@@ -258,7 +263,9 @@ impl Msg {
                  service (--api, default http://127.0.0.1:7960) sells: one line per\n\
                  cosmetic, its price in coins and whether you own it. --buy ID buys\n\
                  one and prints the wallet afterwards. Neither opens a window or\n\
-                 plays a match.\n\
+                 plays a match. With --fetch-replay BATTLE it signs in, downloads\n\
+                 that battle's .wrpl from the economy service into <battle>.wrpl (or\n\
+                 -o FILE) and opens it like --replay would.\n\
                  \n\
                  With --connect it joins a roomd lockstep match. The server owns the\n\
                  clock and the opening contract; this window only draws what the sim\n\
@@ -270,6 +277,7 @@ impl Msg {
                  \x20     sim-dev --match http://主机:端口 --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --shop --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --buy ID --name 名字 [--gate URL] [--api URL] [--lang en|zh]\n\
+                 \x20     sim-dev --fetch-replay 对局号 --name 名字 [-o 文件] [--gate URL] [--api URL] [--lang en|zh]\n\
                  \x20     sim-dev --replay 文件.wrpl [--lang en|zh]\n\
                  \n\
                  不带 --connect 就是本机热座：一个窗口、一个时钟，每个回合\n\
@@ -283,7 +291,8 @@ impl Msg {
                  带 --shop 就同样登录，再打出经济服务（--api，默认\n\
                  http://127.0.0.1:7960）卖的东西：一件一行，是价格（金币）和\n\
                  你有没有。--buy ID 买一件，打买完的钱包。两个都不开窗口、\n\
-                 都不打局。\n\
+                 都不打局。带 --fetch-replay 对局号 就同样登录，把那一局的 .wrpl 从经济服务\n\
+                 拿下来存成 <对局号>.wrpl（或 -o 文件），再像 --replay 那样打开。\n\
                  \n\
                  带 --connect 就加入一局 roomd 的锁步对战。时钟和开局契约都归\n\
                  服务端；这个窗口只画 sim 说的东西、只发意图。自己的准星画的是\n\
@@ -515,6 +524,14 @@ impl Msg {
                 "-- bought {0}; now {1} coins, {2} gems",
                 "-- 已购买 {0}；现在 {1} 金币、{2} 钻石",
             ],
+            Msg::DevReplaySaved => [
+                "-- saved {0} ({1} bytes); opening it",
+                "-- 已存到 {0}（{1} 字节）；打开看",
+            ],
+            Msg::DevReplayBadId => [
+                "{0}: a battle id is 1..64 of [A-Za-z0-9_-]",
+                "{0}：对局号只能是 1..64 个 [A-Za-z0-9_-]",
+            ],
             Msg::DevOnlineServerOwns => [
                 "-- this match belongs to the server; R does nothing here",
                 "-- 这一局归服务端；R 在这里什么都不做",
@@ -626,6 +643,8 @@ mod tests {
             Msg::DevShopLine,
             Msg::DevShopOwned,
             Msg::DevBought,
+            Msg::DevReplaySaved,
+            Msg::DevReplayBadId,
         ] {
             let en = m.get(Lang::En);
             for l in LANGS {
