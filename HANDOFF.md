@@ -6,7 +6,14 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**房间的端口由内核挑**（`2045d9d`）：roomd 多一个 `-addr-file`（听 `:0` 之后把真正在听的
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**热座：对手的回合自动结束**（`df94e98`）：`HotSeat.AutoPass(match, slot, seats)` —— `Poll` 没发帧
+   （轮不到本地）时调它，别的席位能输入了就数着，数满 `AutoPassAfter`（默认 60）发一帧它的 `EndTurn`，结算中 / 轮到本地时清零；
+   `BoomSquadRunner` 多一个 `hotSeatAutoPassTicks`（0 = 不替，等对手 30 秒超时），状态框里 `(waiting)` 分成 `(settling)` /
+   `(opponent's turn, passed automatically)`。冒烟 `-hotseat 7 -autopass 60`：`TestCSharpHotSeatPassesTheOpponentsTurn` 先红后绿
+   （正好两次、都是席位 1；第一次之后 60 tick 本地拿回回合、第二次在本地回车之后 119 tick；键盘的帧还是 19 帧；收场
+   `ticks=586 frames=21 hash=0x2d278d3585c0dfc8 turns=5`，不替的时候是 `ticks=2207`）。编辑器里没按过（本机没 Unity）。
+   CI 第 122 次（`35b7174`，端口那一刀的交接）**全绿**（闸表 15 分 6 秒、45 条，bot-noise 8,633 tick；闸表的 `start_matchd`
+   不传 `-room-ports` 之后 27–31 条照常绿；Windows 列 4 分 18 秒；§3）。再前面是 **房间的端口由内核挑**（`2045d9d`）：roomd 多一个 `-addr-file`（听 `:0` 之后把真正在听的
    地址写进去，先写旁边的 `.tmp` 再改名），matchd `-room-ports` 的默认改成 `0` —— 每开一局让 roomd 听 `127.0.0.1:0`，
    `awaitAddr` 等到文件、连得通才把地址交给排队的人（`match    room N on …` 挪到那之后）；基数是 0 时**每个**房间都听 `:0`
    （第一版把 0 当基数往上数，第 2 个房间听 `:1`、第 3 个 `:2`，Windows 上都听得上 —— 测试按"端口不小于 1024"抓到的）。
@@ -159,7 +166,7 @@
 （作业 0 步、排队 15 分钟后被取消，其余 6 个绿、矩阵跳过；没重跑，下一次推送的运行再排）、第 117 次（`f570b84`）
 全绿（Apple 列排到了机器、矩阵 12 格跑了）、第 118 次（`56ac439`）全绿、第 119 次（`f55fe68`）红两处（Windows 列：
 放录像那条测试期望的哈希没补零，`e174cbc` 改；闸表：`TestMatchdRunsSeveralRoomsAtOnce` 的一个房间端口被占，§6 第 34 条，
-和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿（见 §3）。2026-12-21，见 §5）。
+和代码无关；没重跑）、第 120 次（`26ea6c5`）全绿、第 121 次（`a954526`）全绿、第 122 次（`35b7174`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -623,6 +630,13 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`35b7174`（交接：房间的端口让内核挑，和 `2045d9d` 同一次推送）在 GitHub Actions 上全绿**（第 122 次运行，
+  run id 50787896268）：闸表作业 11:12:41→11:27:47Z（15 分 6 秒），`go test` 那一步 11:13:22 起、到 11:20:26，matchd 400.4 /
+  battled 79.2 / botworker 27.5 / taskqueue 18.3 秒（两条新的端口测试都在里面）；`-race` 到 11:22:27，worms 10.7 / battled 72.8 /
+  taskqueue 19.4 / botworker 21.4 秒；闸表 45 条 11:22:45→11:27:42Z（4 分 57 秒；`start_matchd` 不再传 `-room-ports`，走默认的
+  内核挑号），第 45 条 `bot-noise`：8,633 tick、席位 1 赢、`shaken c0=14 of 25 c1=17 of 23`、`0x1fb1bf23026cadbc` ≠ 稳态
+  `0x0f1f38b8966a35f1`、重放 OK；lint 18 秒，Apple 11:12:36→11:14:24Z（1 分 48 秒），Windows 11:12:36→11:16:54Z（4 分 18 秒），
+  Linux 1 分 41 秒，wasm 30 秒，矩阵 12 格 11:17:02→11:17:04Z。
 - **2026-12-21（UTC），`a954526`（交接：热座，和 `ca3de4e` 同一次推送）在 GitHub Actions 上全绿**（第 121 次运行，
   run id 50780120703）：闸表作业 10:26:17→10:40:44Z（14 分 27 秒），`go test` 那一步 10:26:49 起、到 10:33:27，matchd 375.2 /
   battled 76.2 / botworker 28.3 / taskqueue 18.4 秒；`-race` 到 10:35:23，worms 10.9 / battled 71.0 / taskqueue 19.4 /
@@ -2465,6 +2479,22 @@ battled 带 `-rules content/rules-example.txt` 打出来的那局录成版本 3 
 `TestCSharp*` 十条 116.7 秒全绿，gofmt / `go vet` 干净。跳过的：哈希没有第二份实现可以对（Go 没有"喂帧给 wasm"的入口），钉的是
 "同样的按键 → 同样的局"；只跑了 seed 7；变异脚本没写；**编辑器里没按过一个键**（`Input.GetKey` / `KeyCode` 的签名是照手册写的替身）。
 
+**热座：对手的回合自动结束**（2026-12-21，`df94e98`，`unity/Assets/BoomSquad/HotSeat.cs`（`AutoPass`、`AutoPassAfter`）、
+`unity/Tests/NetBridgeSmoke.cs`（`-autopass N`）、`hosts/matchd/csharp_test.go`（`TestCSharpHotSeatPassesTheOpponentsTurn`）、
+`unity/Assets/BoomSquad/BoomSquadRunner.cs`（`hotSeatAutoPassTicks`）、`README.md`「Unity 场景里的壳」）：上一段的热座里对手
+那一队没有人按键，轮到它要等满 1,800 tick（30 秒）。不把 bot 搬到 C#（那是第二份 bot 实现），先做便宜的：`HotSeat.AutoPass(match,
+slot, seats)` —— `Poll` 返回 0 时调它，找"不是本地、又能输入"的那个席位（`Match.AcceptsInput`），找到了就数，数满 `AutoPassAfter`
+（默认 60）发一帧它的 `EndTurn`（`Frames[0]`，1 帧）；找不到（结算中 / 轮到本地）或 `AutoPassAfter <= 0` 就把数的清零、返回 0，
+所以每次都从对手自己回合的开头数。键盘那一路（`Poll`）一行没动。Runner：`hotSeats = spec.Teams`、`Seat.AutoPassAfter =
+hotSeatAutoPassTicks`、`Update` 里 `if (n == 0) n = Seat.AutoPass(Local, 0, hotSeats)`；状态框的 `(waiting)` 按当前虫子的队分成
+`(settling)` 和 `(opponent's turn, passed automatically)`（不调 `AutoPass` —— 它有副作用）。冒烟 `-autopass N`（默认 0 = 关，
+所以 `TestCSharpHotSeatMapsKeys` 钉住的 `ticks=2207` 不变）：替对手发的那一帧单独一行 `auto-pass seat 1 EndTurn`；回车之后多走
+240 tick（对手的第 4 回合也被替掉、第 5 回合轮回本地），收场要是 `turns=5` 且本地能输入。**中途改的一处期望**：第二次替对手
+结束回合在本地回车之后 119 tick，不是 120 —— Settling 60 + 对手的第 60 个能输入的 tick（那一趟自己算第 60 个，从它开始数是
+59 步）。先红（`-autopass` 未知参数，退出 2）后绿；第一次（第 286 tick）之后 60 tick 本地拿回回合（第 346 tick，原来第 2087）。
+`TestCSharp*` 十一条 78.5 秒全绿（带 PG 的那条另跑 19.9 秒绿），gofmt / `go vet` 干净。跳过的：只跑了 seed 7、`AutoPassAfter`
+只有 60 和 0 两个值；对手永远不做事（不打、不走），真正的对手还是要 bot；编辑器里没按过。
+
 **bot 的手抖接到联机**（2026-12-21，`crates/bot-seat/src/main.rs`（`--noise`、`shaken N of M decisions`）、`crates/bot/src/lib.rs`
 （`Report::shaken`）、`crates/bot/src/bin/bot-match.rs`（`--noise` / `--foe-noise`）、`crates/loc/src/lib.rs`、
 `hosts/internal/roomutil/{botworker,botqueue}.go`、`hosts/roomd/main.go`、`hosts/battled/main.go`、`hosts/matchd/main.go`
@@ -3394,7 +3424,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
    每队 3 根）是占位。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
-2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了，热座（本地一局用键盘打，`hotSeat`）也有了 —— 但都没在编辑器里跑过；
+2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了，热座（本地一局用键盘打，`hotSeat`；对手的回合自动结束）也有了 —— 但都没在编辑器里跑过；
 还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
