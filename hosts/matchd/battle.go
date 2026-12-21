@@ -81,7 +81,12 @@ func (l *launcher) openRemote(room uint64, seats []Seat) ([]Assignment, error) {
 	if err := l.record(s, seats); err != nil {
 		return nil, err
 	}
-	req := startRequest{Room: room, Seats: l.seats, Ticks: uint32(l.ticks), MapSeed: l.mapSeed}
+	seed, err := l.mapSeedFor()
+	if err != nil {
+		return nil, err
+	}
+	logf("map      room %d seed %s", room, showSeed(seed))
+	req := startRequest{Room: room, Seats: l.seats, Ticks: uint32(l.ticks), MapSeed: seed}
 	if l.abandon > 0 {
 		req.AbandonAfter = l.abandon.String()
 	}

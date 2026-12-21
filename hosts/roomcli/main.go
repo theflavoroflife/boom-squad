@@ -145,8 +145,11 @@ type client struct {
 	// noHashReport 是 `-no-hash-report`：照常打、照常和服务端的 `TurnHash`
 	// 比，但一条 `HashReport` 都不往上发 —— 一个"服务端从没验过"的席位。
 	noHashReport bool
-	verbose      bool
-	logf         func(string, ...any)
+	// idle 是 `-idle`：这个席位一条剧本输入都不发（一个站着不动的玩家）。golden 之外的图上
+	// 剧本那一局可能提前分出胜负，剩下的输入就再也发不出去 —— 那不是客户端的错。
+	idle    bool
+	verbose bool
+	logf    func(string, ...any)
 }
 
 func main() {
@@ -169,6 +172,9 @@ func main() {
 		"never send a HashReport: a seat the server never verifies (its own checks still run)")
 	neverReady := flag.Bool("never-ready", false,
 		"say Hello and then never say Ready: a seat that is connected but stuck (0 = off)")
+	idle := flag.Bool("idle", false,
+		"send none of the script's inputs — a player who just stands there (on a map other than golden "+
+			"the script's game can end before its last input, which is no fault of the client)")
 	rejoinAt := flag.Uint("rejoin-at", 0, "disconnect and rejoin at this local tick (0 = off)")
 	leaveAt := flag.Uint("leave-at", 0,
 		"disconnect at this local tick and exit 0, without coming back (0 = off)")
@@ -270,6 +276,7 @@ func main() {
 		stampBad: *stampTickFlag, rejoinAt: uint32(*rejoinAt), cmpAt: uint32(*cmpAt),
 		leaveAt:      uint32(*leaveAt),
 		noHashReport: *noHashReport,
+		idle:         *idle,
 		verbose:      *verbose,
 		logf: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, "%s  seat %d  %s\n",
@@ -565,6 +572,10 @@ func (cl *client) open(w worms.Welcome) {
 // `slot == team_of(self.worm)`），所以这个过滤就是 golden 那一局在两个
 // 玩家之间天然的分工。
 func (cl *client) pickScript() {
+	if cl.idle {
+		cl.logf("script   off (-idle): this seat sends nothing")
+		return
+	}
 	raw := cl.in.GoldenScript()
 	for off := 0; off+worms.InputFrameBytes <= len(raw); off += worms.InputFrameBytes {
 		f := worms.DecodeInputFrame(raw[off : off+worms.InputFrameBytes])

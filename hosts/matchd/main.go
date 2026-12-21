@@ -111,6 +111,7 @@ type launcher struct {
 	ticks       uint
 	abandon     time.Duration
 	mapSeed     string
+	mapKinds    []uint64 // `-map-seed random` 时每一局的图从这几种里挑（种子的最高字节）
 	rulesPath   string
 	recordDir   string
 	workDir     string
@@ -207,9 +208,14 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.wasm != "" {
 		args = append(args, "-wasm", l.wasm)
 	}
-	if l.mapSeed != "" {
-		args = append(args, "-map-seed", l.mapSeed)
+	seed, err := l.mapSeedFor()
+	if err != nil {
+		return nil, err
 	}
+	if seed != "" {
+		args = append(args, "-map-seed", seed)
+	}
+	logf("map      room %d seed %s", room, showSeed(seed))
 	if l.rulesPath != "" {
 		args = append(args, "-rules", l.rulesPath)
 	}
@@ -399,7 +405,11 @@ func main() {
 		"rooms hand a seat to a bot once it has been disconnected this long, or never showed up after the room opened (0 = never)")
 	portBase := flag.Int("room-ports", 7840, "the first port rooms listen on; each room takes the next")
 	mapSeed := flag.String("map-seed", "",
-		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map")
+		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map; "+
+			"random = a fresh map for every room, its kind picked from -map-kinds")
+	mapKinds := flag.String("map-kinds", "0,1",
+		"with -map-seed random: the map kinds (the seed's top byte) each room's map is picked from, comma-separated "+
+			"(0 = classic, 1 = islands)")
 	rules := flag.String("rules", "", "a rules and weapon settings file checked at startup and applied to every room")
 	recordDir := flag.String("record-dir", "", "save completed rooms as .wrpl files in this directory")
 	recordKeep := flag.Duration("record-keep", 0,
@@ -428,6 +438,10 @@ func main() {
 	}
 	if *ticks > uint(^uint32(0)) {
 		die("-ticks must fit in 32 bits")
+	}
+	kinds, err := parseMapKinds(*mapKinds)
+	if err != nil {
+		die("-map-kinds %s: %v", *mapKinds, err)
 	}
 	var refs []battleRef
 	if *battle != "" {
@@ -490,7 +504,7 @@ func main() {
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
 		botSeat: *botSeat, botPreludes: *botPreludes, botReply: *botReply, botRope: *botRope, botNodes: *botNodes,
 		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
-		mapSeed: *mapSeed, recordDir: *recordDir, workDir: work, battles: refs, dev: *dev}
+		mapSeed: *mapSeed, mapKinds: kinds, recordDir: *recordDir, workDir: work, battles: refs, dev: *dev}
 	if l.recordDir != "" {
 		logf("record  saving completed rooms to %s", l.recordDir)
 		if *recordKeep > 0 {

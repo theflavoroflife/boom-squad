@@ -15,7 +15,8 @@
 # 环境变量（都可选）：
 #   FILL_AFTER     等多久填 bot（默认 10s，0 = 永远不填）
 #   ABANDON_AFTER  掉线多久交给 bot（默认 15s，0 = 永远不交）
-#   MAP            classic（默认，golden 那张图）或 islands（岛屿 + 水）
+#   MAP            random（默认，2026-12-21 起：每局现抽一张图，经典和岛屿都有）、classic（golden
+#                  那张图）或 islands（固定的岛屿图）
 #   RULES          规则文件路径（默认使用内建规则）
 #   RECORD_DIR     将完成的对局保存到此目录（默认不录制）
 #   BOT_PRELUDES   设为 0 时，补位和接管的 bot 不在开火前走或跳（默认 1）
@@ -31,8 +32,10 @@ cd "$(dirname "$0")/.." || exit 2
 
 FILL_AFTER=${FILL_AFTER:-10s}
 ABANDON_AFTER=${ABANDON_AFTER:-15s}
-MAP_SEED=
-[ "${MAP:-classic}" = islands ] && MAP_SEED=0x01000000a17e0001
+# 每一局现抽一张图（`matchd -map-seed random`）；要 golden 那张图就 MAP=classic。
+MAP_SEED=random
+[ "${MAP:-random}" = classic ] && MAP_SEED=
+[ "${MAP:-random}" = islands ] && MAP_SEED=0x01000000a17e0001
 RULES=${RULES:-}
 RECORD_DIR=${RECORD_DIR:-}
 BOT_PRELUDES_ARG=-bot-preludes

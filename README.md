@@ -1686,6 +1686,16 @@ roomcli `-never-ready` 就是这样一个卡住的客户端）。
 带会话问 apid、共享队也按分数配、端到端三个 roomcli）；变异 `target/hv/mut-mmr.py` 八条全红。**占位值**：200 / 100
 没按真人数过；只看锚和别人的差，不看被挑中的人彼此的差；等级分只在排队时问一次。
 
+**每局换一张图**（2026-12-21 起）：`matchd -map-seed random` —— 每开一局现抽一个地图种子：最高字节是图的种类
+（从 `-map-kinds` 里等概率挑，默认 `0,1` = 经典 + 岛屿；`-map-kinds 1` 就只开岛屿），低 56 位随机。种子经开局契约
+（roomd 的 `-map-seed` / battle 的 `map_seed`）到房间、进 Welcome，每个客户端和录像都从它长出同一张图，所以录像照旧
+能核。日志 `map      room N seed 0x…`。不给 `-map-seed` 还是 golden 那张图（闸表第 27 / 40 条靠它），给一个十六进制
+的值还是每一局都那一张。`scripts/dev-match.sh` 默认 `MAP=random`（`MAP=classic` 回到 golden，`MAP=islands` 固定的岛屿图）。
+`roomcli -idle`：这个席位一条剧本输入都不发 —— golden 的剧本在别的图上可能提前分出胜负，剩下的输入发不出去
+不是客户端的错。测试：`hosts/matchd/map_test.go`（单元：64 次抽样两种图都有、每次都不同、只要一种图、固定值原样过；
+端到端：battle 那条路两局两张不同的岛屿图、客户端 Welcome 里的 `map=` 和日志一致，roomd 子进程那条路一样）；
+变异 `target/hv/mut-map.py` 七条全红。
+
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程
 都收到了该收的配置：第 28 条两个开关都不给、检查 900 节点预算和两个默认值都传到了子进程，
@@ -1694,7 +1704,7 @@ roomcli `-never-ready` 就是这样一个卡住的客户端）。
 **还是替身的东西**（都写在代码注释里）：多房间 battle 有了第一版（下面
 「多房间的 battle」），`StartBattle` 的 gRPC 形状 2026-12-21 也有了（下面「`StartBattle` 换成 gRPC」）；bot 走 Redis Stream 有了（`battled -bot-queue` + `hosts/botworker`，
 2026-12-20，下面「bot 走队列」；roomd 自己开房时 bot 还是本机 `exec`）；队列默认在内存里（`matchd` 重启 = 队列清空；`-queue redis://…` 让几个 matchd 共用一条队，2026-12-20，下面「撮合队列放进 Redis」）；未指定地图种子或规则时使用
-golden 开局；交给 bot 的席位不还给回来的人
+golden 开局（`-map-seed random` 每局现抽一张图，见上面「每局换一张图」；`matchd` 的默认还是 golden）；交给 bot 的席位不还给回来的人
 （人回来撞 `SeatTaken`）。
 
 闸表第 27–31 条：四条绿（`match-pair` 凑局打出 golden；`match-fill` 独自排队、
@@ -2437,6 +2447,8 @@ curl -X POST -H "Authorization: Session $S" -H 'Idempotency-Key: h1' 'http://127
 ```bash
 cargo run -p sim-dev -- --islands          # 热座，岛屿地图
 MAP=islands ./scripts/dev-match.sh         # 撮合开的房间全用岛屿地图
+MAP=random ./scripts/dev-match.sh          # 每一局现抽一张图（默认；经典和岛屿都有）
+MAP=classic ./scripts/dev-match.sh         # 每一局都是 golden 那张图
 ```
 
 - 地图种类在**地图种子的最高字节**里（`MapKind`：`0x00` 经典、`0x01` 岛屿），于是
