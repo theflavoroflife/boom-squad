@@ -57,20 +57,19 @@ func TestTwoMatchdProcessesShareAQueueInRedis(t *testing.T) {
 			t.Fatalf("gated %v: %v\n%s", args, err, out)
 		}
 	}
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
 	// 端口让内核挑（`startBattled`：battled 把真地址写进 `-addr-file`，§6 第 34 条）。
 	bp := startBattled(t, c, bin, "battled", key, token)
 	game, control := bp.game, bp.control
 
-	matches := []string{"http://" + freePort(t), "http://" + freePort(t)}
-	for i, match := range matches {
-		c.start(t, fmt.Sprintf("matchd%d", i+1), bin["matchd"], "-dev", "-battle", "http://"+control,
-			"-service-token", token, "-gate", gate, "-listen", host(match), "-queue", queue,
+	matches := make([]string, 2)
+	for i := range matches {
+		matches[i] = c.startHTTP(t, fmt.Sprintf("matchd%d", i+1), bin["matchd"], "-dev", "-battle", "http://"+control,
+			"-service-token", token, "-gate", gate, "-queue", queue,
 			"-fill-after", "0", "-abandon-after", "0", "-ticks", "20000")
-		waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+		waitHTTP(t, matches[i]+"/v1/queue", http.StatusMethodNotAllowed)
 	}
 
 	type played struct {

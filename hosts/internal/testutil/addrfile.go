@@ -1,3 +1,6 @@
+// Package testutil 是几个宿主的测试共用的小东西：读子进程听 `:0` 之后报出来的地址（ReadAddrFile）。写的那一半在
+// `hosts/internal/addrfile`。以前还有个 FreePort（先拿一个号再递给子进程去听），2026-12-21 删了：拿到的号在子进程去听之前
+// 可能被别的连接当源端口占掉（HANDOFF §6 第 34 条），现在每个宿主都自己听 `:0`、把真地址写进 `-addr-file`。
 package testutil
 
 import (

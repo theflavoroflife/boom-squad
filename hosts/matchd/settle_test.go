@@ -64,6 +64,9 @@ type chain struct {
 	// 码是 0 回 200 和正文。空 = 回 200、什么都没戴。
 	wornFor func(session string) (int, string)
 
+	// 每个用 startHTTP 起的宿主真正在听的地址（`127.0.0.1:端口`，从它的 -addr-file 读来的）；端口是内核挑的。
+	addrs map[string]string
+
 	mu      sync.Mutex
 	starts  []map[string]string // 替身收到的每一次 /v1/battle/start
 	settles []map[string]string // 替身收到的每一次 /v1/battle/settle
@@ -156,9 +159,8 @@ func newChainPorts(t *testing.T, db string, ticks uint64, roomPorts string, apid
 	if db != "" {
 		store = db
 	}
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", store, "-allow-dev-signin",
-		"-service-token", token, "-key", key, "-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", store, "-allow-dev-signin",
+		"-service-token", token, "-key", key)
 	// 等它们起来用的是探活那一条（两个真进程的 `GET /v1/health` 接线由此有人看着：gated 连着库、
 	// apid 连着 PG）。
 	waitHTTP(t, c.gated+"/v1/health", http.StatusOK)
@@ -166,16 +168,14 @@ func newChainPorts(t *testing.T, db string, ticks uint64, roomPorts string, apid
 	if db == "" {
 		c.fakeApid(t)
 	} else {
-		c.api = "http://" + freePort(t)
 		c.apidBin = bin["apid"]
 		// 录像目录和 matchd 的同一个：对账（`-reconcile-every`）要在这里找 `<battle>.wrpl`。
-		c.start(t, "apid", bin["apid"], append([]string{"-db", db, "-gate", c.gated,
-			"-service-token", token, "-listen", host(c.api), "-record-dir", c.records}, apidArgs...)...)
+		c.api = c.startHTTP(t, "apid", bin["apid"], append([]string{"-db", db, "-gate", c.gated,
+			"-service-token", token, "-record-dir", c.records}, apidArgs...)...)
 		waitHTTP(t, c.api+"/v1/health", http.StatusOK)
 	}
 
-	c.match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-gate", c.gated,
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-gate", c.gated,
 		"-service-token", token, "-ticket-key", key+".pub", "-roomd", bin["roomd"],
 		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", roomPorts,
 		"-record-dir", c.records,
@@ -302,6 +302,33 @@ func (c *chain) start(t *testing.T, name, bin string, args ...string) {
 		_ = cmd.Wait()
 		_ = log.Close()
 	})
+}
+
+// startHTTP 起一个 HTTP 宿主（gated / apid / matchd），**端口让内核挑**（§6 第 34 条）：`-listen 127.0.0.1:0 -addr-file <文件>`，
+// 宿主听上之后把真正在听的地址写进文件（一行 `http=…`），这里等到它才回 `http://<地址>`（也记在 `c.addrs[name]`）。
+// 探活（`waitHTTP`）由调用方做：三个宿主没有凭据时应答的码不一样。`args` 里不要再给 `-listen`。
+func (c *chain) startHTTP(t *testing.T, name, bin string, args ...string) string {
+	t.Helper()
+	file, listen := c.httpListen(name)
+	c.start(t, name, bin, append(listen, args...)...)
+	return c.awaitHTTP(t, name, file)
+}
+
+// httpListen / awaitHTTP 是 `startHTTP` 的两半，给要自己起进程的调用方（`startTracked`）：前者是 `-listen 127.0.0.1:0
+// -addr-file <文件>` 那几个参数（放在别的参数前面），后者在进程起来之后等文件、回 `http://<地址>`。
+func (c *chain) httpListen(name string) (file string, args []string) {
+	file = filepath.Join(c.dir, name+".addr")
+	return file, []string{"-listen", "127.0.0.1:0", "-addr-file", file}
+}
+
+func (c *chain) awaitHTTP(t *testing.T, name, file string) string {
+	t.Helper()
+	addr := testutil.ReadAddrFile(t, file, 15*time.Second, "http")["http"]
+	if c.addrs == nil {
+		c.addrs = map[string]string{}
+	}
+	c.addrs[name] = addr
+	return "http://" + addr
 }
 
 // signIn 以 `c.name` 再登录一次，回新会话的 hex（roomcli 那个会话没有留在 chain 里）：玩家打完一局之后
@@ -603,15 +630,12 @@ func TestMatchdRunsSeveralRoomsAtOnceOnBattled(t *testing.T) {
 	}
 	c.service = strings.TrimSpace(string(raw))
 	c.name = "alice"
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
 	c.fakeApid(t)
 	// matchd 带 `-api` 时会让 battled 录下每一局（对账要从录像放）：给它一个目录。
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", filepath.Join(c.dir, "records"))
-	c.match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-battle", "http://"+bp.control, "-api", c.api,
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api,
 		"-service-token", token, "-gate", c.gated, "-ticket-key", key+".pub",
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", strconv.Itoa(severalRoomsTicks))
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
@@ -894,23 +918,19 @@ func TestBattledSettlementReachesTheDatabase(t *testing.T) {
 	db := pgschema.TestURL(t)
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
 
-	c.api = "http://" + freePort(t)
 	// 录像目录和 battled 的同一个：玩家经 `GET /v1/replay` 拿的就是 battled 落在这里的那份。
 	records := filepath.Join(c.dir, "records")
-	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api),
+	c.api = c.startHTTP(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token,
 		"-record-dir", records)
 	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 
 	// matchd 带 `-api` 时会要 battled 录下每一局（对账要从录像放）：给它一个目录。
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
-	c.match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
-		"-gate", c.gated, "-ticket-key", key+".pub", "-listen", host(c.match),
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-gate", c.gated, "-ticket-key", key+".pub",
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
 
@@ -1298,14 +1318,6 @@ func atoi(t *testing.T, s string) int {
 	}
 	return n
 }
-
-// freePort 给一个现在没人听的本机地址（`127.0.0.1:N`）—— 拿法在 `testutil.FreePort`（连续要几个也不重号）。
-func freePort(t *testing.T) string {
-	t.Helper()
-	return testutil.FreePort(t)
-}
-
-func host(addr string) string { return strings.TrimPrefix(addr, "http://") }
 
 func portOf(addr string) string {
 	_, port, _ := net.SplitHostPort(addr)

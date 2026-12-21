@@ -61,6 +61,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gitlab.papegames.com/xingyin/boom-squad/core"
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/addrfile"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/taskqueue"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
@@ -295,18 +296,15 @@ func main() {
 	// 三个端口都是真正在听的地址（`-listen 127.0.0.1:0` 时不是递进来的那个）。
 	logf("listen   %s (game)  %s (control)  hz=%d tickets=%v recorder=%s bots=%s",
 		s.game, ctl.Addr().String(), *hz, s.pub != nil, s.record, s.botMode())
-	// 端口是内核挑的（`-listen 127.0.0.1:0` 这些）时，父进程只能从这里知道地址：三个都听上了才写，而且写完才改名过来
-	// （读的一方不会读到半行；roomd 的 `-addr-file` 是同一个意思，它只有一个地址）。
+	// 端口是内核挑的（`-listen 127.0.0.1:0` 这些）时，父进程只能从这里知道地址：三个都听上了才写（`addrfile.Write`
+	// 写完才改名过来，读的一方不会读到半行；roomd 的 `-addr-file` 是同一个意思，它只有一个地址）。
 	if *addrFile != "" {
-		lines := "game=" + s.game + "\ncontrol=" + ctl.Addr().String() + "\n"
+		pairs := []string{"game", s.game, "control", ctl.Addr().String()}
 		if s.grpc != "" {
-			lines += "grpc=" + s.grpc + "\n"
+			pairs = append(pairs, "grpc", s.grpc)
 		}
-		if err := os.WriteFile(*addrFile+".tmp", []byte(lines), 0o600); err != nil {
-			die("cannot write %s.tmp: %v", *addrFile, err)
-		}
-		if err := os.Rename(*addrFile+".tmp", *addrFile); err != nil {
-			die("cannot rename %s.tmp to %s: %v", *addrFile, *addrFile, err)
+		if err := addrfile.Write(*addrFile, pairs...); err != nil {
+			die("%v", err)
 		}
 	}
 	// 信号和 `POST /v1/shutdown` 走同一条收场。stop() 让第二个 Ctrl-C 回到默认行为：宽限里

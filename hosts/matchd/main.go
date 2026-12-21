@@ -67,6 +67,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/addrfile"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/battlepb"
 	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/roomutil"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
@@ -478,6 +479,8 @@ func ticket(url, auth string) ([]byte, error) {
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:7950", "address to listen on")
+	addrFile := flag.String("addr-file", "",
+		"write the address actually listening on to this file (one line http=address) for a parent that passed :0")
 	gate := flag.String("gate", "http://127.0.0.1:7900", "where gated signs tickets")
 	ticketKey := flag.String("ticket-key", "", "the gate's public key file, passed on to every room")
 	roomd := flag.String("roomd", "", "the roomd binary to start a room with")
@@ -719,7 +722,13 @@ func main() {
 	if err != nil {
 		die("%v", err)
 	}
-	logf("listen   %s  seats=%d fill-after=%v abandon-after=%v", *listen, *seats, *fillAfter, *abandon)
+	logf("listen   %s  seats=%d fill-after=%v abandon-after=%v", ln.Addr(), *seats, *fillAfter, *abandon)
+	// 端口是内核挑的（`-listen 127.0.0.1:0`）时父进程只能从这里知道地址（它起的 roomd 是同一个办法，`-room-ports 0`）。
+	if *addrFile != "" {
+		if err := addrfile.Write(*addrFile, "http", ln.Addr().String()); err != nil {
+			die("%v", err)
+		}
+	}
 	srv := &http.Server{Handler: mux}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

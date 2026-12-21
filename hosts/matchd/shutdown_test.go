@@ -38,11 +38,10 @@ func newDrainEnv(t *testing.T, extra ...string) *drainEnv {
 	t.Helper()
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/health", http.StatusOK) // `-dev` 的 gated 也答探活（`db: none`）
 
-	e := &drainEnv{c: c, bin: bin, match: "http://" + freePort(t)}
+	e := &drainEnv{c: c, bin: bin}
 	// `buildHosts` 是给 `-battle` 那几条预备的（链路里没有 roomd）；这一条要一局一个 roomd 子进程。
 	bin["roomd"] = filepath.Join(c.dir, "roomd"+c.exe)
 	build := exec.Command("go", "build", "-o", bin["roomd"], "./hosts/roomd")
@@ -50,12 +49,14 @@ func newDrainEnv(t *testing.T, extra ...string) *drainEnv {
 	if msg, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build roomd: %v\n%s", err, msg)
 	}
-	args := []string{"-dev", "-gate", gate, "-listen", host(e.match), "-ticket-key", key + ".pub",
+	args := []string{"-dev", "-gate", gate, "-ticket-key", key + ".pub",
 		"-service-token", token,
 		"-roomd", bin["roomd"], "-bot-seat", botSeatPath(), "-wasm", c.wasm,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", "20000", "-bot-nodes", "900"}
-	e.cmd, e.exited = c.startTracked(t, "matchd", bin["matchd"], append(args, extra...)...)
+	addrFile, listen := c.httpListen("matchd")
+	e.cmd, e.exited = c.startTracked(t, "matchd", bin["matchd"], append(append(listen, args...), extra...)...)
+	e.match = c.awaitHTTP(t, "matchd", addrFile)
 	raw, err := os.ReadFile(token)
 	if err != nil {
 		t.Fatal(err)

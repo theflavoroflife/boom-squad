@@ -1840,7 +1840,7 @@ roomcli `-never-ready` 就是这样一个卡住的客户端）。
 **房间的端口由内核挑**（2026-12-21 起）：`matchd -room-ports` 的默认改成 `0` —— 每开一局，roomd 听
 `127.0.0.1:0`，内核挑一个空号，roomd 把真正在听的地址写进一个文件（`-addr-file`，先写旁边的 `.tmp` 再改名，
 读到的一定是写完的），matchd 等到它、连得通才把地址交给排队的人（日志 `match    room N on 127.0.0.1:<端口>`）。
-以前是从一个基数（默认 7840）往上数着给，测试里改用 `testutil.FreePort` 给的号：数到 / 拿到的号都没人保证是空的 ——
+以前是从一个基数（默认 7840）往上数着给，测试里一度改用 `testutil.FreePort` 拿号（后来删了）：数到 / 拿到的号都没人保证是空的 ——
 给出去到 roomd 去听之间，别的连接可以把它当源端口占掉（第 119 次运行 `TestMatchdRunsSeveralRoomsAtOnce`
 room 4 `bind: address already in use`）。给一个非零的基数还是老办法（每个房间往上加一）。测试：
 `hosts/matchd/settle_test.go` 的 `TestRoomdWritesTheAddressItListensOn`（roomd 自己那一半：文件里的地址 = 日志里的
@@ -1849,7 +1849,10 @@ room 4 `bind: address already in use`）。给一个非零的基数还是老办�
 battled 同一天也有了 `-addr-file`：三个端口（`-listen` / `-control` / `-grpc`）都可以给 `127.0.0.1:0`，它把真正在听的地址
 写进去（每行 `game=` / `control=` / `grpc=`，没开 gRPC 就没有最后一行；日志 `listen` 那两行报的也是真地址），测试用
 `testutil.ReadAddrFile` 等（battled 包自己的、matchd 的 `startBattled`、botworker 的都改走它；`TestAddrFileNamesThePortsItListensOn`
-先红后绿）。没做的：gated / apid / matchd 自己的 HTTP 端口还是测试先拿号再监听，同一类窗口还在（窗口小：一个测试一起一个）。
+先红后绿）。gated / apid / matchd 自己的 HTTP 端口同一天也改成了这个办法：`-listen 127.0.0.1:0` 时把真正在听的地址写进
+`-addr-file`（一行 `http=地址`；日志 `listen` 那行报的也是它），matchd 的测试统一用 `chain.startHTTP` 起这三个宿主
+（自己起进程的两处用 `httpListen` / `awaitHTTP`），先拿号再递给子进程的 `testutil.FreePort` 删了 —— 仓库里没有一处
+再"先拿端口"（`TestHTTPHostsListenOnPortsTheKernelChose` 先红后绿）。
 
 开发脚本拉起的托管 bot 默认会先移动再开火、动之前先算对手的回击（2026-12-18 起；
 `BOT_PRELUDES=0`、`BOT_REPLY=0` 分别关掉）。第 28、29 条分别验证补位和掉线接管的子进程

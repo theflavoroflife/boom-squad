@@ -90,9 +90,7 @@ func battledRecordsWorn(t *testing.T, via string) {
 		t.Fatal(err)
 	}
 	c.service, c.name = strings.TrimSpace(string(raw)), "alice"
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
 	c.fakeApid(t)
 	c.wornFor = func(string) (int, string) { return 0, "hat_party\ngrave_cross\n" }
@@ -103,8 +101,7 @@ func battledRecordsWorn(t *testing.T, via string) {
 	if via == "grpc" {
 		battle = "grpc://" + bp.grpc
 	}
-	c.match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-listen", host(c.match), "-battle", battle, "-api", c.api,
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-battle", battle, "-api", c.api,
 		"-service-token", token, "-gate", c.gated, "-ticket-key", key+".pub",
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)

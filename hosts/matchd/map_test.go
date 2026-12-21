@@ -93,13 +93,11 @@ var mapLine = regexp.MustCompile(`(?m)^.*\bmap\s+room (\d+) seed (0x[0-9a-f]+)\s
 func TestRandomMapGivesEachRoomItsOwnMap(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 	bp := startBattled(t, c, bin, "battled", key, token)
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", "http://"+bp.control, "-service-token", token,
-		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "6000",
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-dev", "-battle", "http://"+bp.control, "-service-token", token,
+		"-gate", gate, "-fill-after", "1s", "-abandon-after", "0", "-ticks", "6000",
 		"-map-seed", "random", "-map-kinds", "1")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 

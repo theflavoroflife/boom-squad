@@ -30,21 +30,19 @@ func TestMatchdLeavingDoesNotTouchARoomBattledIsRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.TrimSpace(string(raw))
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", tokenFile, "-key", key,
-		"-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", tokenFile, "-key", key)
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
 	// 带 -api：matchd 让 battled 录下每一局、打完向 apid 结算 —— 要看的就是这两件在 matchd 退了之后照常发生。
-	c.api = "http://" + freePort(t)
 	records := filepath.Join(c.dir, "records")
-	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", tokenFile, "-listen", host(c.api),
+	c.api = c.startHTTP(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", tokenFile,
 		"-record-dir", records)
 	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 	bp := startBattled(t, c, bin, "battled", key, tokenFile, "-record-dir", records, "-shutdown-grace", "120s")
-	match := "http://" + freePort(t)
-	_, exited := c.startTracked(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api,
-		"-service-token", tokenFile, "-gate", c.gated, "-ticket-key", key+".pub", "-listen", host(match),
-		"-fill-after", "1s", "-abandon-after", "15s", "-ticks", "6000")
+	addrFile, listen := c.httpListen("matchd")
+	_, exited := c.startTracked(t, "matchd", bin["matchd"], append(listen, "-battle", "http://"+bp.control, "-api", c.api,
+		"-service-token", tokenFile, "-gate", c.gated, "-ticket-key", key+".pub",
+		"-fill-after", "1s", "-abandon-after", "15s", "-ticks", "6000")...)
+	match := c.awaitHTTP(t, "matchd", addrFile)
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
 	type result struct {

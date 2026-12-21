@@ -43,6 +43,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,6 +54,7 @@ import (
 	"time"
 
 	"gitlab.papegames.com/xingyin/boom-squad/core"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/addrfile"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/econ"
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
 	"gitlab.papegames.com/xingyin/boom-squad/worms"
@@ -245,6 +247,8 @@ func settleReconciled(ctx context.Context, r reconciler, battle string, facts co
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:7960", "address to listen on")
+	addrFile := flag.String("addr-file", "",
+		"write the address actually listening on to this file (one line http=address) for a parent that passed :0")
 	db := flag.String("db", "", "postgres:// URL (required)")
 	gate := flag.String("gate", "http://127.0.0.1:7900", "where gated answers whoami")
 	allowDevIAP := flag.Bool("allow-dev-iap", false,
@@ -318,8 +322,18 @@ func main() {
 		}, logf)
 	}
 	s.routes(http.DefaultServeMux)
-	logf("listen   %s", *listen)
-	if err := http.ListenAndServe(*listen, nil); err != nil {
+	// 端口可以是内核挑的（`-listen 127.0.0.1:0`）：日志和 `-addr-file` 报的都是真正在听的地址，不是递进来的那个。
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		die("%v", err)
+	}
+	logf("listen   %s", ln.Addr())
+	if *addrFile != "" {
+		if err := addrfile.Write(*addrFile, "http", ln.Addr().String()); err != nil {
+			die("%v", err)
+		}
+	}
+	if err := http.Serve(ln, nil); err != nil {
 		die("%v", err)
 	}
 }

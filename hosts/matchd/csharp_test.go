@@ -553,19 +553,15 @@ func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
 	db := pgschema.TestURL(t)
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	c.gated = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(c.gated))
+	c.gated = c.startHTTP(t, "gated", bin["gated"], "-db", db, "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, c.gated+"/v1/whoami", http.StatusUnauthorized)
-	c.api = "http://" + freePort(t)
 	records := filepath.Join(c.dir, "records")
-	c.start(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token, "-listen", host(c.api),
+	c.api = c.startHTTP(t, "apid", bin["apid"], "-db", db, "-gate", c.gated, "-service-token", token,
 		"-record-dir", records)
 	waitHTTP(t, c.api+"/v1/wallet", http.StatusUnauthorized)
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
-	c.match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
-		"-gate", c.gated, "-ticket-key", key+".pub", "-listen", host(c.match),
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-gate", c.gated, "-ticket-key", key+".pub",
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
 
@@ -635,18 +631,15 @@ func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
 	c.fakeApid(t) // 录像的名字就是局号：battled 只在 matchd 带了 `-api`（有局号可报）时才录
 	// 开局那刻戴着的跟着录像走（容器版本 3）：C# 读回来，一席一行。
 	c.wornFor = func(string) (int, string) { return 0, "hat_party\ngrave_cross\n" }
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 	records := filepath.Join(c.dir, "records")
 	// 自定义规则（`rules-example.txt`：海绵火箭筒、摔伤、击退）→ 录像是容器版本 3 **带内容块**（默认内容的录像只有
 	// 帧和"戴着什么"）：C# 要把内容块从"戴着什么"前面切出来、用同一份内容开局，放到同一个哈希。
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records,
 		"-rules", filepath.Join("..", "..", "content", "rules-example.txt"))
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token, "-api", c.api,
-		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0",
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token, "-api", c.api,
+		"-ticket-key", key+".pub", "-gate", gate, "-fill-after", "1s", "-abandon-after", "0",
 		"-ticks", "20000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
@@ -820,15 +813,13 @@ func csharpChain(t *testing.T, ticks, fillAfter string) (gate, match string, c *
 	}
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate = "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin",
-		"-service-token", token, "-key", key, "-listen", host(gate))
+	gate = c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin",
+		"-service-token", token, "-key", key)
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 
 	bp := startBattled(t, c, bin, "battled", key, token)
-	match = "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token,
-		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match),
+	match = c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token,
+		"-ticket-key", key+".pub", "-gate", gate,
 		"-fill-after", fillAfter, "-abandon-after", "0", "-ticks", ticks)
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 	return gate, match, c

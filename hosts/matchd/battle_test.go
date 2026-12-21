@@ -103,8 +103,7 @@ func startBattled(t *testing.T, c *chain, bin map[string]string, name, key, toke
 func matchOnBattled(t *testing.T, via string) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
 	bp := startBattled(t, c, bin, "battled", key, token)
@@ -114,9 +113,8 @@ func matchOnBattled(t *testing.T, via string) {
 	if via == "grpc" {
 		battle = "grpc://" + gport
 	}
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battle, "-service-token", token,
-		"-gate", gate, "-listen", host(match),
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-dev", "-battle", battle, "-service-token", token,
+		"-gate", gate,
 		// 1 秒后补位、不接管、最多 20,000 tick（速率是 battled 的 -hz）。
 		"-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
@@ -170,8 +168,7 @@ func matchOnBattled(t *testing.T, via string) {
 func TestMatchdSkipsTheDeadBattlesInTheTable(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
 	// 表里 A 只有 HTTP 控制端口，B 只有 gRPC；表头两个是没人听的端口（端口 1：不占它，
@@ -181,9 +178,8 @@ func TestMatchdSkipsTheDeadBattlesInTheTable(t *testing.T) {
 	b := startBattled(t, c, bin, "battledB", key, token)
 	dead := "127.0.0.1:1"
 	battles := "http://" + dead + ",grpc://" + dead + ",grpc://" + b.grpc + ",http://" + a.control
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
-		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
+		"-gate", gate, "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
 	// 两局，各一个人排队、bot 补位。
@@ -236,8 +232,7 @@ func TestMatchdSkipsTheDeadBattlesInTheTable(t *testing.T) {
 func TestMatchdAsksEachBattleWhatItHasOpen(t *testing.T) {
 	c, bin := buildHosts(t)
 	key, token := gateKeys(t, bin, c.dir)
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-dev", "-key", key, "-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-dev", "-key", key)
 	waitHTTP(t, gate+"/v1/ticket", http.StatusMethodNotAllowed)
 
 	a := startBattled(t, c, bin, "battledA", key, token)
@@ -263,9 +258,8 @@ func TestMatchdAsksEachBattleWhatItHasOpen(t *testing.T) {
 	}
 
 	battles := "http://" + a.control + ",grpc://" + b.grpc
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
-		"-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-dev", "-battle", battles, "-service-token", token,
+		"-gate", gate, "-fill-after", "1s", "-abandon-after", "0", "-ticks", "20000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)

@@ -225,9 +225,7 @@ func TestMatchmakerPairsByRating(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.service = strings.TrimSpace(string(raw))
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 	// 先把三个名字各登录一遍，拿到各自的 player id（替身按 id 给等级分；排队的人用的是 roomcli 自己登录的会话）。
 	fake := &ratingApid{gate: gate, service: c.service, mmr: map[uint64]int{}}
@@ -254,13 +252,14 @@ func TestMatchmakerPairsByRating(t *testing.T) {
 	c.api = srv.URL
 	// matchd 带着 -api，battled 就要一个录像目录（有局号的局它都要录）。
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", filepath.Join(c.dir, "records"))
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
-		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "4s", "-abandon-after", "0",
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-ticket-key", key+".pub", "-gate", gate, "-fill-after", "8s", "-abandon-after", "0",
 		"-ticks", "6000")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 
-	// 依次排队（先来的当锚）：每来一个人，matchd 先问替身他的等级分，再记一笔"在等"。
+	// 依次排队（先来的当锚）：每来一个人，matchd 先问替身他的等级分，再记一笔"在等"。fill-after 给 8 秒是留给三个
+	// roomcli 起来的时间（原来是 4 秒：2026-12-21 本机整套跑的时候第二个 roomcli 起了 4 秒多，alice 等满了、先和 bot
+	// 配成了一局；单跑 3 次都绿）—— 谁先当锚、谁和谁一局靠的是来的先后，所以还是一个起来了再起下一个。
 	done := make(chan error, 3)
 	queue := func(name string, mmr int) {
 		go func() {
@@ -365,18 +364,15 @@ func TestNegativeWindowTurnsRatingsOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.service = strings.TrimSpace(string(raw))
-	gate := "http://" + freePort(t)
-	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
-		"-listen", host(gate))
+	gate := c.startHTTP(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key)
 	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
 	fake := &ratingApid{gate: gate, service: c.service, mmr: map[uint64]int{1: 1000}}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	c.api = srv.URL
 	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", filepath.Join(c.dir, "records"))
-	match := "http://" + freePort(t)
-	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
-		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0",
+	match := c.startHTTP(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-api", c.api, "-service-token", token,
+		"-ticket-key", key+".pub", "-gate", gate, "-fill-after", "1s", "-abandon-after", "0",
 		"-ticks", "6000", "-mmr-window", "-1")
 	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
 	c.awaitLog(t, "matchd", `queue\s+ratings are off \(-mmr-window -1\)`)

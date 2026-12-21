@@ -42,12 +42,14 @@ import (
 	"crypto/ed25519"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
 
 	"gitlab.papegames.com/xingyin/boom-squad/core/wire"
+	"gitlab.papegames.com/xingyin/boom-squad/hosts/internal/addrfile"
 )
 
 // DefaultTTL 是一张票的默认有效期。
@@ -59,6 +61,8 @@ const DefaultTTL = 5 * time.Minute
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:7900", "address to listen on")
+	addrFile := flag.String("addr-file", "",
+		"write the address actually listening on to this file (one line http=address) for a parent that passed :0")
 	keyPath := flag.String("key", "", "the private key file (hex seed, from -genkey)")
 	genkey := flag.String("genkey", "",
 		"write a new key pair to FILE and FILE.pub, then exit (refuses to overwrite)")
@@ -145,8 +149,18 @@ func main() {
 	}
 	// 探活 / 探就绪两种模式都有，见 health.go。
 	http.HandleFunc("/v1/health", health(store, time.Now()))
-	logf("listen   %s", *listen)
-	if err := http.ListenAndServe(*listen, nil); err != nil {
+	// 端口可以是内核挑的（`-listen 127.0.0.1:0`）：日志和 `-addr-file` 报的都是真正在听的地址，不是递进来的那个。
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		die("%v", err)
+	}
+	logf("listen   %s", ln.Addr())
+	if *addrFile != "" {
+		if err := addrfile.Write(*addrFile, "http", ln.Addr().String()); err != nil {
+			die("%v", err)
+		}
+	}
+	if err := http.Serve(ln, nil); err != nil {
 		die("%v", err)
 	}
 }
