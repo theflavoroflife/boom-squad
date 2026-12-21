@@ -49,7 +49,8 @@ cargo run --release -p bot --bin bot-match -- --seeds 8 -v   # bot 打 16 局
 必须是同一个东西。
 
 用 `--replay 路径.wrpl` 可在窗口里回放默认规则录像或自带内容的新版录像（容器版本 3 的录像
-还带着每个席位开局戴的装饰物：控制台一席一行 `-- replay seat 0 wears hat_party, grave_cross`，没戴是 `-`）。
+还带着每个席位开局戴的装饰物：控制台一席一行 `-- replay seat 0 wears hat_party, grave_cross`，没戴是 `-`；
+窗口里也把每队戴着的画在那队虫子的头上，形状见下面「窗口里看账号」）。
 `P` 暂停或继续，暂停时按 `.` 前进一 tick，`←` / `→` 前后跳转 5 秒，
 `1` / `2` / `4` 切换播放倍速，`R` 从头播放。跳转保持暂停或播放状态。
 播到结尾会比对终局哈希，通过后画面停在最后一帧，标题栏显示校验结果。
@@ -2486,11 +2487,12 @@ curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?batt
   只有打过这一局的人拿得到（和录像同一条规则：不是自己的局 404 `no such battle`）。排队的回答多了第五行
   `battle <id>`，客户端拿它换名册：roomcli 打 `client   roster battle …: 0=5:hat_party,grave_cross 1=0:-`，
   `sim-dev --match` 打 `-- seat 0: player 5 wears hat_party, grave_cross`，C# 是 `GateClient.Roster`。bot 的席位
-  账号是 0、戴着 `-`。画在对手身上是 M6 的 UI，还没做
+  账号是 0、戴着 `-`。开发窗口里 `sim-dev --match` 把每队戴着的画成形状戴在那队虫子头上（见下面
+  「窗口里看账号」）；Unity 场景里画在对手身上是 M6 的 UI，还没做
 - **带进录像**（2026-12-21，容器版本 3，格式见下面「换内容：`roomd -rules`」那一段）：matchd 把 `record()` 问来的
   每个席位戴的递给 roomd（`-worn "hat_party:grave_cross,"`）或写进开局契约（`worn`，battled 录），录像末尾多一块
   "戴着什么"；`roomcli -replay` 一席一行 `replay   seat 0 wears hat_party,grave_cross`、`sim-dev --replay` 打
-  `-- replay seat 0 wears hat_party, grave_cross`、C# `Replay.Worn`。一份录像自己就能画出那一局的帽子，不用回 apid 问
+  `-- replay seat 0 wears hat_party, grave_cross`（窗口里同样画在头上）、C# `Replay.Worn`。一份录像自己就能画出那一局的帽子，不用回 apid 问
 - 于是有了第一条完整的循环：**打一局 → 赢了 30 金币 → 攒够了买一顶帽子 → 戴上 → 下一局里对手看得到**
 
 ### 窗口里看账号（`sim-dev --match --name --api`）
@@ -2511,6 +2513,16 @@ curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?batt
 （中文 `-- 席位 0：账号 5 戴着 hat_party、grave_cross`；没戴的席位是 `wears -`，bot 的席位账号是 0）；拿不到就打
 `-- roster b… unavailable: …`，照样进房。`roster` 的测试起一个假的 apid，验路径和会话都带对、一席一行解析成
 `RosterSeat`、404 是带原文的错；`shop::roster` 的测试核对中英文两份文案（`roster_says_who_sits_where_wearing_what`）。
+
+名册同时变成窗口里的那张表（`shop::worn_table`：下标是席位 = 队，没出现的席位是空的，席位号不小于 `MAX_TEAMS` 的
+丢掉），`draw::Worn` 让那一队**每只活着的虫子**头顶上方（血条、回合标记之上）多一排 5×5 的形状，一件一个、以身体中线
+居中：`hat_*` 是帽檐 + 帽身、`grave_*` 是十字、`skin_*` 是一个环、别的前缀是一个点；颜色看 id 的字节和（四个颜色），
+两个不同的 id 不会画成一模一样。没有字体 —— id 本身只在控制台那几行里看得清。`--connect` 和热座没有名册，都是空表；
+`sim-dev --replay` 放版本 3 的录像时用的是录像里那一块（`Replay.Worn` 的 Rust 对应物），老录像也是空表。戴着什么不参与
+物理，这一排只是像素。先红后绿：`draw.rs` 的 `what_a_seat_wore_is_drawn_above_its_worms`（两只虫子分属两队、只有席 1 戴着
+`hat_party` / `grave_cross`：帽檐、帽身、十字的两臂都画在席 1 那只的头顶、角上是空的、两件之间有空隙；席 0 那一块和空表
+时都是天；先红：骨架没画、两个 id 同色）、`shop.rs` 的 `worn_table_is_indexed_by_seat`（名册乱序、席位 9 丢掉；先红：空表）。
+没验的：窗口要人开着看，`--match` 真排到一局、看见对手头上的形状这件事没手工跑；Unity 场景里还没画（§8）。
 本机跑过 `target/hv/roster-e2e.sh`（2026-12-21）：真 gated + apid + matchd，戴上 `hat_party` / `grave_cross` 排一局，
 roomcli 打 `client   roster battle …: 0=1:hat_party,grave_cross 1=0:-`，`sim-dev --lang zh --match` 打出上面那两行，
 `curl` 问同一局是 `0 1 hat_party,grave_cross` / `1 0 -`，别人的会话 404、对局号带 `/` 的 400，matchd 日志里没有 `worn` 的错。
@@ -2697,7 +2709,8 @@ cargo run -p sim-dev -- --rules content/rules-example.txt
   （roomd、battled HTTP、battled gRPC：录像切开来席 0 戴 `hat_party` / `grave_cross`、bot 席空）、C# 冒烟那条多两行；
   闸 38 的录像那一半（版本 2 的文件、截了头的）手工重跑过不变。跳过的：闸表里没有版本 3 的录像（`roomcli -replay`
   打戴着的那两行只手工跑过）；`roomd -worn` 收到写不成块的表时"记一行日志、照录"只手工跑过一次（`-worn "a b,"`），没有测试；Redis 队列那条不传 worn、没动；
-  Unity 场景里还没按 `Replay.Worn` 画帽子（§8）
+  `sim-dev --replay` 的窗口里按录像里那一块画在头上（同日，`draw::Worn`，见上面「窗口里看账号」）；Unity 场景里还没按
+  `Replay.Worn` 画帽子（§8）
 
 `matchd -rules` 给该撮合服务开的房间使用同一份内容。热座重开和 `L` 重放校验也都
 使用启动时加载的内容。

@@ -329,7 +329,10 @@ fn the_worn_block_is_self_describing() {
 
     let block = replay::WornBlock::parse(&out[..n]).expect("自己写的那块读不回来");
     assert_eq!(block.seats(), 3);
-    assert_eq!(block.ids(0).collect::<Vec<_>>(), ["hat_party", "grave_cross"]);
+    assert_eq!(
+        block.ids(0).collect::<Vec<_>>(),
+        ["hat_party", "grave_cross"]
+    );
     assert_eq!(block.ids(1).count(), 0);
     assert_eq!(block.ids(2).collect::<Vec<_>>(), ["skin_gold"]);
     assert_eq!(block.ids(3).count(), 0, "越界的席位什么都没戴");
@@ -352,11 +355,19 @@ fn a_broken_worn_block_is_rejected() {
     assert_eq!(kind(&out[..=n]), ReplayErrorKind::WornBlock, "多一个字节");
     assert_eq!(kind(&[9]), ReplayErrorKind::WornBlock, "9 席");
     assert_eq!(kind(&[1, 9]), ReplayErrorKind::WornBlock, "一席 9 件");
-    assert_eq!(kind(&[1, 1, 4, b'a', b'b', b'c', b' ']), ReplayErrorKind::WornBlock, "空格");
+    assert_eq!(
+        kind(&[1, 1, 4, b'a', b'b', b'c', b' ']),
+        ReplayErrorKind::WornBlock,
+        "空格"
+    );
     assert_eq!(kind(&[1, 1, 0]), ReplayErrorKind::WornBlock, "空的 id");
     let mut long = [0u8; 40];
     long[..3].copy_from_slice(&[1, 1, 33]);
-    assert_eq!(kind(&long[..36]), ReplayErrorKind::WornBlock, "33 字节的 id");
+    assert_eq!(
+        kind(&long[..36]),
+        ReplayErrorKind::WornBlock,
+        "33 字节的 id"
+    );
 }
 
 /// 版本 3 的头部：块长 0 在 `validate` 里就拒（不用任何缓冲）；它和版本 2 一样要内容块；

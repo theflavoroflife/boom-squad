@@ -84,7 +84,8 @@ fn list(lang: Lang, api: &str, items: &[roomnet::ShopItem], coins: i64, worn: &[
 }
 
 /// 名册：一席一行 —— 席位号、坐的是谁（0 = bot）、开局那刻戴着的（按语言用逗号 / 顿号隔开，没戴是 `-`）。
-/// 排到之后 [`roomnet::roster`] 拿来的，打在控制台上：对手戴着什么，这里是唯一看得见的地方。
+/// 排到之后 [`roomnet::roster`] 拿来的，打在控制台上；窗口里也把每队戴着的画在虫子头上
+/// （[`worn_table`] → `draw::Worn`），控制台这几行是能看清 id 的地方。
 pub fn roster(lang: Lang, seats: &[roomnet::RosterSeat]) -> String {
     let mut out = String::new();
     for s in seats {
@@ -100,6 +101,23 @@ pub fn roster(lang: Lang, seats: &[roomnet::RosterSeat]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// 名册 → 窗口用的"一席一段"（[`crate::draw::Worn`]）：下标是席位（= 队）。没出现的席位是空的；
+/// 席位号不小于 `MAX_TEAMS` 的丢掉 —— 窗口里只有那么多队，名册里本不该有。
+pub fn worn_table(seats: &[roomnet::RosterSeat]) -> Vec<Vec<String>> {
+    let mut table: Vec<Vec<String>> = Vec::new();
+    for s in seats {
+        let seat = s.seat as usize;
+        if seat >= sim::worm::MAX_TEAMS {
+            continue;
+        }
+        if table.len() <= seat {
+            table.resize(seat + 1, Vec::new());
+        }
+        table[seat] = s.worn.clone();
+    }
+    table
 }
 
 /// 几个 id 按语言拼成一行：英文逗号、中文顿号。
@@ -180,6 +198,38 @@ mod tests {
         let ids = ["hat_party".to_string(), "grave_cross".to_string()];
         assert_eq!(wearing(Lang::En, &ids), "-- wearing hat_party, grave_cross");
         assert_eq!(wearing(Lang::Zh, &ids), "-- 戴着 hat_party、grave_cross");
+    }
+
+    /// 名册 → 窗口用的表（`draw::Worn`）：下标是席位（= 队），没出现的席位是空的，顺序按席位号
+    /// 不按名册的顺序；席位号不小于 `MAX_TEAMS` 的丢掉（窗口里只有那么多队）。空名册是空表。
+    #[test]
+    fn worn_table_is_indexed_by_seat() {
+        let seats = [
+            roomnet::RosterSeat {
+                seat: 2,
+                player: 7,
+                worn: vec!["skin_gold".into()],
+            },
+            roomnet::RosterSeat {
+                seat: 0,
+                player: 5,
+                worn: vec!["hat_party".into(), "grave_cross".into()],
+            },
+            roomnet::RosterSeat {
+                seat: 9,
+                player: 1,
+                worn: vec!["hat_party".into()],
+            },
+        ];
+        assert_eq!(
+            worn_table(&seats),
+            vec![
+                vec!["hat_party".to_string(), "grave_cross".to_string()],
+                Vec::new(),
+                vec!["skin_gold".to_string()],
+            ]
+        );
+        assert!(worn_table(&[]).is_empty());
     }
 
     /// 排到之后打出的名册：一席一行，没戴的席位是 `-`，bot 的席位账号是 0。

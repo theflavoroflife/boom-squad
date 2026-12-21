@@ -41,7 +41,7 @@ use roomnet::wire::NetError;
 use sim::{render_view, InputFrame, Rect, RenderView};
 
 use crate::controls::Controls;
-use crate::draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, H, W};
+use crate::draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, Worn, H, W};
 use crate::{HASH_EVERY, TICK};
 
 /// 一轮循环最多 step 多少 tick。
@@ -138,8 +138,9 @@ pub fn run(
     seat: u8,
     ticket: Option<Vec<u8>>,
     acct: Option<AccountCtx>,
+    worn: Vec<Vec<String>>,
 ) -> ExitCode {
-    match play(lang, addr, room, seat, ticket, acct) {
+    match play(lang, addr, room, seat, ticket, acct, worn) {
         Ok(code) => code,
         // 版本/行为倾斜在窗口里也必须是一次**响亮**的失败（§5.6），
         // 不是一个空窗口。
@@ -164,6 +165,7 @@ fn play(
     seat: u8,
     ticket: Option<Vec<u8>>,
     acct: Option<AccountCtx>,
+    worn: Vec<Vec<String>>,
 ) -> Result<ExitCode, NetError> {
     // 握手。开局契约（`SimSpec` + 地图种子）来自 `Welcome`，**不是**本机的
     // `golden::setup` —— 窗口里显示的是服务端那一局。
@@ -306,6 +308,7 @@ fn play(
                 flash: controls.flash(),
                 rope,
             },
+            Worn(&worn),
         );
         controls.fade();
         window

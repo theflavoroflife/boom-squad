@@ -357,6 +357,112 @@ pub struct Hud {
     pub rope: Rope,
 }
 
+/// 每个席位开局戴着的装饰物（席位 = 队），窗口里画成形状：[`Worn::of_team`]。
+///
+/// 名册（`--match`，[`crate::shop::worn_table`]）和录像（`ReplayHeader` 版本 3 的那一块）
+/// 给的都是"一席一段"，所以这里就是那张表本身。没拿到（`--connect`、热座、老录像）就是空表 ——
+/// 每一队都是空。
+#[derive(Clone, Copy, Default)]
+pub struct Worn<'a>(pub &'a [Vec<String>]);
+
+impl Worn<'_> {
+    /// `team` 这一队开局戴着的。表比队数短（名册没拿到）就是空。
+    fn of_team(&self, team: u8) -> &[String] {
+        self.0.get(team as usize).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+// ── 装饰物 ────────────────────────────────────────────────────────
+//
+// 开发窗口没有美术资源：每个席位开局戴着的装饰物画成 5×5 的形状，一排戴在
+// 那队每只虫子的头顶上方（血条和回合标记之上）。**形状看 id 的前缀、颜色看
+// id 的字节和**：窗口里没有商品目录，不认识的 id 也画得出来（一个点），两个
+// 不同的 id 不会画成一模一样。Unity 壳拿着同一张表去挑贴图 —— 这里只回答
+// "表到了哪一队"。
+
+/// 一个装饰物在窗口里的样子：形状 + 颜色（[`worn_glyph`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glyph {
+    pub kind: GlyphKind,
+    pub colour: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlyphKind {
+    /// `hat_*`：帽檐（底下一行）+ 帽身。
+    Hat,
+    /// `grave_*`：十字。
+    Cross,
+    /// `skin_*`：一个环。
+    Ring,
+    /// 别的前缀：一个点。
+    Dot,
+}
+
+/// 装饰物的颜色。四个互不相同、在地形和队色里都不重样 —— 头顶上那一小块要一眼分开。
+const C_WORN: [u32; 4] = [0xFF_D1_66, 0xFF_FF_FF, 0x7A_FF_D6, 0xC8_A8_FF];
+
+/// 形状看前缀（第一个 `_` 之前），颜色看字节和。纯宿主侧的表现，不进哈希。
+pub fn worn_glyph(id: &str) -> Glyph {
+    let kind = match id.split_once('_') {
+        Some(("hat", _)) => GlyphKind::Hat,
+        Some(("grave", _)) => GlyphKind::Cross,
+        Some(("skin", _)) => GlyphKind::Ring,
+        _ => GlyphKind::Dot,
+    };
+    let sum: u32 = id.bytes().map(u32::from).sum();
+    Glyph {
+        kind,
+        colour: C_WORN[(sum as usize) % C_WORN.len()],
+    }
+}
+
+/// 一个形状的边长（像素）。
+const GLYPH: i32 = 5;
+/// 形状那一排离身体顶部的距离：血条在 y0-4、回合标记到 y0-6，这一排在 y0-15 .. y0-11。
+const HAT_RISE: i32 = 15;
+
+/// 画一个形状，左上角在 (`x`, `y`)。只用 `rect`（它自己裁边）—— 虫子贴着画面上沿时
+/// 这一排会探出去，探出去的部分不画就是了。
+fn glyph(canvas: &mut Canvas, g: Glyph, x: i32, y: i32) {
+    let c = g.colour;
+    match g.kind {
+        GlyphKind::Hat => {
+            canvas.rect(x, y + GLYPH - 1, GLYPH, 1, c);
+            canvas.rect(x + 1, y + 1, GLYPH - 2, GLYPH - 2, c);
+        }
+        GlyphKind::Cross => {
+            canvas.rect(x + GLYPH / 2, y, 1, GLYPH, c);
+            canvas.rect(x, y + GLYPH / 2, GLYPH, 1, c);
+        }
+        GlyphKind::Ring => {
+            canvas.rect(x, y, GLYPH, 1, c);
+            canvas.rect(x, y + GLYPH - 1, GLYPH, 1, c);
+            canvas.rect(x, y + 1, 1, GLYPH - 2, c);
+            canvas.rect(x + GLYPH - 1, y + 1, 1, GLYPH - 2, c);
+        }
+        GlyphKind::Dot => canvas.rect(x + GLYPH / 2, y + GLYPH / 2, 1, 1, c),
+    }
+}
+
+/// 把一队戴着的画在那只虫子头顶上方：一件 5 像素、件间空 1 像素，整排以身体中线居中。
+/// 最多 8 件（容器版本 3 的上限），所以最宽 47 像素。
+fn worn_hats(canvas: &mut Canvas, x0: i32, bw: i32, y0: i32, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let span = ids.len() as i32 * (GLYPH + 1) - 1;
+    let start = x0 + bw / 2 - span / 2;
+    for (i, id) in ids.iter().enumerate() {
+        glyph(
+            canvas,
+            worn_glyph(id),
+            start + i as i32 * (GLYPH + 1),
+            y0 - HAT_RISE,
+        );
+    }
+}
+
 /// 画一帧。
 ///
 /// `slot` 是**本地玩家的席位**：热座下是"轮到的那一队"，联机下是服务端
@@ -380,6 +486,7 @@ pub fn draw_frame(
     spec: &SimSpec,
     slot: u8,
     hud: Hud,
+    worn: Worn<'_>,
 ) {
     let Hud { aim, flash, rope } = hud;
     // 地形不在这里画 —— 它已经在 `bg` 里了，`clear` 只是一次 memcpy。
@@ -411,6 +518,8 @@ pub fn draw_frame(
         if i == cur {
             canvas.rect(x0 + bw / 2, y0 - 9, 1, 3, C_CURSOR);
         }
+        // 这队开局戴着的：血条和回合标记之上，一排形状（[`worn_hats`]）。
+        worn_hats(canvas, x0, bw, y0, worn.of_team(w.team));
     }
 
     // 绳。画在虫子上面：它连着的是身体中心，被身体盖住一截的话看起来像
@@ -538,6 +647,83 @@ mod tests {
         view.worms[0].flying = FLY_ROPE;
         view.worms[0].alive = 0;
         assert!(rope.line(&view).is_none(), "死虫子身上还挂着绳");
+    }
+
+    /// 戴着的装饰物画在**那一队**虫子的头顶上方：`hat_party` 是帽檐 + 帽身（角上是空的），
+    /// `grave_cross` 是十字（角上也是空的），两件以身体中线居中并排；没戴的队、没拿到名册
+    /// （`Worn::default()`）时同一块还是天。两个 id 的颜色不一样 —— 窗口里要分得开"戴着两件"和
+    /// "戴着同一件两次"。
+    #[test]
+    fn what_a_seat_wore_is_drawn_above_its_worms() {
+        let mut state = bytemuck::zeroed_box::<State>();
+        sim::replay::open_with_content(
+            &mut state,
+            &sim::golden::spec(),
+            sim::golden::M0_MAP_SEED,
+            &sim::content::Content::default_content(),
+        )
+        .expect("golden content");
+        let mut view = RenderView::default();
+        for (i, (x, team)) in [(200usize, 1u8), (400, 0)].into_iter().enumerate() {
+            let mut w = view.worms[i];
+            w.alive = 1;
+            w.x = x as i16;
+            w.y = 300;
+            w.team = team;
+            view.worms[i] = w;
+        }
+        let spec = sim::golden::spec();
+        let worn = [
+            Vec::new(),
+            vec!["hat_party".to_string(), "grave_cross".to_string()],
+        ];
+        let hat = worn_glyph("hat_party").colour;
+        let cross = worn_glyph("grave_cross").colour;
+        assert_ne!(hat, cross, "两件不同的装饰物画成了同一个颜色");
+
+        let mut c = Canvas::new();
+        draw_frame(&mut c, &state, &view, &spec, 3, Hud::default(), Worn(&worn));
+        // 席 1 的虫子在 (200, 300)：身体 x 197..=203、顶 y0 = 293。两件 5 宽、隔 1，共 11 宽，
+        // 以身体中线（200）居中：帽从 195 起，十字从 201 起；那一排在 y0 - 15 = 278。
+        let px = |c: &Canvas, x: usize, y: usize| c.buf[y * W + x];
+        assert_eq!(px(&c, 197, 282), hat, "帽檐（底行）没画出来");
+        assert_eq!(px(&c, 196, 279), hat, "帽身没画出来");
+        assert_eq!(
+            px(&c, 195, 278),
+            C_SKY,
+            "帽子画成了一个实心方块（左上角该是空的）"
+        );
+        assert_eq!(px(&c, 201, 280), cross, "十字的横臂没画出来");
+        assert_eq!(px(&c, 203, 278), cross, "十字的竖臂没画出来");
+        assert_eq!(
+            px(&c, 201, 278),
+            C_SKY,
+            "十字画成了一个实心方块（左上角该是空的）"
+        );
+        // 帽子和十字之间那一列是空的（两件，不是一坨）。
+        assert_eq!(px(&c, 200, 280), C_SKY, "两件装饰物粘在了一起");
+        // 席 0 没戴：同一块全是天。
+        for y in 278..283 {
+            for x in 394..406 {
+                assert_eq!(px(&c, x, y), C_SKY, "没戴的席 0 在 ({x}, {y}) 画了东西");
+            }
+        }
+        // 没拿到名册：席 1 的那一块也是天 —— 画的东西来自表，不是写死的。
+        let mut c = Canvas::new();
+        draw_frame(
+            &mut c,
+            &state,
+            &view,
+            &spec,
+            3,
+            Hud::default(),
+            Worn::default(),
+        );
+        for y in 278..283 {
+            for x in 194..207 {
+                assert_eq!(px(&c, x, y), C_SKY, "空表却在 ({x}, {y}) 画了东西");
+            }
+        }
     }
 
     /// 绳是实线：两个端点之间每一个像素都画到了（虚线会隔三个丢三个）。

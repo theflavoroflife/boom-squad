@@ -11,7 +11,7 @@ use sim::worm::team_of;
 use sim::{render_view, EventSink, InputFrame, Rect, RenderView, Scratch, State};
 
 use crate::controls::Requested;
-use crate::draw::{absorb_events, draw_frame, Canvas, Hud, Rope, H, W};
+use crate::draw::{absorb_events, draw_frame, Canvas, Hud, Rope, Worn, H, W};
 use crate::TICK;
 
 const JUMP_TICKS: i32 = 5 * 60;
@@ -35,9 +35,10 @@ impl Recording {
         let mut worn = Vec::new();
         if header.format_ver == replay::FORMAT_WITH_WORN {
             let n = header.worn_len();
-            let from = body.len().checked_sub(n).ok_or_else(|| {
-                fmt1(Msg::DevReplayContent.get(lang), &n.to_string())
-            })?;
+            let from = body
+                .len()
+                .checked_sub(n)
+                .ok_or_else(|| fmt1(Msg::DevReplayContent.get(lang), &n.to_string()))?;
             let (rest, block) = body.split_at(from);
             body = rest;
             let block = replay::WornBlock::parse(block).map_err(replay_error)?;
@@ -176,7 +177,11 @@ fn worn_lines(lang: Lang, worn: &[Vec<String>]) -> String {
         } else {
             crate::shop::joined(lang, ids)
         };
-        out.push_str(&fmt2(Msg::DevReplayWorn.get(lang), &seat.to_string(), &look));
+        out.push_str(&fmt2(
+            Msg::DevReplayWorn.get(lang),
+            &seat.to_string(),
+            &look,
+        ));
         out.push('\n');
     }
     out
@@ -268,6 +273,8 @@ fn show(lang: Lang, path: &str) -> Result<(), String> {
                 flash: 0,
                 rope: playback.rope,
             },
+            // 录像里带着每个席位开局戴的（容器版本 3；老录像是空表）。
+            Worn(&recording.worn),
         );
         window
             .update_with_buffer(&canvas.buf, W, H)
@@ -324,8 +331,14 @@ mod tests {
         bad[at] = 9;
         assert!(Recording::decode(&bad, Lang::En).is_err());
         // 名册那两行文案
-        assert_eq!(worn_lines(Lang::En, &file.worn), "-- replay seat 0 wears hat_party, grave_cross\n-- replay seat 1 wears -\n");
-        assert_eq!(worn_lines(Lang::Zh, &file.worn), "-- 录像 席位 0：戴着 hat_party、grave_cross\n-- 录像 席位 1：戴着 -\n");
+        assert_eq!(
+            worn_lines(Lang::En, &file.worn),
+            "-- replay seat 0 wears hat_party, grave_cross\n-- replay seat 1 wears -\n"
+        );
+        assert_eq!(
+            worn_lines(Lang::Zh, &file.worn),
+            "-- 录像 席位 0：戴着 hat_party、grave_cross\n-- 录像 席位 1：戴着 -\n"
+        );
         assert_eq!(worn_lines(Lang::En, &[]), "");
     }
 

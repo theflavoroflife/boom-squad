@@ -106,7 +106,7 @@ use sim::{
 };
 
 use controls::Controls;
-use draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, H, W};
+use draw::{absorb_events, draw_frame, phase_name, Canvas, Hud, Rope, Worn, H, W};
 
 /// tick 长度。sim 里没有 `deltaTime`（§3.6），这个数只属于宿主。
 pub(crate) const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -496,9 +496,15 @@ fn main() -> ExitCode {
         return match roomnet::queue(url, &who) {
             Ok(q) => {
                 // 排到了：拿对局号换名册（对手是谁、戴着什么）。换不到不挡打局。
+                // 排到了：拿对局号换名册（对手是谁、戴着什么）。换不到不挡打局。
+                let mut worn = Vec::new();
                 if let (roomnet::Who::Session(session), false) = (&who, q.battle.is_empty()) {
                     match roomnet::roster(&a.api, session, &q.battle) {
-                        Ok(seats) => print!("{}", shop::roster(a.lang, &seats)),
+                        Ok(seats) => {
+                            print!("{}", shop::roster(a.lang, &seats));
+                            // 窗口里把每队戴着的画在头上（`draw.rs` 的 `Worn`）。
+                            worn = shop::worn_table(&seats);
+                        }
                         Err(e) => println!(
                             "{}",
                             fmt2(
@@ -509,7 +515,7 @@ fn main() -> ExitCode {
                         ),
                     }
                 }
-                online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket), acct)
+                online::run(a.lang, &q.addr, q.room, q.seat, Some(q.ticket), acct, worn)
             }
             Err(e) => {
                 eprintln!("sim-dev: {e}");
@@ -520,7 +526,8 @@ fn main() -> ExitCode {
     match &a.connect {
         // 联机。退出码有意义（和 `room-check` 同一套），所以 `main` 返回
         // `ExitCode` 而不是 `()`：一局以分叉结束的对战必须让 shell 知道。
-        Some(addr) => online::run(a.lang, addr, a.room, a.seat, None, None),
+        // `--connect` 不经撮合器，没有名册：谁都没戴。
+        Some(addr) => online::run(a.lang, addr, a.room, a.seat, None, None, Vec::new()),
         None => hot_seat(a.lang, a.islands, a.rules.as_deref()),
     }
 }
@@ -672,6 +679,8 @@ fn hot_seat(lang: Lang, islands: bool, rules: Option<&str>) -> ExitCode {
                 flash: controls.flash(),
                 rope,
             },
+            // 热座没有名册：谁都没戴。
+            Worn::default(),
         );
         controls.fade();
         window

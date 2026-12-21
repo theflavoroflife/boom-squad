@@ -220,7 +220,8 @@ pub struct WornBlock<'a> {
 impl<'a> WornBlock<'a> {
     /// 解一块。席位数、件数、id 长度、id 的字符（`A-Z a-z 0-9 _ -`）、刚好读完，缺一不可。
     pub fn parse(bytes: &'a [u8]) -> Result<WornBlock<'a>, ReplayError> {
-        let bad = |at: usize| ReplayError::new(ReplayErrorKind::WornBlock, bytes.len() as u64, at as u64);
+        let bad =
+            |at: usize| ReplayError::new(ReplayErrorKind::WornBlock, bytes.len() as u64, at as u64);
         let Some((&seats, rest)) = bytes.split_first() else {
             return Err(bad(0));
         };
@@ -248,7 +249,10 @@ impl<'a> WornBlock<'a> {
                     return Err(bad(at - 1));
                 }
                 let (id, r) = rest.split_at_checked(len as usize).ok_or_else(|| bad(at))?;
-                if !id.iter().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')) {
+                if !id
+                    .iter()
+                    .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+                {
                     return Err(bad(at));
                 }
                 at += len as usize;
@@ -270,10 +274,14 @@ impl<'a> WornBlock<'a> {
     pub fn ids(&self, seat: usize) -> WornIds<'a> {
         let mut rest = self.bytes.get(1..).unwrap_or(&[]);
         for _ in 0..seat.min(self.seats as usize) {
-            let Some((&n, r)) = rest.split_first() else { break };
+            let Some((&n, r)) = rest.split_first() else {
+                break;
+            };
             rest = r;
             for _ in 0..n {
-                let Some((&len, r)) = rest.split_first() else { return WornIds { rest: &[], left: 0 } };
+                let Some((&len, r)) = rest.split_first() else {
+                    return WornIds { rest: &[], left: 0 };
+                };
                 match r.split_at_checked(len as usize) {
                     Some((_, r)) => rest = r,
                     None => return WornIds { rest: &[], left: 0 },
@@ -333,8 +341,17 @@ pub fn encode_worn_block(worn: &[&[&str]], out: &mut [u8]) -> usize {
     if worn.len() > MAX_WORN_SEATS || out.len() < worn_block_bytes(worn) {
         return 0;
     }
-    let ok = |id: &str| !id.is_empty() && id.len() <= MAX_WORN_ID_LEN && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if worn.iter().any(|ids| ids.len() > MAX_WORN_IDS || ids.iter().any(|id| !ok(id))) {
+    let ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= MAX_WORN_ID_LEN
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    if worn
+        .iter()
+        .any(|ids| ids.len() > MAX_WORN_IDS || ids.iter().any(|id| !ok(id)))
+    {
         return 0;
     }
     let mut at = 0;
@@ -483,7 +500,10 @@ impl ReplayHeader {
                 u32::from_le_bytes(self.magic) as u64,
             ));
         }
-        if !matches!(self.format_ver, FORMAT_VER | FORMAT_WITH_CONTENT | FORMAT_WITH_WORN) {
+        if !matches!(
+            self.format_ver,
+            FORMAT_VER | FORMAT_WITH_CONTENT | FORMAT_WITH_WORN
+        ) {
             return Err(ReplayError::new(
                 ReplayErrorKind::FormatVersion,
                 FORMAT_WITH_WORN as u64,
