@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -283,6 +284,109 @@ func TestCSharpClientFetchesTheReplayApidHas(t *testing.T) {
 	}
 }
 
+// 拿到的录像要能放：C# 客户端把 battled 落盘的 `.wrpl` 从头放到尾 —— 一个 tick 一个 tick地喂给 sim（和
+// `worms.ReplayOutcome` 同一条路），终局哈希等于头部记的那个、tick 数对得上、赢家和 battled 收场时说的那个一样。
+// 不登录、不排队：`-play-replay` 只要 wasm。
+func TestCSharpClientPlaysARecordedReplay(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	c, bin := buildHosts(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("matchd:\n%s", c.log("matchd"))
+		}
+	})
+	key, token := gateKeys(t, bin, c.dir)
+	raw, err := os.ReadFile(token) // 替身 apid 核对的是凭据本身，不是它的文件
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.service = strings.TrimSpace(string(raw))
+	c.fakeApid(t) // 录像的名字就是局号：battled 只在 matchd 带了 `-api`（有局号可报）时才录
+	gate := "http://" + freePort(t)
+	c.start(t, "gated", bin["gated"], "-db", "memory", "-allow-dev-signin", "-service-token", token, "-key", key,
+		"-listen", host(gate))
+	waitHTTP(t, gate+"/v1/whoami", http.StatusUnauthorized)
+	records := filepath.Join(c.dir, "records")
+	bp := startBattled(t, c, bin, "battled", key, token, "-record-dir", records)
+	match := "http://" + freePort(t)
+	c.start(t, "matchd", bin["matchd"], "-battle", "http://"+bp.control, "-service-token", token, "-api", c.api,
+		"-ticket-key", key+".pub", "-gate", gate, "-listen", host(match), "-fill-after", "1s", "-abandon-after", "0",
+		"-ticks", "20000")
+	waitHTTP(t, match+"/v1/queue", http.StatusMethodNotAllowed)
+
+	exe := buildCSharp(t, c)
+	play := func(args ...string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		defer cancel()
+		argv := append([]string{"-gate", gate, "-match", match, "-name", "csharp"}, args...)
+		out, err := exec.CommandContext(ctx, exe, argv...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("NetBridgeSmoke %v: %v\n%s\n--- matchd:\n%s\n--- battled:\n%s", args, err, out, c.log("matchd"), c.log("battled"))
+		}
+		return string(out)
+	}
+	// 先打一局，让 battled 把它录下来。
+	if out := play(); !strings.Contains(out, "turns  OK") {
+		t.Fatalf("the C# client did not finish the match it was recorded for:\n%s", out)
+	}
+	ended := regexp.MustCompile(`room 1 ended, winner=(-?\d+) hash=(0x[0-9a-f]+)`).
+		FindStringSubmatch(c.awaitLog(t, "battled", `room 1 ended, winner=(-?\d+) hash=(0x[0-9a-f]+)`))
+	if ended == nil {
+		t.Fatalf("battled's last line does not parse:\n%s", c.log("battled"))
+	}
+	// 局号是 matchd 报给替身 apid 的那一个；录像在收场之后才落盘：等到它出现（最多 10 秒）。
+	c.mu.Lock()
+	if len(c.starts) != 1 {
+		c.mu.Unlock()
+		t.Fatalf("apid's stand-in was told about %d battle(s), want one", len(c.starts))
+	}
+	battle := c.starts[0]["battle"]
+	c.mu.Unlock()
+	recording := filepath.Join(records, battle+".wrpl")
+	var file []byte
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var err error
+		if file, err = os.ReadFile(recording); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("battled did not record %s:\n%s", battle, c.log("battled"))
+		}
+	}
+	// 头部的三个数（`worms/record.go` 的偏移）：tick 数 16、终局哈希 48。
+	ticks := binary.LittleEndian.Uint32(file[16:])
+	expect := binary.LittleEndian.Uint64(file[48:])
+
+	out := play("-play-replay", recording)
+	if line := regexp.MustCompile(`client   replay [^\r\n]*`).FindString(out); line != "" {
+		t.Log(line)
+	}
+	for _, want := range []string{fmt.Sprintf("client   replay %s ticks=%d ", filepath.Base(recording), ticks),
+		fmt.Sprintf("hash=0x%x ", expect), fmt.Sprintf("winner=%s ", ended[1]), "verified=True"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("the C# client did not print %q while playing %s:\n%s", want, recording, out)
+		}
+	}
+	// 放一份放不出原样的录像要红：把头部记的终局哈希改掉。
+	bad := append([]byte(nil), file...)
+	bad[48] ^= 1
+	broken := filepath.Join(c.dir, "broken.wrpl")
+	if err := os.WriteFile(broken, bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, exe, "-play-replay", broken).CombinedOutput(); err == nil {
+		t.Fatalf("NetBridgeSmoke played a recording whose hash was tampered with and still exited 0:\n%s", out)
+	} else if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
+		t.Fatalf("NetBridgeSmoke on a tampered recording: want exit code 1 (its own assertion), got %v:\n%s", err, out)
+	} else if !strings.Contains(string(out), "verified=False") {
+		t.Fatalf("the tampered recording was not reported as unverified:\n%s", out)
+	}
+}
+
 // goldenHash 问本地那份 wasm：golden 那一局跑满 1000 tick 的哈希（闸表里的 GOLDEN 是同一个数）。
 func goldenHash(t *testing.T) string {
 	t.Helper()
@@ -363,13 +467,14 @@ func csharpSmoke(t *testing.T, extra ...string) (string, *chain) {
 }
 
 // csharpSources 是编进冒烟程序的全部文件：Unity 那边的桥（SimNative / SimMatch）、联机那一族
-// （Wire / GateClient / RoomClient / OnlineSession）和冒烟程序本身。
+// （Wire / GateClient / RoomClient / OnlineSession）、放录像的（ReplayPlayer）和冒烟程序本身。
 var csharpSources = []string{
 	"unity/Assets/BoomSquad/SimNative.cs",
 	"unity/Assets/BoomSquad/SimMatch.cs",
 	"unity/Assets/BoomSquad/Wire.cs",
 	"unity/Assets/BoomSquad/GateClient.cs",
 	"unity/Assets/BoomSquad/RoomClient.cs",
+	"unity/Assets/BoomSquad/ReplayPlayer.cs",
 	"unity/Assets/BoomSquad/OnlineSession.cs",
 	"unity/Tests/NetBridgeSmoke.cs",
 }

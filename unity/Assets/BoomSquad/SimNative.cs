@@ -129,6 +129,8 @@ namespace BoomSquad
         [DllImport(Library, CallingConvention = Convention)] internal static extern ulong sim_golden_hash();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_golden_script_len();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_golden_script([Out] SimInput[] script, uint cap);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_replay_header_size();
+        [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_replay_file_size(uint frames);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_place_worms(SimBuffer state, ref SimSpec spec);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int sim_step_ffi(
             SimBuffer state, SimBuffer scratch, [In] SimInput[] inputs, uint count, SimBuffer events);

@@ -170,6 +170,15 @@ namespace BoomSquad
             return kind;
         }
 
+        // The event's parameter (what it means depends on the kind: GameOver's is the winning team, -1 = nobody).
+        public int EventParam(int eventIndex)
+        {
+            CheckIndex(eventIndex, EventCount);
+            int param = Marshal.ReadInt32(BufferAddress(events), EventHeaderSize + eventIndex * eventSize + 12);
+            GC.KeepAlive(events);
+            return param;
+        }
+
         public static ulong GoldenHash() => SimNative.sim_golden_hash();
 
         // The reference input script, as InputFrames. The caller filters by Slot (= seat = team).

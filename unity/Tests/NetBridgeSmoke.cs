@@ -12,6 +12,7 @@ using BoomSquad;
 // 退出码同 roomcli：0 全绿；1 这个客户端自己的某条断言不成立；2 没跑起来，或者握手级拒绝。
 //
 // 用法：NetBridgeSmoke -gate http://127.0.0.1:7900 -match http://127.0.0.1:7950 -name alice [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://127.0.0.1:7960]
+//      NetBridgeSmoke -play-replay recording.wrpl
 //
 // `-api`（apid 的地址）：打完之后像玩家会做的那样问自己的战绩（`GET /v1/matches`、等到这一局 settled 之后再问
 // `GET /v1/profile`），再把最近一局的录像拿下来（`GET /v1/replay`），每个答案打一行 `client   …`；第二局要是有，
@@ -30,7 +31,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -42,6 +43,7 @@ internal static class NetBridgeSmoke
                 case "-match": match = args[i + 1]; break;
                 case "-name": name = args[i + 1]; break;
                 case "-api": api = args[i + 1]; break;
+                case "-play-replay": playReplay = args[i + 1]; break;
                 case "-begin":
                     if (args[i + 1] != "async" && args[i + 1] != "sync")
                     {
@@ -69,6 +71,8 @@ internal static class NetBridgeSmoke
                     return 2;
             }
         }
+        if (playReplay != null)
+            return PlayReplay(playReplay);
         if (gate == null || match == null || name == null)
         {
             Console.Error.WriteLine("usage: NetBridgeSmoke -gate http://host:port -match http://host:port -name NAME [-frame-ms 16] [-rejoin-at T] [-begin async|sync] [-api http://host:port]");
@@ -219,6 +223,41 @@ internal static class NetBridgeSmoke
                 if (!e.Message.StartsWith("404", StringComparison.Ordinal) || wait.ElapsedMilliseconds > 10000)
                     throw;
             }
+        }
+    }
+
+    // `-play-replay <file.wrpl>`：把一份录像放到尾，不登录、不排队（只要 wasm）。退出码：0 放出来和头部记的
+    // 终局哈希一样；1 录像坏了（解析不了）或者放出来对不上；2 文件读不到。
+    static int PlayReplay(string path)
+    {
+        byte[] file;
+        try
+        {
+            file = System.IO.File.ReadAllBytes(path);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("netsmoke: -play-replay " + path + ": " + e.Message);
+            return 2;
+        }
+        ReplayPlayer player;
+        try
+        {
+            player = new ReplayPlayer(file);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("client   FAIL  " + e.Message + " (" + e.GetType().Name + ")");
+            return 1;
+        }
+        using (player)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (player.Step()) { }
+            Console.WriteLine("client   replay {0} ticks={1} frames={2} hash=0x{3:x16} winner={4} verified={5} ({6:F1}s)",
+                System.IO.Path.GetFileName(path), player.Replay.Ticks, player.Replay.Frames, player.Match.StateHash(),
+                player.Winner, player.Verified, clock.Elapsed.TotalSeconds);
+            return player.Verified ? 0 : 1;
         }
     }
 
