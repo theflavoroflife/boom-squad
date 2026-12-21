@@ -695,6 +695,24 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), want) {
 		t.Fatalf("GET /v1/matches after the match: %s %q, want it to start with %q", resp.Status, body, want)
 	}
+
+	// 同一个会话再要这一局的录像（`GET /v1/replay?battle=…`）：拿到的字节和落盘的那份 `.wrpl` 一样。
+	c.awaitLog(t, "matchd", `record\s+\S+`+regexp.QuoteMeta(battle+".wrpl")+`\s+\d+ bytes`)
+	file, err := os.ReadFile(filepath.Join(c.records, battle+".wrpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequest(http.MethodGet, c.api+"/v1/replay?battle="+battle, nil)
+	req.Header.Set("Authorization", "Session "+m[1])
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != string(file) {
+		t.Fatalf("GET /v1/replay after the match: %s, %d bytes; want 200 and the %d bytes matchd recorded", resp.Status, len(body), len(file))
+	}
 }
 
 // 同一条链路换成 battled（`matchd -battle`，房间在另一个进程里打）：开局的记录还是 matchd 报给 apid，

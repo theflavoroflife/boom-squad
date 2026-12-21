@@ -28,9 +28,10 @@ type fakeEcon struct {
 	starts    []string
 	players   [][]uint64
 	outcomes  []econ.Outcome
-	matches   []econ.MatchRecord // Matches 回的战绩
-	calls     []string           // 其余接口，"Wallet 5" 这样
-	pingDelay time.Duration      // Ping 先把它拖满（探活不许跟着一起等）
+	matches   []econ.MatchRecord  // Matches 回的战绩
+	seats     map[string][]uint64 // 每一局里坐了谁（BattlePlayers 回的；没有的局 = 不认识）
+	calls     []string            // 其余接口，"Wallet 5" 这样
+	pingDelay time.Duration       // Ping 先把它拖满（探活不许跟着一起等）
 }
 
 func (f *fakeEcon) Ping(ctx context.Context) error {
@@ -93,14 +94,23 @@ func (f *fakeEcon) Matches(ctx context.Context, player uint64, limit int) ([]eco
 	return f.matches, f.err
 }
 
-// 三个会话：玩家 5、被门拒了的、门后面没有应答的。
+func (f *fakeEcon) BattlePlayers(ctx context.Context, battle string) ([]uint64, error) {
+	f.calls = append(f.calls, "BattlePlayers "+battle)
+	if p, ok := f.seats[battle]; ok {
+		return p, nil
+	}
+	return nil, econ.ErrNoSuchBattle
+}
+
+// 四个会话：玩家 5、被门拒了的、门后面没有应答的、没打过这一局的玩家 7。
 const (
-	session = "Session aa"
-	banned  = "Session bb"
-	nogate  = "Session cc"
+	session  = "Session aa"
+	banned   = "Session bb"
+	nogate   = "Session cc"
+	stranger = "Session dd"
 )
 
-// fakeWho：会话 aa 是玩家 5，bb 被门拒了（403），cc 的时候门不应答（502），别的不认识（401）。
+// fakeWho：会话 aa 是玩家 5，bb 被门拒了（403），cc 的时候门不应答（502），dd 是玩家 7，别的不认识（401）。
 func fakeWho(_ context.Context, s []byte) (uint64, int, error) {
 	switch {
 	case bytes.Equal(s, []byte{0xaa}):
@@ -109,6 +119,8 @@ func fakeWho(_ context.Context, s []byte) (uint64, int, error) {
 		return 0, http.StatusForbidden, errors.New("banned")
 	case bytes.Equal(s, []byte{0xcc}):
 		return 0, http.StatusBadGateway, errors.New("gate: connection refused")
+	case bytes.Equal(s, []byte{0xdd}):
+		return 7, http.StatusOK, nil
 	}
 	return 0, http.StatusUnauthorized, errors.New("unknown session")
 }

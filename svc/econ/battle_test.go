@@ -2,6 +2,7 @@ package econ
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -25,6 +26,30 @@ func TestPingAsksTheDatabase(t *testing.T) {
 	cancel()
 	if err := e.Ping(ctx); err == nil {
 		t.Fatal("Ping with a context that is already over answered nil")
+	}
+}
+
+// TestBattlePlayersNamesTheSeats 是 apid `GET /v1/replay` 的准入判断：这一局里坐了谁（席位顺序、bot 是 0），
+// 没开过的局回 ErrNoSuchBattle —— 和"库连不上"分开，接口才知道该回 404 还是 502。
+func TestBattlePlayersNamesTheSeats(t *testing.T) {
+	e, newPlayer := setup(t)
+	ctx := context.Background()
+	a, b := newPlayer(0), newPlayer(0)
+	id := battleName(t, "seats")
+	if err := e.StartBattle(ctx, id, []uint64{a, 0, b}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.BattlePlayers(ctx, id)
+	if err != nil || len(got) != 3 || got[0] != a || got[1] != 0 || got[2] != b {
+		t.Fatalf("BattlePlayers(%q) = %v, %v; want [%d 0 %d]", id, got, err, a, b)
+	}
+	if _, err := e.BattlePlayers(ctx, battleName(t, "never-started")); !errors.Is(err, ErrNoSuchBattle) {
+		t.Fatalf("a battle that was never started: %v, want ErrNoSuchBattle", err)
+	}
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := e.BattlePlayers(over, id); err == nil || errors.Is(err, ErrNoSuchBattle) {
+		t.Fatalf("a context that is already over: %v, want some other error (not ErrNoSuchBattle)", err)
 	}
 }
 

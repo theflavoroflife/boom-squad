@@ -2217,6 +2217,17 @@ battled 的日志里有 `settle <battle>: settled (winner seat N)`、N 和客户
 `target/hv/mut-matches.py` 六条全红（胜负算反、不看 limit、顺序倒了、默认 limit 错、SQL 排序反、按玩家找的条件错）。
 C# 客户端还没有个人页，这一条没加到 `GateClient`。
 
+**录像**（`GET /v1/replay?battle=ID`，2026-12-21）：战绩的下一半 —— 带会话，拿自己打过的那一局收场时录下的
+`.wrpl`（`sim-dev --replay`、`roomcli -replay` 放得出来），字节和 matchd / battled 落在 `-record-dir` 里的一样。
+apid 先问库这一局里坐了谁（`BattlePlayers`）：不在任何一个席位上、或者库里没有这一局，都是同一句 `404 no such battle`
+（不给探测的人区分"没有"和"不是你的"）；没配 `-record-dir` 的主机回 `404 replays are not kept on this host`；配了但文件
+不在回 `404 no replay for this battle`。`battle` 直接拼成文件名，所以只认 `^[A-Za-z0-9_-]{1,64}$`（否则 400）。200 时
+`application/octet-stream`，`Content-Disposition: attachment; filename="<battle>.wrpl"`。单元：apid 的
+`TestReplayHandsOverOnesOwnRecording`（假的经济库；`svc/econ` 的 `TestBattlePlayersNamesTheSeats` 要 PG）；端到端
+`TestSettlementReachesTheDatabase` 打完一局后用同一个会话要录像，和落盘的文件逐字节相同（要 PG）。变异
+`target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
+Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）。
+
 **§20.10 的配对验证**（`scripts/econ-pairs.sh`，2026-12-21；CI 的闸表作业每次都跑，本机
 `scripts/pg-local.sh pairs`）："一个永远通过的测试和没有测试是一回事" —— 脚本把机制一处一处拆掉，
 只跑和它配对的那条测试，**必须变红**，再把源码还原；开头先在没改过的源码上跑一遍同样的测试

@@ -22,6 +22,27 @@ const (
 // ErrAlreadyStarted 是同一个 battle_id 开第二次。
 var ErrAlreadyStarted = errors.New("econ: battle already recorded")
 
+// ErrNoSuchBattle 是库里从来没有开过的 battle_id（录像接口靠它把"没有这一局"和"库连不上"分开）。
+var ErrNoSuchBattle = errors.New("econ: no such battle")
+
+// BattlePlayers 是一局里每个席位上坐的人（席位 i 在 `[i]`，0 = bot），和 `StartBattle` 收的一样。
+// 没开过的局回 ErrNoSuchBattle；别的错（库连不上、ctx 到点）原样回。
+func (e *Econ) BattlePlayers(ctx context.Context, battleID string) ([]uint64, error) {
+	var ids []int64
+	err := e.pool.QueryRow(ctx, `SELECT player_ids FROM battle_record WHERE battle_id = $1`, battleID).Scan(&ids)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNoSuchBattle
+	}
+	if err != nil {
+		return nil, err
+	}
+	players := make([]uint64, len(ids))
+	for i, id := range ids {
+		players[i] = uint64(id)
+	}
+	return players, nil
+}
+
 // StartBattle 是 §17.9 第 2 步：开局之前插一行 'running'。`players[i]` 是席位 i
 // 上的人，0 = bot。由撮合器（经 apid）调用，不是房间。
 func (e *Econ) StartBattle(ctx context.Context, battleID string, players []uint64) error {

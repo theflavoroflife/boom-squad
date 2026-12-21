@@ -486,6 +486,20 @@ cargo run --release -p bot --bin bot-match -- --reply --foe-position-weight 0 \
   Actions 上红**：闸表作业（run id 50675179640，第 74 次运行）20:21:01→20:24:55Z，红在 `go test -race` 那一步 —— `worms` 的
   `TestBattleAbortCountsOnce` 0.03 秒后 `WARNING: DATA RACE`，两边都是这条测试自己：`t.Cleanup` 里 `Instance.Close` 写 `in.mod`、
   客户端 goroutine 里 `Instance.fn` 读它（客户端没等就返回了）；其余 6 个作业全绿。和 `b581c10` 的改动无关。
+- **2026-12-21（UTC），`2e01c94`（测试拿空端口：一批一起绑）在 GitHub Actions 上红**：闸表作业（run id 50699142213，第 94 次运行）
+  00:11:15→00:15:32Z，红在 `go test` 那一步，两处：`hosts/internal/testutil` 的 `TestFreePortHandsOutDistinctPorts` 第 77 次又拿到给过的号
+  （35091）；`hosts/botworker` 的 `TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart` 92 秒后"timed out waiting for battled's control
+  port"，battled 的日志 `listen 127.0.0.1:38319: bind: address already in use` —— 同一个原因：一批只剩一个时再绑的那个就是刚给出去的号。
+  修法改成"给过的号记着、再发回来就不要"（见 §5「测试拿空端口的拿法」）。其余 6 个作业全绿（Windows 00:11:11→00:14:07Z、Apple 144 秒、wasm 38 秒、
+  Linux 122 秒、fmt + clippy 21 秒、矩阵 4 秒）。
+- **2026-12-21（UTC），`89c8ef5`（gated / apid 的 `GET /v1/health`）在 GitHub Actions 上全绿**（7 个作业，第 93 次运行，run id 50698746154）：
+  闸表作业 00:07:53→00:18:03Z（10 分 10 秒）；`go test` 那一步 matchd 178.5 / battled 53.8 / botworker 18.4 / taskqueue 18.2 秒；`-race`
+  那一步 worms 8.4 / battled 52.9 / taskqueue 18.7 / botworker 18.4 秒，没有报告；Windows 列 00:07:40→00:11:48Z、Apple 100 秒、wasm 38 秒、
+  Linux 96 秒、fmt + clippy 20 秒。
+- **2026-12-21（UTC），`611e26f`（交接，只改文档）在 GitHub Actions 上全绿**（7 个作业，第 92 次运行，run id 50698008011）：闸表作业
+  00:00:49→00:11:50Z（11 分 01 秒）；`go test` 那一步 matchd 204.1（到目前最长的一次）/ battled 63.2 / botworker 25.1 / taskqueue 18.9 秒；
+  `-race` 那一步 worms 9.2 / battled 58.6 / taskqueue 20.0 / botworker 20.9 秒，没有报告；Windows 列 00:00:44→00:04:29Z、Apple 124 秒、
+  wasm 29 秒、Linux 76 秒、fmt + clippy 24 秒。第 91 次红的那个拿端口的撞号这次没撞上（同一份代码，概率性的）。
 - **2026-12-20（UTC；本机已是 12-21），`b5ceb2b`（matchd 的 `GET /v1/status`）在 GitHub Actions 上红**：闸表作业（run id 50697559574，
   第 91 次运行）23:56:17→00:00:39Z，红在 `go test` 那一步 —— battled 的 `TestABattleThatIsDrainingRefusesStartBattleOverGRPC` 16.7 秒后
   "battled's control port never answered"，它的日志 `listen 127.0.0.1:45177 (game) 127.0.0.1:45177 (control)` +
@@ -1978,6 +1992,21 @@ clippy 都是 0；仓库里没有东西调用它，所以闸表不用重跑）�
 六条全红（第一条的原因正则先写错：找的是第二段断言里的字，实际红在第一段）。跳过的：C# 的 `GateClient` 没加（还没有个人页）；
 roomcli 没加 `-matches`；索引好不好用在几千局之前看不出差别。
 
+**录像接口 `GET /v1/replay?battle=ID`**（2026-12-21，`hosts/apid/replay.go` + `svc/econ/battle.go` 的 `BattlePlayers` / `ErrNoSuchBattle`）：
+战绩的下一半 —— 玩家看见那一局之后能把它拿回来看（`sim-dev --replay`、`roomcli -replay` 放得出来）。带会话；先问库"这一局里
+坐了谁"（`BattlePlayers`），这个人不在任何一个席位上、或者库里根本没有这一局，回**同一句** `404 no such battle`（不给探测的人
+区分"没有"和"不是你的"）；没配 `-record-dir` 的主机回 `404 replays are not kept on this host`；配了但文件不在回 `404 no replay for
+this battle`。`battle` 会直接拼成文件名（`<battle>.wrpl`），所以先过 `^[A-Za-z0-9_-]{1,64}$`，路径分隔符和点都进不来（400）。
+200 时是 `application/octet-stream` + `Content-Disposition: attachment; filename="<battle>.wrpl"`，字节和落盘的那份一样。录像目录是
+matchd / battled 写的，apid 只读。先红（编译不过：没有 `BattlePlayers` / `ErrNoSuchBattle` / `records`；接上字段后是 404 page not found）
+后绿；测试自己错过两处（`fakeEcon.players` 早被 `StartBattle` 用了，改叫 `seats`；`http.Error` 的正文带换行，比对要去掉）。
+单元：apid 一条（假的；五种 400、不认识的局、陌生人的局、没文件、不留录像）、econ 一条（PG；席位顺序、没开过的局、ctx 到点
+不是 ErrNoSuchBattle）；端到端 `TestSettlementReachesTheDatabase` 末尾多一段（打完一局、同一个会话要录像，字节和 matchd 落盘的
+那份相同）。变异 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
+Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0；最后一条先写成编译不过的 `= 0`，改成 `0 * uint64(id)` 才算数）。
+跳过的：C# / roomcli 没加取录像的命令；录像文件的清理（目录只长不短，和 matchd 的归档是同一个问题）；battled 那条链路上
+（`TestBattledSettlementReachesTheDatabase`）没加同样的末尾一段 —— 走的是同一个 apid、同一个目录，但没亲眼验。
+
 **几个局同时开、同时收**（2026-12-21，`hosts/matchd/settle_test.go` 的 `TestMatchdRunsSeveralRoomsAtOnce`）：之前走完整链路的
 测试都是一局一局的，正式运行时一台 matchd 上同时开着好几局。8 个人几乎同时排队（8 个 roomcli 并发；`playAs` 是 `play` 的
 能在 goroutine 里跑的版本，不碰 `t`、不写 `c`），凑成 4 局两个人一局（排队的人到得齐，1 秒补位没轮到；补位混着的情形算不上
@@ -2033,11 +2062,14 @@ battled 的 `/v1/rooms` 也要凭据）；真的把库停掉再看 503 只有假
 
 **测试拿空端口的拿法**（2026-12-21，`hosts/internal/testutil/freeport.go`）：CI 第 91 次运行红在 battled 的 game 和 control
 拿到同一个号（45177）。原来三份一样的 `freePort` / `freeAddr`（matchd、battled、botworker）都是"听一下 :0、关掉、还回去"，
-连着要两个的时候 Linux 内核会把刚关掉的那个号再发一次。现在三份都只调 `testutil.FreePort`：一次先绑好一批（8 个）都开着、
-给出去一个才关一个，一批只剩一个的时候留着它再绑下一批（新的一批是趁它还开着的时候绑的，撞不上）。
-`TestFreePortHandsOutDistinctPorts`（连要 200 个不重号，0.6 秒）绿；变异 `target/hv/mut-freeport.py`（换回原来的拿法）在本机
-Windows 上是绿的 —— 这里的内核不连着发同一个号，红只在 CI 那一次见过，所以这条测试是"CI 上见过红、本机没复现"的状态
-（§6 第 34 条）。`go vet` 四个包 0，battled 那条在 CI 里红的测试和 `TestTheControlPlaneSpeaksGRPC` 本机绿（2.1 + 2.0 秒）。
+连着要两个的时候 Linux 内核会把刚关掉的那个号再发一次。第一版修法（`2e01c94`，一次先绑一批都开着、给一个才关一个）
+在第 94 次运行里还是红了：`TestFreePortHandsOutDistinctPorts` 第 77 次又拿到给过的号（35091），botworker 起的 battled
+`bind: address already in use` —— 一批只剩一个时再绑的那个，就是刚给出去的号。现在的拿法：**给出去过的号记在一个集合里，
+内核再发回来就不要、换下一个**（`freePort(offer)`，`offer` 是"听一下 :0 再关掉"），三份都只调它。
+`TestFreePortHandsOutDistinctPorts`（连要 200 个不重号）绿；`TestFreePortRefusesARepeatedOffer` 用假的"内核"把"连着发
+给过的号"变成每次都能复现的事（给 p、p、q 要拿到 q）；变异 `target/hv/mut-freeport.py` 两条（照收重号、不记给过的号）
+本机都红 —— 第 94 次运行之前那个"换回老拿法"的变异在本机 Windows 上是绿的（这里的内核不连着发同一个号），所以才漏了。
+`go vet` 四个包 0（§6 第 34 条）。
 给出去之后到进程真的去听之前还有一段空档，别的进程理论上能抢 —— 这一点谁都挡不住，只管住我们自己不和自己撞。
 跳过的：WSL 里没有 Go，没法在 Linux 内核上本机复现；第 92 次运行（`611e26f`，改之前）要是再红在同一个地方就是这个毛病。
 
@@ -2503,10 +2535,12 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
     同一天还白跑了一轮补丁：替换串里的"就是这样用的"被我写成"就是这样使用的"，断言不过、提示又是 GBK 控制台上的乱码，
     看起来像编码问题 —— 其实不是（Python 的源码按 UTF-8 解码，heredoc 里的中文字面量没问题），是抄错了一个词。
     下次先用 Read 原样复制。
-34. **测试里"拿一个空端口"不要一个一个"听一下 :0、关掉、还回去"。** 连着要两个的时候 Linux 内核会把刚关掉的那个号
-    再发一次 —— CI 第 91 次运行里 battled 的 game 和 control 都是 45177（`bind: address already in use`），红的是
-    "battled's control port never answered"，看起来像被测的东西坏了，其实和那一刀的改动无关。用 `testutil.FreePort`
-    （一批一起绑着、给一个关一个）。Windows 上复现不出来（换回老拿法的变异 200 次不重号），所以别拿本机绿当证据。
+34. **测试里"拿一个空端口"不要一个一个"听一下 :0、关掉、还回去"，给出去过的号也不要再给。** 连着要两个的时候
+    Linux 内核会把刚关掉的那个号再发一次 —— CI 第 91 次运行里 battled 的 game 和 control 都是 45177（`bind: address
+    already in use`），红的是 "battled's control port never answered"，看起来像被测的东西坏了，其实和那一刀的改动无关。
+    第一版"一批一起绑着、给一个关一个"也不够（第 94 次运行：第 77 次又拿到给过的号 35091，botworker 的 battled 同样撞上）。
+    用 `testutil.FreePort`（给过的号记着、再发回来就不要）。Windows 上复现不出来（这里的内核不连着发同一个号），
+    所以别拿本机绿当证据；靠内核的事要像 `TestFreePortRefusesARepeatedOffer` 那样把内核换成假的来验。
 
 ## 7. 和用户合作的方式
 
