@@ -35,7 +35,7 @@ func TestQueuedBotsPushesABotTask(t *testing.T) {
 	var logs []string
 	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	b := NewQueuedBots(q, "127.0.0.1:7850", 7, map[int]string{0: "aabb", 1: "ccdd"},
-		BotOptions{Preludes: true, Reply: true, Rope: true, Nodes: 500}, logf)
+		BotOptions{Preludes: true, Reply: true, Rope: true, Nodes: 500, Noise: 16}, logf)
 	b.Spawn(1, true)
 	b.Spawn(0, false)
 	b.Spawn(5, false)   // 没有票的席位：和本机那一份一样，说一声、不推
@@ -53,8 +53,8 @@ func TestQueuedBotsPushesABotTask(t *testing.T) {
 		got = append(got, task)
 	}
 	want := []BotTask{
-		{Addr: "127.0.0.1:7850", Room: 7, Seat: 1, Ticket: "ccdd", Resume: true, Preludes: true, Reply: true, Rope: true, Nodes: 500},
-		{Addr: "127.0.0.1:7850", Room: 7, Seat: 0, Ticket: "aabb", Preludes: true, Reply: true, Rope: true, Nodes: 500},
+		{Addr: "127.0.0.1:7850", Room: 7, Seat: 1, Ticket: "ccdd", Resume: true, Preludes: true, Reply: true, Rope: true, Nodes: 500, Noise: 16},
+		{Addr: "127.0.0.1:7850", Room: 7, Seat: 0, Ticket: "aabb", Preludes: true, Reply: true, Rope: true, Nodes: 500, Noise: 16},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pushed\n%+v\nwant\n%+v", got, want)
@@ -66,8 +66,8 @@ func TestQueuedBotsPushesABotTask(t *testing.T) {
 
 // `BotTask` 落到 `bot-seat` 的参数，和本机那一份拼出来的一样（`Bots` 走的也是它）。
 func TestBotTaskBecomesBotSeatArguments(t *testing.T) {
-	got := BotTask{Addr: "a:1", Room: 7, Seat: 2, Resume: true, Preludes: true, Nodes: 9}.Args("t.ticket")
-	want := []string{"--addr", "a:1", "--room", "7", "--seat", "2", "--ticket", "t.ticket", "--resume", "--preludes", "--nodes", "9"}
+	got := BotTask{Addr: "a:1", Room: 7, Seat: 2, Resume: true, Preludes: true, Nodes: 9, Noise: 16}.Args("t.ticket")
+	want := []string{"--addr", "a:1", "--room", "7", "--seat", "2", "--ticket", "t.ticket", "--resume", "--preludes", "--nodes", "9", "--noise", "16"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
 	}

@@ -38,6 +38,10 @@ type BotOptions struct {
 	Reply    bool
 	Rope     bool
 	Nodes    uint
+	// Noise 是出炮那一步的手抖（角度步，1024 步一圈；力度按同一个数放大）。0 = 枪枪都准。
+	// 量过（2026-12-21，`bot-match --foe-noise`，128 局）：不抖的 bot 对抖 8 步的赢 91%、
+	// 对抖 16 步的赢 98%，所以它是难度旋钮，不是"手感微调"。
+	Noise uint16
 }
 
 type botProc struct {
@@ -66,7 +70,7 @@ func (w *Bots) Spawn(seat int, resume bool) {
 	}
 	// 票可以为空：不认身份的房间（没有 -ticket-key）里 bot 不带票坐下。
 	task := BotTask{Addr: w.addr, Room: w.room, Seat: seat, Resume: resume,
-		Preludes: w.opts.Preludes, Reply: w.opts.Reply, Rope: w.opts.Rope, Nodes: w.opts.Nodes}
+		Preludes: w.opts.Preludes, Reply: w.opts.Reply, Rope: w.opts.Rope, Nodes: w.opts.Nodes, Noise: w.opts.Noise}
 	cmd := exec.Command(w.exe, task.Args(ticket)...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {

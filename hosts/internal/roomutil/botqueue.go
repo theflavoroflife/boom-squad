@@ -19,10 +19,11 @@ type BotTask struct {
 	Ticket string `json:"ticket"` // hex；空 = 不带票坐下
 	Resume bool   `json:"resume"` // 接手一个打到一半的席位
 
-	Preludes bool `json:"preludes"`
-	Reply    bool `json:"reply"`
-	Rope     bool `json:"rope"`
-	Nodes    uint `json:"nodes"`
+	Preludes bool   `json:"preludes"`
+	Reply    bool   `json:"reply"`
+	Rope     bool   `json:"rope"`
+	Nodes    uint   `json:"nodes"`
+	Noise    uint16 `json:"noise"` // 出炮那一步的手抖（角度步）；0 = 不带 `--noise`
 }
 
 // args 是这一条任务落到 `bot-seat` 上的参数；`ticket` 是票**文件**的路径（空 = 不带）。
@@ -45,6 +46,9 @@ func (t BotTask) Args(ticket string) []string {
 	}
 	if t.Nodes != 0 {
 		args = append(args, "--nodes", strconv.FormatUint(uint64(t.Nodes), 10))
+	}
+	if t.Noise != 0 {
+		args = append(args, "--noise", strconv.FormatUint(uint64(t.Noise), 10))
 	}
 	return args
 }
@@ -85,7 +89,7 @@ func (q *QueuedBots) Spawn(seat int, resume bool) {
 		return
 	}
 	body, err := json.Marshal(BotTask{Addr: q.addr, Room: q.room, Seat: seat, Ticket: ticket, Resume: resume,
-		Preludes: q.opts.Preludes, Reply: q.opts.Reply, Rope: q.opts.Rope, Nodes: q.opts.Nodes})
+		Preludes: q.opts.Preludes, Reply: q.opts.Reply, Rope: q.opts.Rope, Nodes: q.opts.Nodes, Noise: q.opts.Noise})
 	if err != nil {
 		q.logf("botworker seat %d: %v", seat, err)
 		return

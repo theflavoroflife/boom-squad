@@ -271,8 +271,8 @@ impl Msg {
             Msg::MatchUsage => [
                 "usage: bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
-                 | --foe-rope on|off] \
-                 [--position-weight N] [--reply [on|off]] [--rope] [--walled] [--bridged] \
+                 | --foe-rope on|off | --foe-noise N] \
+                 [--position-weight N] [--reply [on|off]] [--rope] [--noise N] [--walled] [--bridged] \
                  [--fine] [--islands] [--water-y N] [--water-drop] [-v|--verbose] \
                  [--lang en|zh]\n\
                  \n\
@@ -294,6 +294,11 @@ impl Msg {
                  under test search a rope throw among its preludes (pull to a\n\
                  hook point, then fire from there); --foe-rope on|off makes the\n\
                  opponent the same bot with that switch set the other way.\n\
+                 --noise N shakes the aim of the bot under test by up to N angle\n\
+                 steps (1024 steps to a circle) on the shot it has already\n\
+                 chosen -- the same position always shakes the same way;\n\
+                 --foe-noise N shakes the opponent instead. Both search the same\n\
+                 grid: the run measures what a steady hand is worth.\n\
                  --walled replays each match and, for every turn a bot starts,\n\
                  classifies what it takes to reach anyone from where it stands\n\
                  (standing / after a step / only by rope / nothing).\n\
@@ -316,8 +321,8 @@ impl Msg {
                  Exit code 0 = PASS, 1 = FAIL, 2 = bad usage.",
                 "用法：bot-match [--seeds N] [--budget N] [--max-ticks N] \
                  [--vs baseline|old | --foe-position-weight N | --foe-reply on|off \
-                 | --foe-rope on|off] \
-                 [--position-weight N] [--reply [on|off]] [--rope] [--walled] [--bridged] \
+                 | --foe-rope on|off | --foe-noise N] \
+                 [--position-weight N] [--reply [on|off]] [--rope] [--noise N] [--walled] [--bridged] \
                  [--fine] [--islands] [--water-y N] [--water-drop] [-v|--verbose] \
                  [--lang en|zh]\n\
                  \n\
@@ -333,6 +338,9 @@ impl Msg {
                  --foe-reply on|off 让对手变成同一个 bot，只是这一项反过来。\n\
                  --rope 让受测的 bot 在前奏里也搜绳索（被拉到钩点旁边，再从那儿开火）；\n\
                  --foe-rope on|off 让对手变成同一个 bot，只是这一项反过来。\n\
+                 --noise N 让受测的 bot 在已经挑好的那一炮上抖一抖：角度最多偏 N 步\n\
+                 （一圈 1024 步），同一个局面永远抖成同一个样；--foe-noise N 改成让对手抖。\n\
+                 两边搜的是同一张网格：这一跑量的是一只稳的手值多少。\n\
                  --walled 把每一局的日志再放一遍，数 bot 每个回合开始时站的地方靠什么才\n\
                  打得到人（站着 / 动一步 / 只有绳索 / 都打不到）。\n\
                  --bridged 再对每个这样的回合开始问一遍：铺一根钢梁当落脚处，下一炮会不会\n\
@@ -350,9 +358,9 @@ impl Msg {
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
             ],
             Msg::MatchBothFoes => [
-                "^ --vs, --foe-position-weight, --foe-reply and --foe-rope each \
+                "^ --vs, --foe-position-weight, --foe-reply, --foe-rope and --foe-noise each \
                  choose the opponent: give only one of them.",
-                "↑ --vs、--foe-position-weight、--foe-reply 和 --foe-rope 都是选对手的：\
+                "↑ --vs、--foe-position-weight、--foe-reply、--foe-rope 和 --foe-noise 都是选对手的：\
                  只能给其中一个。",
             ],
             Msg::MatchBadWater => [

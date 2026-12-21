@@ -23,6 +23,8 @@
 #   BOT_REPLY      设为 0 时，这些 bot 动之前不替对手搜回击（默认 1，跟着 BOT_PRELUDES 生效）
 #   BOT_ROPE       设为 1 时，这些 bot 开火前也试一次甩绳（要同时设 BOT_PRELUDES=1）
 #   BOT_NODES      每次决策的推演上限（默认 0，搜索整张网格）
+#   BOT_NOISE      这些 bot 出炮那一步的手抖（角度步，一圈 1024 步；默认 0 = 指哪打哪）。这是难度
+#                  旋钮：离线量过，手稳的 bot 对抖 8 的赢 91%、对抖 16 的赢 98%、对抖 32 以上全赢
 #
 # **这是一个开发工具，不是部署方式**：账号存在内存里（Ctrl-C 就没了），
 # dev 平台谁报什么名字就是谁，钥匙和服务凭据放在 target/dev-match/ 里。
@@ -45,6 +47,8 @@ BOT_REPLY_ARG=-bot-reply
 BOT_ROPE_ARG=
 [ "${BOT_ROPE:-0}" = 1 ] && BOT_ROPE_ARG=-bot-rope
 BOT_NODES=${BOT_NODES:-0}
+BOT_NOISE_ARG=
+[ "${BOT_NOISE:-0}" != 0 ] && BOT_NOISE_ARG="-bot-noise $BOT_NOISE"
 DIR=target/dev-match
 mkdir -p "$DIR"
 
@@ -72,7 +76,7 @@ GATED=$!
 	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" \
 	${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} ${RECORD_DIR:+-record-dir "$RECORD_DIR"} \
 	${BOT_PRELUDES_ARG:+$BOT_PRELUDES_ARG} ${BOT_REPLY_ARG:+$BOT_REPLY_ARG} ${BOT_ROPE_ARG:+-bot-rope} \
-	-bot-nodes "$BOT_NODES" &
+	-bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG} &
 MATCHD=$!
 trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
 

@@ -166,6 +166,8 @@ func main() {
 	botRope := flag.Bool("bot-rope", false,
 		"have bots also try a rope throw before firing (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per bot decision (0 = whole search)")
+	botNoise := flag.Uint("bot-noise", 0, "shake the aim of bots by up to this many angle steps "+
+		"(1024 steps to a circle; 0 = every shot lands where the search said) — the difficulty knob")
 	hz := flag.Int("hz", worms.TickHz, "simulation rate of every room (0 = unthrottled)")
 	rulesPath := flag.String("rules", "",
 		"a rules file (`key = value` lines) applied over the default content of every room")
@@ -178,6 +180,9 @@ func main() {
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
+	}
+	if *botNoise > uint(^uint16(0)) {
+		die("-bot-noise must fit in 16 bits")
 	}
 	if *serviceTok == "" {
 		die("-service-token is required")
@@ -201,7 +206,7 @@ func main() {
 	}
 	s := &server{mod: mod, sizes: mod.Sizes(), record: *recordDir, botSeat: *botSeatExe, cred: cred, grace: *shutdownGrace,
 		drainStarted: make(chan struct{}), load: newCPULoad(runtime.NumCPU(), processCPUSeconds, systemCPU),
-		opts:  roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes},
+		opts:  roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes, Noise: uint16(*botNoise)},
 		since: time.Now(), logf: logf}
 	go s.load.run(ctx)
 	// 房间的命不挂在信号上：Ctrl-C 来了先走优雅收场（下面的 goroutine），宽限到了才取消它。

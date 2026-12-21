@@ -76,6 +76,9 @@ func main() {
 	botRope := flag.Bool("bot-rope", false,
 		"have room-managed bots also try a rope throw before firing (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per managed bot decision (0 = whole search)")
+	botNoise := flag.Uint("bot-noise", 0, "shake the aim of room-managed bots by up to this many angle steps "+
+		"(1024 steps to a circle; 0 = every shot lands where the search said). Measured 2026-12-21: a steady "+
+		"bot beats one shaken by 8 in 91% of games, by 16 in 98% — this is the difficulty knob")
 	bots := botTickets{}
 	flag.Var(bots, "bot", "SEAT=TICKETFILE: the ticket a bot uses if it ever sits in this "+
 		"seat (repeatable)")
@@ -91,6 +94,9 @@ func main() {
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
+	}
+	if *botNoise > uint(^uint16(0)) {
+		die("-bot-noise must fit in 16 bits")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -235,7 +241,7 @@ func main() {
 	var workers *roomutil.Bots
 	if len(bots) > 0 {
 		workers = roomutil.NewBots(*botSeatExe, ln.Addr().String(), cfg.RoomID, bots,
-			roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes}, logf)
+			roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes, Noise: uint16(*botNoise)}, logf)
 		// 开局之后断开的席位，bot 接手时要等快照；开局之前就没来的，bot 要说 `Ready`。
 		host.OnAbandoned(func(seat int, started bool) { workers.Spawn(seat, started) })
 		for s := range fillSeats {

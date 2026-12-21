@@ -469,6 +469,101 @@ fn budget_zero_still_returns_a_legal_intent() {
     }
 }
 
+/// 手抖（`BotConfig::noise`，§8.4「别让 bot 太准」）是**局面的函数**，不是时钟的函数：
+/// 同一个局面、同一个配置，两次 `decide` 抖出同一炮；抖的种子取自 `State::rng` 的
+/// 副本，所以 `State` 的字节和 `noise == 0` 时一样一个都不动（推进了那个 rng 就改哈希）。
+/// 手抖只动角度和力度 —— 武器和前奏是搜出来的，不抖。
+///
+/// 联机的 bot 从 `bot-seat --noise N` 拿这个数（`roomd -bot-noise`）；默认 0，
+/// 所以这条闸守的是"旋钮真的接在出炮那一步上"，不是强弱。
+#[test]
+fn aim_noise_is_reproducible_and_only_moves_the_shot() {
+    fn shot(
+        st: &mut State,
+        sc: &mut Scratch,
+        ev: &mut EventSink,
+        undo: &mut UndoLog,
+        seat: u8,
+        cfg: &BotConfig,
+    ) -> (bot::Report, Vec<InputFrame>) {
+        let mut out = Vec::new();
+        let rep = {
+            let mut arena = Arena::new(st, sc, ev, undo, seat);
+            decide(&mut arena, cfg, &mut BotMemory::default(), &mut out)
+        };
+        (rep, out)
+    }
+    let plain = small(grid() * 2);
+    let mut shaky = plain;
+    shaky.noise = 8;
+    // 取样：golden 那一局里头四个"轮得到、而且站着"的 tick（tick 7 在走路，120 还没轮到）。
+    let mut standing = Vec::new();
+    for tick in 0..golden::M0_TICKS {
+        let (st, _, _, _) = at_tick(tick, Prefill::Zero);
+        if st
+            .turn
+            .accepts_from(sim::worm::team_of(st.turn.worm as usize))
+            && !mid_prelude(&st)
+        {
+            standing.push(tick);
+            if standing.len() == 4 {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        standing.len(),
+        4,
+        "golden has fewer than four standing shots"
+    );
+    let mut moved = 0;
+    for tick in standing {
+        let (mut st, mut sc, mut ev, mut undo) = at_tick(tick, Prefill::Zero);
+        let seat = sim::worm::team_of(st.turn.worm as usize);
+        assert!(
+            st.turn.accepts_from(seat) && !mid_prelude(&st),
+            "tick {tick} is not a standing shot"
+        );
+        let before = bytemuck::bytes_of(&*st).to_vec();
+        let (a, _) = shot(&mut st, &mut sc, &mut ev, &mut undo, seat, &shaky);
+        let (b, _) = shot(&mut st, &mut sc, &mut ev, &mut undo, seat, &shaky);
+        let (p, _) = shot(&mut st, &mut sc, &mut ev, &mut undo, seat, &plain);
+        assert_eq!(
+            a.chosen, b.chosen,
+            "tick {tick}: the same position shook twice differently"
+        );
+        assert_eq!(
+            bytemuck::bytes_of(&*st),
+            before,
+            "tick {tick}: the noise moved State (its rng?)"
+        );
+        let (ac, pc) = (
+            a.chosen.expect("shaky bot chose nothing"),
+            p.chosen.expect("plain bot chose nothing"),
+        );
+        assert_eq!(
+            (ac.weapon, ac.prelude),
+            (pc.weapon, pc.prelude),
+            "tick {tick}: the noise changed the move, not just the aim"
+        );
+        // `Report::shaken` 是 bot-seat 那行 `shaken N of M` 的来源：它说的必须是"这一炮真的被挪过"。
+        let moved_now = (ac.angle, ac.power) != (pc.angle, pc.power);
+        assert_eq!(
+            a.shaken, moved_now,
+            "tick {tick}: shaken disagrees with the aim"
+        );
+        assert_eq!(
+            b.shaken, moved_now,
+            "tick {tick}: shaken is not a function of the position"
+        );
+        assert!(!p.shaken, "tick {tick}: noise 0 reported a shake");
+        if moved_now {
+            moved += 1;
+        }
+    }
+    assert!(moved > 0, "noise 8 never moved a shot");
+}
+
 // ── ⑤ 席位 ─────────────────────────────────────────────────────
 
 /// 在任何 tick、任何相位、任何席位上调 `decide`：

@@ -2,8 +2,8 @@
 #
 # roomd-gates.sh —— M4 的闸表。
 #
-# 退出码非零 = 有闸坏了。**包括那二十条必须红的** —— 它们红不了，上面那
-# 二十三条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
+# 退出码非零 = 有闸坏了。**包括那二十一条必须红的** —— 它们红不了，上面那
+# 二十四条绿就不说明任何事情（§3.5 那条：一个永远通过的测试和没有测试是
 # 一回事）。
 #
 # 跑法：
@@ -28,7 +28,8 @@
 # 第 17–19 条是第三种：`bot-seat`，原生 sim + Rust 协议 + 一个**自己决定
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
 # 第 39 条也是这一种（开火前先动一步的那一局），第 41 条也是（动之前替对手
-# 搜一遍回击的那一局），第 42 条也是（开火前先甩一根绳的那一局，地图是挑过的）。
+# 搜一遍回击的那一局），第 42 条也是（开火前先甩一根绳的那一局，地图是挑过的），
+# 第 45 条也是（手抖 16 的那一局，`-bot-noise`）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -1901,6 +1902,74 @@ else
 fi
 [ $ro -eq 1 ] && ok bot-rope "$(field "$WORK/ro.srv" tick) ticks, winner=$(field "$WORK/ro.srv" winner), replayed to $RO_HASH, ropes$roped"
 
+# ── 45. bot-noise ─────────────────────────────────────────────────
+#
+# 两个 `bot-seat --noise 16` 把一局打完，而且**这一局里真的抖过**。
+#
+# `-bot-noise 16` 是难度旋钮：托管 bot 出炮那一步的角度和力度各被挪一个
+# ±16 步的随机量（一圈 1024 步）。离线量过（2026-12-21，`bot-match --foe-noise`，
+# 经典图 128 局）：手稳的 bot 对抖 8 的赢 91%，对抖 16 的赢 98%，对抖 32 以上
+# 的 128 : 0 —— 它值多少见 README 的 bot 一节。噪声是**局面的函数**（种子取自
+# `State.rng` 的副本，不推进它），所以同一个局面永远抖出同一炮：录像必须照旧
+# 在另一个进程里放回同一个哈希，这是本条最重要的一条。
+#
+# 三件事分开验：开关传到了（两个席位的 `welcome` 那一行写着 `noise=16`）、
+# 它真的动了炮（每个席位 `shaken N of M decisions` 里 N ≥ 1，而且这一局的哈希
+# 不等于第 41 条那一局 —— 那一局的旗子和这一条只差一个 `-bot-noise`，票也是
+# 同一批）、录像还是录像（`roomcli -replay` 放回 `$BN_HASH`）。
+#
+# 票（`ro.t0` / `ro.t1`）是在第 39 条关掉 gated 之前签的，第 42 条已经转成了
+# Windows 上的路径（`$rot0` / `$rot1`）。
+
+port
+BN_REPLAY=$WORK/bn.wrpl
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-record "$BN_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" -bot-preludes -bot-reply \
+	-bot-noise 16 -fill 0,1 -bot "0=$rot0" -bot "1=$rot1" >"$WORK/bn.srv" 2>&1
+srvcode=$?
+
+bn=1
+zero bot-noise "$srvcode" "roomd" || bn=0
+shook=
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/bn.srv" >"$WORK/bn.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/bn.srv"; then
+		no bot-noise "seat $seat did not report a clean exit"
+		bn=0
+	fi
+	if ! grep -Eq '^bot +welcome .*noise=16$' "$WORK/bn.c$seat"; then
+		no bot-noise "seat $seat did not start with --noise 16"
+		bn=0
+	fi
+	n=$(grep -oE '^bot +shaken +[0-9]+' "$WORK/bn.c$seat" | tail -1 | tr -dc '0-9')
+	shook="$shook c$seat=$(grep -oE '^bot +shaken +[0-9]+ of [0-9]+' "$WORK/bn.c$seat" | sed -E 's/^bot +shaken +//')"
+	if [ "${n:-0}" -lt 1 ]; then
+		no bot-noise "seat $seat never shook a shot — the noise was not applied"
+		bn=0
+	fi
+done
+bot_endgame bot-noise "$WORK/bn.srv" "$WORK/bn.c0" "$WORK/bn.c1" || bn=0
+BN_HASH=$(field "$WORK/bn.srv" hash)
+if [ -z "$BN_HASH" ]; then
+	no bot-noise "roomd did not print a final hash"
+	bn=0
+elif [ "$BN_HASH" = "$RP_HASH" ]; then
+	no bot-noise "the shaken match ($BN_HASH) is the same game as gate 41's steady one — the noise changed nothing"
+	bn=0
+fi
+if [ -f "$BN_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$BN_REPLAY" \
+		-expect "$BN_HASH" >"$WORK/bn.replay" 2>&1
+	code=$?
+	zero bot-noise "$code" "roomcli -replay" || bn=0
+	want bot-noise "$WORK/bn.replay" "hash  $BN_HASH  OK" \
+		"the recording of a shaken match did not replay to the same hash" || bn=0
+else
+	no bot-noise "roomd never wrote $BN_REPLAY"
+	bn=0
+fi
+[ $bn -eq 1 ] && ok bot-noise "$(field "$WORK/bn.srv" tick) ticks, winner=$(field "$WORK/bn.srv" winner), shaken$shook, $BN_HASH ≠ steady $RP_HASH, replayed OK"
+
 # ── 43. silent-client ───────────────────────────────────────────
 #
 # 一个**从不自报**的席位：`roomcli -no-hash-report` 照常打 golden 那一局，照常拿
@@ -1955,4 +2024,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (23 green + 21 that had to be red)"
+echo "roomd-gates: $pass gates passed (24 green + 21 that had to be red)"

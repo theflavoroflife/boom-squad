@@ -106,6 +106,7 @@ type launcher struct {
 	botReply    bool
 	botRope     bool
 	botNodes    uint
+	botNoise    uint16 // 托管 bot 出炮那一步的手抖（角度步）；0 = 不传
 	seats       int
 	hz          int
 	ticks       uint
@@ -242,6 +243,9 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	}
 	if l.botNodes != 0 {
 		args = append(args, "-bot-nodes", strconv.FormatUint(uint64(l.botNodes), 10))
+	}
+	if l.botNoise != 0 {
+		args = append(args, "-bot-noise", strconv.FormatUint(uint64(l.botNoise), 10))
 	}
 	for seat, bt := range s.bots {
 		f := filepath.Join(dir, fmt.Sprintf("bot%d.ticket", seat))
@@ -396,6 +400,9 @@ func main() {
 	botRope := flag.Bool("bot-rope", false,
 		"have bots in these rooms also try a rope throw before firing (needs -bot-preludes)")
 	botNodes := flag.Uint("bot-nodes", 0, "max rollouts per bot decision (0 = whole search)")
+	botNoise := flag.Uint("bot-noise", 0, "shake the aim of bots in these rooms by up to this many angle steps "+
+		"(1024 steps to a circle; 0 = every shot lands where the search said) — the difficulty knob; "+
+		"only rooms this process starts itself (-battle gets its own -bot-noise from battled)")
 	seats := flag.Int("seats", 2, "seats per match")
 	hz := flag.Int("hz", 60, "simulation rate of each room")
 	ticks := flag.Uint("ticks", 36000, "tick limit of each room (36000 = 10 minutes at 60 Hz)")
@@ -435,6 +442,9 @@ func main() {
 	flag.Parse()
 	if *botNodes > uint(^uint32(0)) {
 		die("-bot-nodes must fit in 32 bits")
+	}
+	if *botNoise > uint(^uint16(0)) {
+		die("-bot-noise must fit in 16 bits")
 	}
 	if *ticks > uint(^uint32(0)) {
 		die("-ticks must fit in 32 bits")
@@ -503,7 +513,8 @@ func main() {
 
 	l := &launcher{gate: *gate, ticketKey: *ticketKey, roomd: *roomd, wasm: *wasm,
 		botSeat: *botSeat, botPreludes: *botPreludes, botReply: *botReply, botRope: *botRope, botNodes: *botNodes,
-		seats: *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
+		botNoise: uint16(*botNoise),
+		seats:    *seats, hz: *hz, ticks: *ticks, abandon: *abandon,
 		mapSeed: *mapSeed, mapKinds: kinds, recordDir: *recordDir, workDir: work, battles: refs, dev: *dev}
 	if l.recordDir != "" {
 		logf("record  saving completed rooms to %s", l.recordDir)

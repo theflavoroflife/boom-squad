@@ -827,6 +827,10 @@ pub struct Report {
     /// 都不涨（见 [`decide`]），站着不动和动过之后都一样。[`Report::chosen`] 这时是
     /// `None`，[`Report::best`] 是它没开的那一炮的伤害得分。
     pub passed: bool,
+    /// 这一次发出去的炮**被手抖挪过**（[`BotConfig::noise`]）：角度或力度和搜出来的
+    /// 那一炮不一样。`noise` 为 0 时永远是 false；抖动恰好为零的那些炮也不算。
+    /// bot-seat 把它累成 `shaken N of M decisions`。
+    pub shaken: bool,
     pub budget_exhausted: bool,
     pub millis: u32,
 }
@@ -1019,7 +1023,9 @@ pub fn decide(
                 out.push(InputFrame::end_turn(0, seat));
                 return rep;
             }
+            let plain = c;
             let c = apply_noise(c, arena.view(), cfg.noise);
+            rep.shaken = (c.angle, c.power) != (plain.angle, plain.power);
             rep.chosen = Some(c);
             out.push(InputFrame::select(0, seat, c.weapon));
             out.push(InputFrame::aim(0, seat, c.angle, c.power));

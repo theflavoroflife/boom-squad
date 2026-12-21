@@ -136,12 +136,17 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage: bot-seat [--addr HOST:PORT] [--room N] [--seat N]
-                [--nodes N] [--preludes] [--reply] [--rope] [--resume] [--ticket FILE] [-v]
+                [--nodes N] [--preludes] [--reply] [--rope] [--noise N] [--resume] [--ticket FILE] [-v]
 
   --nodes N   how many rollouts one decision may spend (default: the whole
               search). Wall-clock budgets are deliberately not exposed here:
               a gate that spends N milliseconds thinking searches a
               different number of moves on every machine.
+  --noise N   shake the aim of the shot the bot has already chosen by up to N
+              angle steps (1024 steps to a circle) and N/1024 of full power.
+              Default 0: every shot lands where the search said. The shake
+              is a function of the position (the same position always
+              shakes the same way), so it never touches the replay hash.
   --preludes  move before firing (jump / backflip / walk) when that lets the
               bot hit something it cannot hit from where it stands. Off by
               default here, but roomd passes it by default (2026-12-18:
@@ -183,6 +188,10 @@ struct Args {
     /// 前奏里也搜绳索（`--rope`）。见 `USAGE`：默认关；要 `--preludes`，而且只在
     /// 回合里还装得下一次拉动的那些决策里搜（[`ROPE_TRAVEL_TICKS`]）。
     rope: bool,
+    /// 出炮那一步的手抖（`--noise N`，角度步）。见 `USAGE`：默认 0 = 枪枪都准；`roomd`
+    /// 从 `-bot-noise` 递下来。它是局面的函数（同一个局面永远抖成同一个样），所以
+    /// 不碰确定性：抖的是 bot 自己挑的那一炮，不是 `State`。
+    noise: u16,
     resume: bool,
     verbose: bool,
     /// gate 签的票的文件路径。空 = 不发 `Auth`。
@@ -202,6 +211,7 @@ impl Default for Args {
             preludes: false,
             reply: false,
             rope: false,
+            noise: 0,
             resume: false,
             verbose: false,
             ticket: String::new(),
@@ -217,8 +227,10 @@ impl Args {
             let name = args[i].trim_start_matches('-').to_string();
             // 要带值的那几个先把值取出来，于是下面那张表只做赋值 ——
             // "忘了 `i += 1`" 这类错在一张表里出现过一次就会出现七次。
-            let takes_value =
-                matches!(name.as_str(), "addr" | "room" | "seat" | "nodes" | "ticket");
+            let takes_value = matches!(
+                name.as_str(),
+                "addr" | "room" | "seat" | "nodes" | "noise" | "ticket"
+            );
             let mut value = String::new();
             if takes_value {
                 i += 1;
@@ -232,6 +244,7 @@ impl Args {
                 "room" => self.room = num(&value, &name)?,
                 "seat" => self.seat = num(&value, &name)?,
                 "nodes" => self.nodes = num(&value, &name)?,
+                "noise" => self.noise = num(&value, &name)?,
                 "ticket" => self.ticket = value,
                 "preludes" => self.preludes = true,
                 "reply" => self.reply = true,
@@ -280,6 +293,9 @@ struct Meter {
     ropes: u32,
     /// 动过之后没有炮值得开、发的是 `EndTurn` 的决策次数（`Report::passed`）。
     passes: u32,
+    /// 发出去的炮被手抖挪过的决策次数（`--noise`，`Report::shaken`）。`--noise 0` 时
+    /// 永远是 0；抖了但恰好为零的炮不算。
+    shaken: u32,
     lag_max: i64,
     /// 想完那一刻落后多少。和上一个分开量：那一个量的是 step 跟不跟得上，
     /// 这一个量的是一次搜索吃掉了多少提前量。
@@ -320,7 +336,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         // 整套跑在 qemu 里，慢一个数量级，而按时间计预算的两次跑搜的候选数
         // 不同 —— 于是一道用它的闸红起来指的不是 bug。
         budget: Budget::Nodes(if a.nodes == 0 { u32::MAX } else { a.nodes }),
-        noise: 0,
+        noise: a.noise,
         order: Order::Fixed,
         max_rollout_ticks: 300,
         angle_step: ANGLE_STEP,
@@ -350,7 +366,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
 
     println!(
         "bot      welcome  seat={} tick={} turn_ticks={turn_ticks} lead={LEAD_TICKS} \
-         grid={grid} budget={} preludes={} reply={} rope={}",
+         grid={grid} budget={} preludes={} reply={} rope={} noise={}",
         c.seat(),
         c.tick(),
         if a.nodes == 0 {
@@ -360,7 +376,8 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         },
         cfg.preludes,
         cfg.reply,
-        cfg.rope
+        cfg.rope,
+        cfg.noise
     );
 
     // ── 搜索场地 ────────────────────────────────────────────────
@@ -476,6 +493,7 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
             }
             m.ropes += u32::from(rep.prelude && is_rope(&rep));
             m.passes += u32::from(rep.passed);
+            m.shaken += u32::from(rep.shaken);
 
             // **意图要盖一个够远的 tick**（见 `LEAD_TICKS`）。`decide` 吐出来
             // 的帧 `tick` 是相对此刻的偏移（0 = 现在）—— 它不猜 tick，而这里
@@ -615,6 +633,12 @@ fn run(a: &Args) -> Result<ExitCode, NetError> {
         "bot      passes   {} of {} decisions",
         m.passes, m.decisions
     );
+    // 被手抖挪过的那些炮（`--noise`）。闸表里那条 `bot-noise` 的"联机时真的抖过"
+    // 数的就是这一行；`--noise 0` 的 bot 在这一行上永远是 0。
+    println!(
+        "bot      shaken   {} of {} decisions",
+        m.shaken, m.decisions
+    );
 
     fails.extend(c.finish_checks());
     // 一个搜索被预算截断过的 bot 不是红的 —— 但它必须**说出来**：
@@ -711,6 +735,25 @@ fn a_rope_is_searched_only_when_asked_for_and_only_early_in_the_turn() {
     );
     assert!(prelude_fits(earliest + 1, ROPE_TRAVEL_TICKS));
     assert!(!prelude_fits(earliest, ROPE_TRAVEL_TICKS));
+}
+
+#[cfg(test)]
+#[test]
+fn the_aim_shakes_only_when_asked_for() {
+    // 默认枪枪都准：手抖是 §8.4 的旋钮，托管 bot 的默认值由 roomd 递（`-bot-noise`），这里不替它定。
+    assert_eq!(Args::default().noise, 0, "--noise is on by default");
+    let mut a = Args::default();
+    a.parse(&["--noise".to_string(), "16".to_string()])
+        .expect("--noise 16 parses");
+    assert_eq!(a.noise, 16);
+    assert!(
+        a.parse(&["--noise".to_string(), "x".to_string()]).is_err(),
+        "--noise x parses"
+    );
+    assert!(
+        a.parse(&["--noise".to_string()]).is_err(),
+        "--noise without a value parses"
+    );
 }
 
 #[cfg(test)]

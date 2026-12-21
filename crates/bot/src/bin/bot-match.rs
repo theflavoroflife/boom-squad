@@ -21,7 +21,7 @@
 //! | `replay` | bot **吐出的意图**能不能原样放回来 | 这是确定性那一侧的事。一个很弱的 bot 也该通过 |
 //! | `strength` | 搜索比对手强吗 | 这是"它在下棋"那一侧的事。一个永远 `EndTurn` 的 bot 通过上一行，栽在这一行 |
 //!
-//! `strength` 的对手有五个（`--vs`、`--foe-position-weight`、`--foe-reply` 和 `--foe-rope`），
+//! `strength` 的对手有六个（`--vs`、`--foe-position-weight`、`--foe-reply`、`--foe-rope` 和 `--foe-noise`），
 //! 判据也跟着换：
 //!
 //! | 开关 | 对手 | 判据 |
@@ -31,6 +31,11 @@
 //! | `--foe-position-weight N` | **同一个 bot**，同伤害时用不同的位置权重 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-reply on\|off` | **同一个 bot**，只换动之前算不算对手的回击 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-rope on\|off` | **同一个 bot**，只换前奏里有没有绳索 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--foe-noise N` | **同一个 bot**，只换出炮那一步的手抖 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//!
+//! `--noise N`（受测的 bot 自己抖）和 `--foe-noise N` 是量"手抖值多少"的两条路：前者看它
+//! 少打多少，后者看不抖的 bot 多打多少。手抖是 §8.4 那条"别让 bot 太准"的旋钮，联机的
+//! bot 从 `bot-seat --noise N` 拿它；默认 0，枪枪都准。
 //!
 //! 后四行是给"改了评分 / 加了搜索的一层"用的：固定角度太弱，赢它说明不了新改动没把
 //! bot 弄弱。`--position-weight`、`--islands` 和 `--water-y` 是为它们配的三个旋钮：
@@ -171,8 +176,8 @@ fn map_seed(i: u32, islands: bool) -> u64 {
 /// 两边各取一套种子的话，两边的数字就只是碰巧都挺好看。
 const SIM_SEED: u64 = 0x5EED_0001;
 
-/// 对手是谁。`--vs` 选前两个，`--foe-position-weight`、`--foe-reply` 和 `--foe-rope`
-/// 选后三个；任何两个一起给都是用法错误。
+/// 对手是谁。`--vs` 选前两个，`--foe-position-weight`、`--foe-reply`、`--foe-rope` 和
+/// `--foe-noise` 选后四个；任何两个一起给都是用法错误。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Foe {
     /// 固定角度 + 默认力度。
@@ -188,6 +193,12 @@ enum Foe {
     Reply(bool),
     /// **同一个 bot**，只换"前奏里搜不搜绳索"（`BotConfig::rope`）。
     Rope(bool),
+    /// **同一个 bot**，只换瞄准的手抖（`BotConfig::noise`，角度步）。
+    ///
+    /// 量"手抖值多少"的两条路：`--noise N` 让受测的 bot 抖、对手不抖（它少打多少），
+    /// `--foe-noise N` 反过来（不抖的 bot 多打多少）。两边搜的是同一张网格，差别只在
+    /// 出炮那一步。
+    Noise(u16),
 }
 
 fn main() {
@@ -210,6 +221,10 @@ fn main() {
     // `--rope`：受测的 bot 在前奏里也搜绳索（默认关，和 `BotConfig` 一样）。
     let mut rope = false;
     let mut foe_rope: Option<bool> = None;
+    // `--noise N`：受测的 bot 出炮那一步的手抖（角度步，`BotConfig::noise`）；`--foe-noise N`
+    // 让对手抖。默认 0 = 枪枪都准，和联机的 bot 一样。
+    let mut noise: u16 = 0;
+    let mut foe_noise: Option<u16> = None;
     // `--walled`：每局打完再把日志放一遍，数 bot 每个回合开始时站的地方靠什么才打得到人
     // （见模块头注释「数一数被墙封死的位置」）。
     let mut walled = false;
@@ -286,6 +301,8 @@ fn main() {
                 })
             }
             "--rope" => rope = true,
+            "--noise" => noise = num(&mut it, "--noise", lang).min(65_535) as u16,
+            "--foe-noise" => foe_noise = Some(num(&mut it, "--foe-noise", lang).min(65_535) as u16),
             "--walled" => walled = true,
             "--bridged" => {
                 bridged = true;
@@ -331,7 +348,7 @@ fn main() {
         // 墙上时间预算在这儿也不用：这个 bin 的输出要能和上一次比
         // （平衡性报告的全部用处），而按时间计预算的两次跑搜的候选数不同。
         budget: Budget::Nodes(if budget == 0 { u32::MAX } else { budget }),
-        noise: 0,
+        noise,
         order: Order::Fixed,
         max_rollout_ticks: 300,
         angle_step,
@@ -347,13 +364,14 @@ fn main() {
         // 会荡的 bot。
         swings: true,
     };
-    // 四个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
-    let foe_kind = match (vs, foe_position_weight, foe_reply, foe_rope) {
-        (Some(f), None, None, None) => f,
-        (None, Some(w), None, None) => Foe::Position(w),
-        (None, None, Some(r), None) => Foe::Reply(r),
-        (None, None, None, Some(r)) => Foe::Rope(r),
-        (None, None, None, None) => Foe::Baseline,
+    // 五个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
+    let foe_kind = match (vs, foe_position_weight, foe_reply, foe_rope, foe_noise) {
+        (Some(f), None, None, None, None) => f,
+        (None, Some(w), None, None, None) => Foe::Position(w),
+        (None, None, Some(r), None, None) => Foe::Reply(r),
+        (None, None, None, Some(r), None) => Foe::Rope(r),
+        (None, None, None, None, Some(n)) => Foe::Noise(n),
+        (None, None, None, None, None) => Foe::Baseline,
         _ => die(Msg::MatchBothFoes.get(lang), lang),
     };
     // `0` 在规则表里是"没有水"，不是一条水面；越界的线会被内容校验拒掉，
@@ -386,6 +404,7 @@ fn main() {
         }),
         Foe::Reply(r) => Seat::Bot(BotConfig { reply: r, ..cfg }),
         Foe::Rope(r) => Seat::Bot(BotConfig { rope: r, ..cfg }),
+        Foe::Noise(n) => Seat::Bot(BotConfig { noise: n, ..cfg }),
     };
     let foe_name = match foe_kind {
         Foe::Baseline => "baseline".to_string(),
@@ -393,6 +412,7 @@ fn main() {
         Foe::Position(w) => format!("bot(position-weight {w})"),
         Foe::Reply(r) => format!("bot(reply {})", if r { "on" } else { "off" }),
         Foe::Rope(r) => format!("bot(rope {})", if r { "on" } else { "off" }),
+        Foe::Noise(n) => format!("bot(noise {n})"),
     };
     let grid = {
         let mut st = bytemuck::zeroed_box::<sim::State>();
@@ -410,12 +430,17 @@ fn main() {
     // 抬头只写和默认值不同的那一面：默认开着应着，所以关掉时才写 `reply off`。
     let reply_mark = if reply { "" } else { "  reply off" };
     let rope_mark = if rope { "  rope" } else { "" };
+    let noise_mark = if noise != 0 {
+        format!("  noise {noise}")
+    } else {
+        String::new()
+    };
     let fine_mark = if fine { "  fine" } else { "" };
     let walled_mark = if walled { "  walled" } else { "" };
     let bridged_mark = if bridged { "  bridged" } else { "" };
     println!(
         "bot-match {} candidates/turn  budget {shown}  vs {foe_name}  \
-         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{fine_mark}{walled_mark}{bridged_mark}  lang={}",
+         position-weight {}{water}{water_metric}{reply_mark}{rope_mark}{noise_mark}{fine_mark}{walled_mark}{bridged_mark}  lang={}",
         grid,
         cfg.position_weight,
         lang.tag()
