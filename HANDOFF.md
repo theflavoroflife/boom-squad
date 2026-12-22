@@ -3556,8 +3556,11 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 - 绳索（2026-12-14，清单在 `README.md`「绳索 → 待验证」）：`tests/rope.rs` 的 9 条没有做
   变异验证；wasm 那一列现在经 golden 剧本的回合 4 跑一次绳索（钩住、沿直线拉、身体撞上
   停住），但**落空、拉过去之后的落地伤害、一回合第二根绳被拒**这三条仍然只在
-  `cargo test` 里跑过；为剧本里那根绳加的 `golden_covers_the_rope` 和改过的
-  `the_script_actually_does_something` 没有做变异验证；
+  `cargo test` 里跑过；~~为剧本里那根绳加的 `golden_covers_the_rope` 和改过的
+  `the_script_actually_does_something` 没有做变异验证~~ ✅ 2026-12-22（`scripts/rope-mutations.sh` V1–V4：
+  拉的速度、绳上不受重力、撞停后落地伤害从停处算、一回合一次 —— 四条全红，红在 `tests/rope.rs` 对应的那几条；
+  `golden_covers_the_rope` / `the_script_actually_does_something` 本身没有单独的变异，它们钉的是 golden 哈希，改了物理
+  闸表就红）；
   手感数值（`rope_len = 320`、`rope_speed = 4`）是占位；sim-dev 里那条绳没有在窗口里
   实际甩过。~~C# 桥改了镜像字段名之后没有重新编译~~ ✅ 2026-12-14 在 GitHub Actions 的
   Windows 列上重新编译并跑完 900 tick，哈希 `0x2ac4c55ea3739a9a`。

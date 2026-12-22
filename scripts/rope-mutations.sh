@@ -21,6 +21,7 @@ cd "$(dirname "$0")/.." || exit 2
 STEP=crates/sim/src/step.rs
 WORM=crates/sim/src/worm.rs
 ONLY=("$@")
+TEST=(--test rope)
 
 for f in "$STEP" "$WORM"; do
 	if ! git diff --quiet -- "$f"; then
@@ -44,7 +45,7 @@ run() {
 	fi
 	echo "== $name"
 	git diff -U0 -- "$file" | grep -E '^[-+][^-+]'
-	out=$(cargo test -p sim --test rope 2>&1)
+	out=$(cargo test -p sim "${TEST[@]}" 2>&1)
 	if grep -qE '^error\[E[0-9]+\]|^error: could not compile' <<<"$out"; then
 		echo "   MUTATION DID NOT COMPILE:"
 		grep -E '^error' -A6 <<<"$out" | head -12
@@ -58,6 +59,14 @@ run() {
 		grep -E '^error|warning: unused' <<<"$out" | head -6
 	fi
 	git checkout -q -- "$file"
+}
+
+# 第一版那几条路（钩住、沿直线拉、身体撞上停、落地伤害从停住的地方算、一回合一次）的闸在 golden 剧本
+# 那一边（`tests/turn.rs::golden_covers_the_rope`：剧本回合 4 甩一次绳）和 `tests/rope.rs` 的前 9 条。
+run_v1() {
+	TEST=(--test turn --test rope)
+	run "$@"
+	TEST=(--test rope)
 }
 
 # ── 荡（绳索第二版）────────────────────────────────────────
@@ -84,5 +93,14 @@ run "$STEP" "R10 被炸到不断绳" \
 run "$STEP" "R11 擦个边也断绳（没伤到也算）" \
 	's/if dmg > 0 && s\.worms\[i\]\.flying == FLY_ROPE \{/if s.worms[i].flying == FLY_ROPE {/'
 
+# ── 第一版：拉、停、一回合一次 ─────────────────────────────────────
+run_v1 "$WORM" "V1 拉的速度是 0（rope_speed 不乘）" \
+	's/r\.rope_speed\.mul_int\(dx\)\.div_int\(d\),\r?\n(\s+)r\.rope_speed\.mul_int\(dy\)/Fx::ZERO,\n$1r.rope_speed.mul_int(dy)/'
+run_v1 "$WORM" "V2 绳上受重力（fly 里去掉那个例外）" \
+	's/if self\.flying != FLY_ROPE \{\r?\n(\s+)self\.fly_vel\.y \+= gravity;\r?\n(\s+)\}/{\n$1self.fly_vel.y += gravity;\n$2}/'
+run_v1 "$WORM" "V3 撞停后落地伤害从原来的地方算（fall_from 不更新）" \
+	's/if self\.flying == FLY_ROPE \{\r?\n(\s+)self\.fall_from = self\.y;\r?\n(\s+)\}/if false {\n$1self.fall_from = self.y;\n$2}/'
+run_v1 "$STEP" "V4 一回合可以甩第二根绳（rope_used 不看）" \
+	's/if s\.turn\.rope_used != 0 \{\r?\n(\s+)return;/if false {\n$1return;/'
+
 echo "== done"
-git status --short
