@@ -12,7 +12,8 @@
    径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
-   （不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的）。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，
+   和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
+   不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，
    第一个对不上的 N 就是出事的那一拍。wasm 那头新开 `sim_replay_open_with_content`（`open_checked`）和
    `sim_replay_drive_until`（和整局回放 / golden / 重连同一条 `sim::replay::drive`，只是 `until` 不同）；
    `simhost` 包一层 `ReplayOpen` / `ReplayDriveUntil`。`-at` 超范围在装 wasm **之前**拒（只读头部 20 字节）。

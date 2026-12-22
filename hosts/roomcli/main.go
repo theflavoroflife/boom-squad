@@ -40,6 +40,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"slices"
 	"strconv"
 	"strings"
@@ -1178,6 +1179,7 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string, 
 		}
 		stopped := in.ReplayDriveUntil(body, uint32(at))
 		fmt.Printf("replay   stopped at tick %d  hash=%#016x  (%s, %d frames)\n", stopped, in.Hash(), path, n)
+		wormLine(in)
 		replayWorn(worn)
 		return
 	}
@@ -1206,6 +1208,26 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string, 
 		}
 	}
 	fmt.Printf("replay   hash  %#016x  OK\n", got)
+}
+
+// wormLine 打出这一刻活着的虫子：每队一行，`t0: s0 100hp@(x,y) …`。
+func wormLine(in *simhost.Instance) {
+	byTeam := map[int][]simhost.WormSummary{}
+	for _, w := range in.Worms() {
+		byTeam[w.Team] = append(byTeam[w.Team], w)
+	}
+	teams := make([]int, 0, len(byTeam))
+	for t := range byTeam {
+		teams = append(teams, t)
+	}
+	sort.Ints(teams)
+	for _, t := range teams {
+		parts := make([]string, 0, len(byTeam[t]))
+		for _, w := range byTeam[t] {
+			parts = append(parts, fmt.Sprintf("s%d %dhp@(%d,%d)", w.Slot, w.Hp, w.X, w.Y))
+		}
+		fmt.Printf("replay   worms  t%d: %s\n", t, strings.Join(parts, " "))
+	}
 }
 
 func wantHash(spec string, golden uint64) (uint64, error) {

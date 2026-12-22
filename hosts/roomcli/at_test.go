@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,6 +35,7 @@ func TestReplayStopsAtAGivenTick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	startHp := 0 // -at 0 时记下开局总血，-at 500 要比它少
 	full := regexp.MustCompile(`hash=(0x[0-9a-f]{16})`).FindStringSubmatch(run("-replay", file, "-expect", ""))
 	if full == nil {
 		t.Fatal("the whole-recording replay did not print its hash")
@@ -56,6 +58,33 @@ func TestReplayStopsAtAGivenTick(t *testing.T) {
 		}
 		if at == "0" && m[2] == full[1] {
 			t.Fatalf("-at 0 hashed the end of the game")
+		}
+		// 虫子那一行：开局每队都有人、血量满；后面有人掉血。
+		teamHp := map[string]int{}
+		teamWorms := map[string][]string{}
+		for _, m := range regexp.MustCompile(`replay\s+worms\s+t(\d): (.*)`).FindAllStringSubmatch(report, -1) {
+			for _, w := range regexp.MustCompile(`s\d+ (\d+)hp@\(-?\d+,-?\d+\)`).FindAllStringSubmatch(m[2], -1) {
+				hp, _ := strconv.Atoi(w[1])
+				teamHp[m[1]] += hp
+				teamWorms[m[1]] = append(teamWorms[m[1]], w[0])
+			}
+		}
+		if at == "0" {
+			startHp = teamHp["0"] + teamHp["1"]
+		}
+		if len(teamHp) != 2 {
+			t.Fatalf("-at %s: expected worms on two teams, got %d: %v", at, len(teamHp), teamHp)
+		}
+		if at == "0" {
+			// 开局血量满：每只 100，总血 = 100 × 这一队的只数。
+			for team, worms := range teamWorms {
+				if teamHp[team] != 100*len(worms) {
+					t.Fatalf("-at 0: team %s starts with %d hp over %d worms", team, teamHp[team], len(worms))
+				}
+			}
+		}
+		if at == "500" && teamHp["0"]+teamHp["1"] >= startHp {
+			t.Fatalf("-at 500: nobody got hurt: %v", teamHp)
 		}
 	}
 

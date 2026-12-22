@@ -2695,10 +2695,12 @@ Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）�
 不留录像）就把它的话打出来、退 2。`-play`（2026-12-22）落盘之后接着像 `-replay FILE` 那样放一遍（`-archive` / `-expect` 照样可用，
 以前要再跑一次）；闸 `TestFetchReplayPlays`（apid 和 gate 都是替身，放的是 `testdata/golden.wrpl`）。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
 `target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
-`roomcli -replay FILE -at N`（2026-12-22）只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`（不比头部的
-期望哈希、不出 `hash … OK` 那一行）：查分叉用 —— 两边各自在自己的录像上 `-at` 同一个 tick，第一个对不上的 N 就是出事的那一拍。
+`roomcli -replay FILE -at N`（2026-12-22）只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`，
+再每队一行 `replay   worms  t0: s0 100hp@(113,343) …`（活着的那几只、各自的位置和血量；读的是 `sim_render_view` 给出去的投影，
+宿主不自己数），不出 `hash … OK` 那一行、不比头部的期望哈希：查分叉用 —— 两边各自在自己的录像上 `-at` 同一个 tick，第一个对不上的 N 就是出事的那一拍。
 `N` 等于总 tick 数时哈希就是终局的那个；超范围的在装 wasm **之前**就拒（`-at 1989 is beyond the recording's 1988 ticks`，退 2）。
-闸 `TestReplayStopsAtAGivenTick`：`-at 0` / `500` / `1000`（= golden 整局的哈希）/ `1001`（拒）。wasm 那头新开了两个口：
+闸 `TestReplayStopsAtAGivenTick`：`-at 0` / `500` / `1000`（= golden 整局的哈希）/ `1001`（拒）；`-at 0` 每队血量
+满（100 × 只数）、`-at 500` 总血比开局少（把"活着的"筛反了试过，红在 team 2 starts with 0 hp）。wasm 那头新开了两个口：
 `sim_replay_open_with_content`（`open_checked`：验证 + 放到 tick 0）和 `sim_replay_drive_until`（和整局回放、golden、重连同一条
 `sim::replay::drive`，只是 `until` 不同）。
 窗口版是 `sim-dev --fetch-replay BATTLE --name alice [-o FILE]`（下面「开发窗口里拿一局的录像回来看」）：

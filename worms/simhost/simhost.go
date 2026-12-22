@@ -639,6 +639,38 @@ func (in *Instance) SimTick() uint32 {
 	return binary.LittleEndian.Uint32(in.read(in.l.view, 4))
 }
 
+// WormSummary 是一只活着的虫子，给"停在第 N tick"那一行用。
+type WormSummary struct {
+	Slot int
+	Team int
+	X, Y int16
+	Hp   uint16
+}
+
+// Worms 读出这一刻的虫子（从 `RenderView` 的中段读；死的不算）。宿主不扫 `State` 自己数
+// —— 虫子的位置和血量在 sim 里，这里只是把它给出去的那份投影读出来。
+func (in *Instance) Worms() []WormSummary {
+	if rc := in.i32("sim_render_view", uint64(in.l.state), uint64(in.l.view)); rc != 0 {
+		panic(fmt.Sprintf("simhost: sim_render_view returned %d", rc))
+	}
+	off := 8 + in.sizes.Turn
+	wv := in.sizes.WormView
+	out := make([]WormSummary, 0, in.sizes.WormsPerTeam*in.sizes.MaxTeams)
+	for i := uint32(0); i < in.sizes.MaxWorms; i++ {
+		raw := in.read(in.l.view+off+i*wv, wv)
+		if raw[7] == 0 { // alive
+			continue
+		}
+		out = append(out, WormSummary{
+			Slot: int(i), Team: int(raw[6]),
+			X: int16(binary.LittleEndian.Uint16(raw[0:])),
+			Y: int16(binary.LittleEndian.Uint16(raw[2:])),
+			Hp: binary.LittleEndian.Uint16(raw[4:]),
+		})
+	}
+	return out
+}
+
 // StateBytes 把整个 `State` 拷出来。
 //
 // 快照就是那串字节 —— **没有序列化步骤**。这是扁平 `Pod` `State` 第四次
