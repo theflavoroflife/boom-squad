@@ -29,7 +29,8 @@
 # 发什么**的客户端。前 16 条里每一条输入都来自 `sim_golden_*()` 那份剧本。
 # 第 39 条也是这一种（开火前先动一步的那一局），第 41 条也是（动之前替对手
 # 搜一遍回击的那一局），第 42 条也是（开火前先甩一根绳的那一局，地图是挑过的），
-# 第 45 条也是（手抖 16 的那一局，`-bot-noise`）。
+# 第 45 条也是（手抖 16 的那一局，`-bot-noise`），第 46 条也是（挑过的图上主动结束回合的那一局，
+# `-map-seed 0xa17e0024`）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -1970,6 +1971,72 @@ else
 fi
 [ $bn -eq 1 ] && ok bot-noise "$(field "$WORK/bn.srv" tick) ticks, winner=$(field "$WORK/bn.srv" winner), shaken$shook, $BN_HASH ≠ steady $RP_HASH, replayed OK"
 
+# ── 46. bot-pass ─────────────────────────────────────────────────
+#
+# 两个默认的 bot 在一张**挑过的图**上把一局打完，而且**这一局里真的有人主动结束了回合**。
+#
+# "动完之后发现没有炮值得开，就结束回合"（`driver::Outcome::passes`，深坑那条闸的
+# 变异 M9 红）只在离线量具里见过 —— 随机地图上 bot 站到那种位置的次数很少，第 39 / 41 /
+# 42 / 45 条那几局的 `passes` 都是 0。这张图（`-map-seed 0xa17e0024`）是 `bot-match
+# --foe-preludes on --seeds 64` 里数出来的：默认对默认、两边换边各 1 次 pass（2026-12-22，
+# 13 个回合、11,3xx 次推演），是五张里回合数居中的一张。
+#
+# 三件事分开验：两个席位 `passes` 合计 ≥ 1（哪一侧都行 —— 换边后是同一只虫子站在
+# 同一个坑里）、这一局和第 41 条不是同一局（`-map-seed` 换了图，哈希必然不同）、
+# 录像还是录像。票和前几条一样是第 39 条关掉 gated 之前签的那一批。
+
+port
+BP_REPLAY=$WORK/bp.wrpl
+if [ "$EXE" = .exe ]; then
+	bpt0=$(cygpath -m "$WORK/ro.t0")
+	bpt1=$(cygpath -m "$WORK/ro.t1")
+else
+	bpt0=$WORK/ro.t0
+	bpt1=$WORK/ro.t1
+fi
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-map-seed 0xa17e0024 -record "$BP_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" -bot-preludes -bot-reply \
+	-fill 0,1 -bot "0=$bpt0" -bot "1=$bpt1" >"$WORK/bp.srv" 2>&1
+srvcode=$?
+
+bp=1
+zero bot-pass "$srvcode" "roomd" || bp=0
+passed=0
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/bp.srv" >"$WORK/bp.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/bp.srv"; then
+		no bot-pass "seat $seat did not report a clean exit"
+		bp=0
+	fi
+	n=$(grep -oE '^bot +passes +[0-9]+' "$WORK/bp.c$seat" | tail -1 | tr -dc '0-9')
+	passed=$((passed + ${n:-0}))
+done
+bot_endgame bot-pass "$WORK/bp.srv" "$WORK/bp.c0" "$WORK/bp.c1" || bp=0
+if [ "$passed" -lt 1 ]; then
+	no bot-pass "neither seat passed a turn — the map no longer puts a worm where nothing is worth firing"
+	bp=0
+fi
+BP_HASH=$(field "$WORK/bp.srv" hash)
+if [ -z "$BP_HASH" ]; then
+	no bot-pass "roomd did not print a final hash"
+	bp=0
+elif [ "$BP_HASH" = "$RP_HASH" ]; then
+	no bot-pass "the picked map ($BP_HASH) played the same game as gate 41's golden map"
+	bp=0
+fi
+if [ -f "$BP_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$BP_REPLAY" \
+		-expect "$BP_HASH" >"$WORK/bp.replay" 2>&1
+	code=$?
+	zero bot-pass "$code" "roomcli -replay" || bp=0
+	want bot-pass "$WORK/bp.replay" "hash  $BP_HASH  OK" \
+		"the recording of a match with a passed turn did not replay to the same hash" || bp=0
+else
+	no bot-pass "roomd never wrote $BP_REPLAY"
+	bp=0
+fi
+[ $bp -eq 1 ] && ok bot-pass "$(field "$WORK/bp.srv" tick) ticks, winner=$(field "$WORK/bp.srv" winner), passes $passed, $BP_HASH, replayed OK"
+
 # ── 43. silent-client ───────────────────────────────────────────
 #
 # 一个**从不自报**的席位：`roomcli -no-hash-report` 照常打 golden 那一局，照常拿
@@ -2024,4 +2091,4 @@ if [ $fail -ne 0 ]; then
 	echo "roomd-gates: $pass passed, $fail FAILED"
 	exit 1
 fi
-echo "roomd-gates: $pass gates passed (24 green + 21 that had to be red)"
+echo "roomd-gates: $pass gates passed"

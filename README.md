@@ -1738,6 +1738,7 @@ Unity 的热座，经 `sim-ffi` 的 `sim_bot_*`（见上面「Unity 场景里的
 | bot 真的先动过（只有第 39 条） | 每个 bot 自报 `preludes N of M decisions`，N ≥ 1 | 两个从没想过要动的 bot 照样全过上面四条 |
 | bot 真的替对手搜过回击（只有第 41 条） | 每个 bot 自报 `replies N of M decisions`，N ≥ 1 | 开关没传到、或者预算不够时，两个从没算过回击的 bot 照样全过上面四条 |
 | bot 真的选过绳索（只有第 42 条） | 席位 0 自报 `ropes N of M decisions`，N ≥ 1 | 开关没传到时两个从没搜过绳的 bot 照样全过上面四条；随机地图上绳索很少被选中，所以这一局的地图是挑过的 |
+| bot 真的主动结束过回合（只有第 46 条，`-map-seed 0xa17e0024`） | 两个席位自报的 `passes N of M decisions` 合计 ≥ 1；这一局的哈希 ≠ 第 41 条那一局 | 随机地图上 bot 很少站到"没有炮值得开"的位置，第 39 / 41 / 42 / 45 条那几局都是 0 —— 图是 `bot-match --foe-preludes on` 数出来的 |
 | bot 真的抖过（只有第 45 条） | 每个 bot 自报 `shaken N of M decisions`，N ≥ 1；这一局的哈希 ≠ 第 41 条那一局（旗子只差一个 `-bot-noise 16`） | 开关没传到时两个手稳的 bot 照样全过上面四条 |
 
 第 39 条（`bot-move`）由 `roomd -bot-preludes` 拉起两个 bot 打完一局：先跳 / 先走的那些帧
