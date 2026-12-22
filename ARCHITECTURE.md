@@ -2,7 +2,8 @@
 
 > 状态：技术探索阶段的架构草案
 > 技术背景假设：Go + C++，对新语言开放（见 §2.5：sim 选 Rust）
-> 目标平台：Web(页游) / Windows / Android(APK) / iOS(IPA)
+> 目标平台：Web(页游) / Windows / Android(APK) / iOS(IPA) —— **当前范围先做 PC + Steam**（OVERVIEW §0.5，2026-10-31）；
+> 移动端是**推迟、不是不做**（2026-12-22 用户重申），重开时按 §9.3 留的路把 sim 编成 iOS staticlib / Android `.so`
 
 ---
 
