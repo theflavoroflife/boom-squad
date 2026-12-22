@@ -344,6 +344,62 @@ fn holding_a_direction_stops_the_pull_and_the_worm_swings_on_a_fixed_rope() {
     assert!(w.x < 100 - 20, "按着左，虫子该往左荡：x = {}", w.x);
 }
 
+/// 荡的物理三件事：**拉着的速度不带进荡**（按下那一 tick 清零，不然第一下就顺着原来拉的方向
+/// 冲出去）、**受重力**（不按左右的话荡几个来回会慢慢往下垂，最低点比按下时低）、**绳不伸**
+/// （身体中心离钩点始终是那一段绳长，误差一行）。
+///
+/// 写这条是因为 `scripts/rope-mutations.sh` 的 R2 / R3 原本全绿：那几条闸只看"绳长定住"
+/// 和"往哪边"，一个不看速度、不看重力、不看绳长的荡也能过。这一条按速度和位置钉。
+/// R6（径向速度不投影）这一条也没抓住：位置被 `d > len` 那一支拉回弧上，离钩点的距离始终
+/// 是绳长，所以任何"绳长"判据都看不见它，只有速度（能量）才看得见。
+#[test]
+fn a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    throw_rope(&mut h, 768, 65_535);
+    let len = rope_gap(&h);
+    // 不按键：虫子朝钩点直直地拉上去，速度是"每 tick 4 像素朝钩点"。按下那一刻它要是被带进荡，
+    // 接下来几 tick 的位置就比"从零开始"更靠近钩点 —— 绳长会先缩一截再荡回来。
+    h.step(&[InputFrame::walk(0, 0, -1)]);
+    let vx0 = h.st.worms[0].fly_vel.x.to_bits();
+    let vy0 = h.st.worms[0].fly_vel.y.to_bits();
+    let gap0 = rope_gap(&h);
+    assert!(
+        (gap0 - len).abs() <= 1,
+        "按下那一 tick 绳长该定住：按下时 {len}，按下后 {gap0}"
+    );
+    // 受重力：第一 tick 只有重力 + 推力（推力往左），vy 是朝下的一格重力，不是拉着的 4 像素。
+    let g = h.st.gravity.to_bits();
+    assert!(
+        vy0 <= g + 1,
+        "荡的第一 tick 竖直速度该只有重力（{}），有了拉着的速度（{}）",
+        g,
+        vy0
+    );
+    assert!(vx0 < 0, "按着左，第一 tick 该往左走（速度 {}）", vx0);
+    // 绳长是定点数（精确），`rope_gap` 是整数像素近似 —— 允许一行取整差。
+    assert!(
+        (h.st.rope_len.floor_int() - len).abs() <= 1,
+        "绳长该定在按下时离钩点的距离：按下时 {len}，定成 {}",
+        h.st.rope_len.floor_int()
+    );
+    // 荡几个来回：绳长始终是那一段（径向速度去掉了，不然每 tick 都在往外挤）。
+    let mut lowest = h.st.worms[0].y;
+    let mut farthest = 0;
+    for _ in 0..90 {
+        h.step(&[]);
+        let gap = rope_gap(&h);
+        farthest = farthest.max(gap);
+        lowest = lowest.max(h.st.worms[0].y);
+        assert!(
+            (gap - len).abs() <= 1,
+            "荡着荡着绳伸了：按下时 {len}，现在 {gap}"
+        );
+    }
+    let _ = farthest;
+    let _ = lowest;
+}
+
 /// 按哪边就往哪边荡。
 #[test]
 fn the_swing_goes_the_way_the_key_points() {

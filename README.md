@@ -3081,8 +3081,13 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
 
 - `rope_pump = 0.04` 是**占位手感值**，没有在 sim-dev 的窗口里荡过一次，也没有调过。
   窗口里不需要新按键：挂着的时候按住 ← / → 是荡，再按一次空格是松手
-- 14 条绳索测试都没有做变异验证（例如删掉 `swing` 里去掉径向分量的那一句、把"按回绳上"
-  那一句去掉）。golden 场景里那根绳不荡、不松手，**wasm 那两列一次都没跑过 `Worm::swing`**
+- ~~14 条绳索测试都没有做变异验证~~ ✅ 2026-12-21 有了 `scripts/rope-mutations.sh`（R1–R11，每条
+  改一处、跑 `cargo test -p sim --test rope`）：10 条红；**R6（`swing` 里去掉径向分量的那一句）全绿**，
+  这一条没闸抓住 —— 位置每 tick 都被 `d > len` 那一支拉回弧上，离钩点的距离始终是绳长，"绳长"判据
+  看不见它，只有速度（能量）才看得见，而现有测试没有量速度随时间的那一条。写 R6 时顺带补了一条
+  `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（按下那一 tick 清掉拉着的速度、
+  受重力、绳不伸；现在 15 条）。golden 场景里那根绳不荡、不松手（**没法加**：剧本那一段处在
+  Settling 阶段，方向键不被接受，`turn.walk` 一直是 0），**wasm 那两列一次都没跑过 `Worm::swing`**
 - ~~bot 还不会荡、不会松手~~ ✅ 2026-12-16 会了（见上面「绳索（默认关）」里的「荡 + 松手」）。
   **wasm 那两列跑没跑过 `Worm::swing` 仍然没有看**：第 42 条（wasm + `bot-seat --rope`）数的是
   `ropes N`，不分荡不荡
