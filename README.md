@@ -1171,7 +1171,9 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 会明写 `all green`，改完编不过会明写 `DID NOT COMPILE`。2026-12-17 把 M1–M9 重跑了一遍（M4 的替换
 模式跟着 `rope_landings` 改过），新加 M10–M20；sim 那边钢梁的闸是 `scripts/sim-mutations.sh`（见下面
 「钢梁」）。2026-12-18 新加 M21–M37（数桥位那两条闸；脚本也能改 `bin/bot-match.rs`，参数可以给好几个
-前缀）；sim-dev 里钢梁余量的小方块那一条是 `scripts/sim-dev-mutations.sh`（见下面「钢梁」）。
+前缀）；2026-12-22 新加 M38–M40（`driver::reach` 三问的顺序：先问动一步再问站着 → `walled_positions_are_counted…`
+红在开局那一格 `Standing`；漏掉荡那一问 → 水沟 / 钟摆两条红在 `OnlyBySwing`；漏掉绳索那一问 → 深坑 / 水沟 / 钢梁三条红在
+`OnlyByRope`）；sim-dev 里钢梁余量的小方块那一条是 `scripts/sim-dev-mutations.sh`（见下面「钢梁」）。
 
 深坑那个场景里它实际这么走：角度 832（右上 45°）钩住顶棚的底面（绳长 112），虫子被拉上
 去、撞在顶棚底下停住，再掉在台地上（掉 32 像素，自己摔掉 12 点血 —— 这笔自伤的账搜索是

@@ -144,5 +144,12 @@ run "$MATCH" "M36 合计那一行不合计（bridged_all.add 去掉）" \
 run "$MATCH" "M37 报告里 asked 和 footing 对调（bridged_line 的前两个数换位）" \
 	's/b\.decisions, b\.footing, b\.more, b\.opens, b\.double/b.footing, b.decisions, b.more, b.opens, b.double/'
 
+# ── 数"被墙封死"的位置（2026-12-15；三问的顺序 2026-12-22 钉住）──
+run "$DRV" "M38 reach 三问的顺序错了（先问动一步，再问站着）" \
+	's/if ask\(\(false, false, false\)\) \{\r?\n\s+Reach::Standing\r?\n\s+\} else if ask\(\(true, false, false\)\) \{\r?\n\s+Reach::ByMoving/if ask((true, false, false)) {\n        Reach::ByMoving\n    } else if ask((false, false, false)) {\n        Reach::Standing/'
+run "$DRV" "M39 reach 把荡那一问漏掉（最后一问恒为假）" \
+	's/else if ask\(\(true, true, true\)\) \{/else if false {/'
+run "$DRV" "M40 reach 把绳索那一问漏掉（第二问恒为假）" \
+	's/else if ask\(\(true, true, false\)\) \{/else if false {/'
 echo "== done"
 git status --short
