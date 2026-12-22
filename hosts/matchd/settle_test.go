@@ -903,6 +903,12 @@ func TestSettlementReachesTheDatabase(t *testing.T) {
 	if got, err := os.ReadFile(fetched); err != nil || string(got) != string(file) {
 		t.Fatalf("roomcli -fetch-replay wrote %d bytes (%v); want the %d bytes matchd recorded", len(got), err, len(file))
 	}
+	// 带 `-play`：落盘之后接着放，放到底的哈希就是房间报的那个（真 gated、真 apid、真录像，不是替身）。
+	playOut, perr := exec.Command(roomcli, "-gate", c.gated, "-signin", c.name, "-api", c.api, "-wasm", c.wasm,
+		"-fetch-replay", battle, "-o", fetched+".play", "-play", "-expect", hash).CombinedOutput()
+	if perr != nil {
+		t.Fatalf("roomcli -fetch-replay -play: %v\n%s\n%s", perr, playOut, c.log("matchd"))
+	}
 	// 不是自己的局（或者没有这一局）：apid 回 404，roomcli 原话说出来、退 2。
 	if msg, err := exec.Command(roomcli, "-gate", c.gated, "-signin", c.name, "-api", c.api,
 		"-fetch-replay", "no-such-battle", "-o", fetched+".no").CombinedOutput(); err == nil || !strings.Contains(string(msg), "no such battle") {

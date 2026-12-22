@@ -26,6 +26,9 @@
    落盘那个文件交给 `-replay` 那条路，`-archive` / `-expect` 照样可用。闸 `TestFetchReplayPlays`：gate / apid 都是 `httptest`
    替身，放的是新进仓库的 `hosts/roomcli/testdata/golden.wrpl`（528 字节，golden 那一局，`0xfafc2545691994d2`）；去掉交接
    那一行试过，红。CI 第 164 次（`db1cd9b`）6 格全绿、macOS 排队取消；第 165 次（`17fafd1`）全绿。
+   同一天稍晚对着真的 gated / apid / PG 也验了（`TestSettlementReachesTheDatabase` 末尾：`-fetch-replay -play -expect <房间报的哈希>`，
+   1,634 tick 放到同一个哈希；本机 `scripts/pg-local.sh up` 起的便携 PG；去掉交接那一行退 2，红）。
+   这几刀（`-at`、虫子那一行、R6 的闸）之后整套闸表本机重跑过一次：47 条全过。
    **闸表第 47 条 `bot-rope-reply`**（2026-12-22）：两个 `--preludes --rope --reply` 的 bot 在挑过的图上
    （`-map-seed 0xa17e0002`）打完一局、真的甩了绳（`ropes c0=1`，`0x57f361c6c1f67f57`，3,012 tick，录像回放一致）。
    第 42 条为了走到绳索那条路显式关了应着，"绳索 + 应着"联机里一直没有闸 —— 这一条补上。图是

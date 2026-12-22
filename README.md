@@ -2693,7 +2693,7 @@ Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）�
 手上取录像的命令：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE] [-play]` —— 不打局、
 不带 `-play` 时也不装 wasm，登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器
 不留录像）就把它的话打出来、退 2。`-play`（2026-12-22）落盘之后接着像 `-replay FILE` 那样放一遍（`-archive` / `-expect` 照样可用，
-以前要再跑一次）；闸 `TestFetchReplayPlays`（apid 和 gate 都是替身，放的是 `testdata/golden.wrpl`）。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
+以前要再跑一次）；闸 `TestFetchReplayPlays`（apid 和 gate 都是替身，放的是 `testdata/golden.wrpl`）。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；带 `-play -expect <房间报的哈希>` 再取一次要放到同一个哈希；`no-such-battle` 退 2；真 gated / apid / PG，`TestSettlementReachesTheDatabase`）；变异
 `target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
 `roomcli -replay FILE -at N`（2026-12-22）只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`，
 再每队一行 `replay   worms  t0: s0 100hp@(113,343) …`（活着的那几只、各自的位置和血量；读的是 `sim_render_view` 给出去的投影，
