@@ -3044,3 +3044,44 @@ fn measure_search_cost() {
     baseline_intents(&st, 0, &mut out);
     println!("baseline intents at tick 7: {out:?}");
 }
+
+/// `--foe-preludes off`：对手是同一个 bot，只不先动（开火前不跳、不后空翻、不走）—— 这是
+/// 托管房间里"只站着打"的 bot。它和 `--vs old` 不同：`old` 还把位置价值也关了。
+/// 这一跑里对手每一局都不该有一次前奏（`preludes` 行括号里 `c1` 那一侧是 0），受测的 bot 照常有。
+#[test]
+fn bot_match_can_face_a_bot_that_only_stands_and_shoots() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bot-match"))
+        .args(["--seeds", "2", "--foe-preludes", "off"])
+        .output()
+        .expect("bot-match should launch");
+    let report = String::from_utf8_lossy(&output.stdout);
+    let head = report
+        .lines()
+        .find(|l| l.starts_with("bot-match "))
+        .unwrap_or_else(|| panic!("no bot-match line in the report:\n{report}"));
+    assert!(
+        head.contains("vs bot(preludes off)"),
+        "the opponent should be named: {head}"
+    );
+    let preludes = report
+        .lines()
+        .find(|l| l.starts_with("preludes by seat"))
+        .unwrap_or_else(|| panic!("no preludes line in the report:\n{report}"));
+    // 行尾是对手那一步的数：`preludes by seat  bot 13 / bot(preludes off) 0`
+    let foe_moves: u32 = preludes
+        .rsplit(' ')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no foe count at the end of the by-seat line: {preludes}"));
+    assert_eq!(foe_moves, 0, "the foe must not prelude at all: {preludes}");
+    let own: u32 = preludes
+        .split(" / ")
+        .next()
+        .and_then(|s| s.rsplit(' ').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no bot count in the by-seat line: {preludes}"));
+    assert!(
+        own > 0,
+        "the bot under test should still prelude: {preludes}"
+    );
+}

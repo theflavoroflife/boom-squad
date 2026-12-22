@@ -21,7 +21,7 @@
 //! | `replay` | bot **吐出的意图**能不能原样放回来 | 这是确定性那一侧的事。一个很弱的 bot 也该通过 |
 //! | `strength` | 搜索比对手强吗 | 这是"它在下棋"那一侧的事。一个永远 `EndTurn` 的 bot 通过上一行，栽在这一行 |
 //!
-//! `strength` 的对手有六个（`--vs`、`--foe-position-weight`、`--foe-reply`、`--foe-rope` 和 `--foe-noise`），
+//! `strength` 的对手有七个（`--vs`、`--foe-position-weight`、`--foe-reply`、`--foe-rope`、`--foe-preludes` 和 `--foe-noise`），
 //! 判据也跟着换：
 //!
 //! | 开关 | 对手 | 判据 |
@@ -31,6 +31,7 @@
 //! | `--foe-position-weight N` | **同一个 bot**，同伤害时用不同的位置权重 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-reply on\|off` | **同一个 bot**，只换动之前算不算对手的回击 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-rope on\|off` | **同一个 bot**，只换前奏里有没有绳索 | 胜场 ≥ 对手，伤害 ≥ 对手 |
+//! | `--foe-preludes on\|off` | **同一个 bot**，只换开火前先不先动（`off` = 只站着打） | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //! | `--foe-noise N` | **同一个 bot**，只换出炮那一步的手抖 | 胜场 ≥ 对手，伤害 ≥ 对手 |
 //!
 //! `--noise N`（受测的 bot 自己抖）和 `--foe-noise N` 是量"手抖值多少"的两条路：前者看它
@@ -193,6 +194,9 @@ enum Foe {
     Reply(bool),
     /// **同一个 bot**，只换"前奏里搜不搜绳索"（`BotConfig::rope`）。
     Rope(bool),
+    /// **同一个 bot**，只换"开火前先不先动"（`BotConfig::preludes`）。`off` 就是托管房间里
+    /// "只站着打"的 bot；它和 [`Foe::Old`] 不同，后者连位置价值也关了。
+    Preludes(bool),
     /// **同一个 bot**，只换瞄准的手抖（`BotConfig::noise`，角度步）。
     ///
     /// 量"手抖值多少"的两条路：`--noise N` 让受测的 bot 抖、对手不抖（它少打多少），
@@ -221,6 +225,8 @@ fn main() {
     // `--rope`：受测的 bot 在前奏里也搜绳索（默认关，和 `BotConfig` 一样）。
     let mut rope = false;
     let mut foe_rope: Option<bool> = None;
+    // `--foe-preludes on|off`：对手开火前先不先动。`None` = 默认（和受测的 bot 一样开）。
+    let mut foe_preludes: Option<bool> = None;
     // `--noise N`：受测的 bot 出炮那一步的手抖（角度步，`BotConfig::noise`）；`--foe-noise N`
     // 让对手抖。默认 0 = 枪枪都准，和联机的 bot 一样。
     let mut noise: u16 = 0;
@@ -321,6 +327,19 @@ fn main() {
                     ),
                 })
             }
+            "--foe-preludes" => {
+                foe_preludes = Some(match it.next().as_deref() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    other => die(
+                        &fmt1(
+                            Msg::ArgUnknown.get(lang),
+                            &format!("--foe-preludes {}", other.unwrap_or("")),
+                        ),
+                        lang,
+                    ),
+                })
+            }
             "--water-y" => {
                 let wy = num(&mut it, "--water-y", lang);
                 water_y = Some(i32::try_from(wy).unwrap_or(i32::MAX));
@@ -364,14 +383,22 @@ fn main() {
         // 会荡的 bot。
         swings: true,
     };
-    // 五个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
-    let foe_kind = match (vs, foe_position_weight, foe_reply, foe_rope, foe_noise) {
-        (Some(f), None, None, None, None) => f,
-        (None, Some(w), None, None, None) => Foe::Position(w),
-        (None, None, Some(r), None, None) => Foe::Reply(r),
-        (None, None, None, Some(r), None) => Foe::Rope(r),
-        (None, None, None, None, Some(n)) => Foe::Noise(n),
-        (None, None, None, None, None) => Foe::Baseline,
+    // 六个开关都是选对手的：给了两个，没人说得清这一跑的对手是谁。
+    let foe_kind = match (
+        vs,
+        foe_position_weight,
+        foe_reply,
+        foe_rope,
+        foe_preludes,
+        foe_noise,
+    ) {
+        (Some(f), None, None, None, None, None) => f,
+        (None, Some(w), None, None, None, None) => Foe::Position(w),
+        (None, None, Some(r), None, None, None) => Foe::Reply(r),
+        (None, None, None, Some(r), None, None) => Foe::Rope(r),
+        (None, None, None, None, Some(p), None) => Foe::Preludes(p),
+        (None, None, None, None, None, Some(n)) => Foe::Noise(n),
+        (None, None, None, None, None, None) => Foe::Baseline,
         _ => die(Msg::MatchBothFoes.get(lang), lang),
     };
     // `0` 在规则表里是"没有水"，不是一条水面；越界的线会被内容校验拒掉，
@@ -404,6 +431,7 @@ fn main() {
         }),
         Foe::Reply(r) => Seat::Bot(BotConfig { reply: r, ..cfg }),
         Foe::Rope(r) => Seat::Bot(BotConfig { rope: r, ..cfg }),
+        Foe::Preludes(p) => Seat::Bot(BotConfig { preludes: p, ..cfg }),
         Foe::Noise(n) => Seat::Bot(BotConfig { noise: n, ..cfg }),
     };
     let foe_name = match foe_kind {
@@ -412,6 +440,7 @@ fn main() {
         Foe::Position(w) => format!("bot(position-weight {w})"),
         Foe::Reply(r) => format!("bot(reply {})", if r { "on" } else { "off" }),
         Foe::Rope(r) => format!("bot(rope {})", if r { "on" } else { "off" }),
+        Foe::Preludes(p) => format!("bot(preludes {})", if p { "on" } else { "off" }),
         Foe::Noise(n) => format!("bot(noise {n})"),
     };
     let grid = {
@@ -471,6 +500,8 @@ fn main() {
     // 绳索在随机地图上多久被选一次 —— 闸表里那条 `bot-rope` 要一张甩得动绳的图，
     // 选图看的就是这个数按局拆开的样子（上面每局那一行里的 `ropes N`）。
     let mut preludes = 0u32;
+    // 按席位拆开的前奏数（`--foe-preludes off` 的那一跑里对手那一格必须是 0）。
+    let mut preludes_by_seat = [0u32; sim::worm::MAX_TEAMS];
     let mut ropes = 0u32;
     let mut rope_matches = 0u32;
     // 其中几次是荡 + 松手（`driver::Outcome::swings`）。
@@ -511,6 +542,9 @@ fn main() {
             foe_lost += o.drowned[1 - bot_seat];
             tiles_peak = tiles_peak.max(o.tiles_peak);
             preludes += o.preludes;
+            // bot 在哪一侧是换过的：累计时把 bot 那一侧始终记在 0。
+            preludes_by_seat[0] += o.preludes_by_seat[bot_seat];
+            preludes_by_seat[1] += o.preludes_by_seat[1 - bot_seat];
             ropes += o.ropes;
             swings += o.swings;
             for (all, one) in swing_cards.iter_mut().zip(o.swing_cards) {
@@ -594,6 +628,12 @@ fn main() {
     // 收场那几行）。
     println!(
         "preludes  {preludes} moves, {ropes} ropes ({swings} swings), in {rope_matches} of {matches} matches, {passes} passes"
+    );
+    // 同一个数按席位拆开：受测的 bot 在哪一侧是换过的，累计时始终记在前面。
+    // `--foe-preludes off` 的那一跑里对手那一格必须是 0。
+    println!(
+        "preludes by seat  bot {} / {foe_name} {}",
+        preludes_by_seat[0], preludes_by_seat[1]
     );
     // 荡的牌：行首是合计（和上一行括号里同一个数），后面每张牌一个数，顺序同 `bot::SWINGS`
     // （括号里按同一个顺序写每张是什么；不写 tick，行里的数字只有计数）。没有判定词。

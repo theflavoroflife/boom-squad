@@ -1141,6 +1141,25 @@ cargo run --release -p bot --bin bot-match -- --fine --reply --foe-reply off --s
 `bot-seat` 用的是粗网格，那张网格上量出来是 560 : 464；开着应着一次决策从 988 次推演涨到
 平均约 2,200 次。[详细数据](BOT-POSITION.md#对手应着复测)
 
+**对"只站着打"的 bot**（`--foe-preludes off`，2026-12-22）：对手是同一个 bot，只不先动 —— 托管房间里
+"只站着打"的那个（`--vs old` 还连位置价值一起关，所以量不出这一项）。默认配置（前奏 + 应着都开）对它：
+
+```bash
+cargo run --release -p bot --bin bot-match -- --foe-preludes off --seeds 64
+cargo run --release -p bot --bin bot-match -- --foe-preludes off --seeds 64 --islands
+cargo run --release -p bot --bin bot-match -- --fine --foe-preludes off --seeds 64
+```
+
+| 图 / 网格 | 胜 : 负 | 打出 / 挨 | 自己淹死（动 / 不动） |
+|---|---:|---:|---:|
+| 经典，粗 | **124 : 4** | 50,425 / 20,551 | 0 / 0 |
+| 岛屿，粗 | **99 : 29** | 45,139 / 22,446 | 139 / 338 |
+| 经典，细 | **82 : 46** | 41,975 / 34,290 | 0 / 0 |
+
+每格 64 个种子、换边共 128 局。三跑收场的 `preludes by seat` 行对手那格都是 0（闸：
+`bot_match_can_face_a_bot_that_only_stands_and_shoots`）。细网格上差距小得多 —— 对手在细网格上
+站着也找得到好炮，和应着那一节是同一个解释。
+
 待验证（这一刀跳过的）：
 
 - **默认网格上的样本还不够大。** 512 局里经典 271 : 241、岛屿 257 : 255，偏离对半不到

@@ -410,9 +410,9 @@ impl Msg {
                  不是它的思考过程。退出码 0 = PASS，1 = FAIL，2 = 参数错误。",
             ],
             Msg::MatchBothFoes => [
-                "^ --vs, --foe-position-weight, --foe-reply, --foe-rope and --foe-noise each \
-                 choose the opponent: give only one of them.",
-                "↑ --vs、--foe-position-weight、--foe-reply、--foe-rope 和 --foe-noise 都是选对手的：\
+                "^ --vs, --foe-position-weight, --foe-reply, --foe-rope, --foe-preludes and --foe-noise \
+                 each choose the opponent: give only one of them.",
+                "↑ --vs、--foe-position-weight、--foe-reply、--foe-rope、--foe-preludes 和 --foe-noise 都是选对手的：\
                  只能给其中一个。",
             ],
             Msg::MatchBadWater => [

@@ -73,6 +73,8 @@ pub struct Outcome {
     pub tiles_peak: u32,
     /// bot 一共先动了几步（发出前奏帧的决策次数，按席位合计）。
     pub preludes: u32,
+    /// 同一个数按席位拆开（下标 = 席位）。`bot-match --foe-preludes off` 靠它核对对手真的没动过。
+    pub preludes_by_seat: [u32; MAX_TEAMS],
     /// 其中甩了几次绳（[`crate::is_rope`]，按席位合计）。
     ///
     /// 数的是"选了绳索"，不是"钩住了"：后者要放一遍日志数事件
@@ -150,6 +152,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
         unknown: 0,
         tiles_peak: 0,
         preludes: 0,
+        preludes_by_seat: [0; MAX_TEAMS],
         ropes: 0,
         swings: 0,
         swing_cards: [0; crate::SWING_CARDS],
@@ -190,6 +193,7 @@ pub fn play_from(state: Box<State>, seats: &[Seat], max_ticks: u32) -> Outcome {
                         out.tiles_peak = out.tiles_peak.max(rep.tiles_peak);
                         prelude = rep.prelude;
                         out.preludes += u32::from(prelude);
+                        out.preludes_by_seat[seat as usize] += u32::from(prelude);
                         out.ropes += u32::from(is_rope(&rep));
                         out.swings += u32::from(is_swing(&rep));
                         if let Some(card) = swing_card(&rep) {

@@ -11,6 +11,13 @@
    `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；R6（`swing` 里去掉
    径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
+   **`bot-match --foe-preludes off`**（2026-12-22）：第七个选对手的开关 —— 对手是同一个 bot，只不先动
+   （托管房间里"只站着打"的 bot；`--vs old` 还连位置价值一起关）。`driver::Outcome` 多了 `preludes_by_seat`，
+   收场多一行 `preludes by seat  bot N / <对手> M`。顺手把 §5 记了很久的一笔欠账量了：默认配置（前奏 + 应着都开）
+   对只站着打的 bot —— 粗网格每格 128 局：经典图 124 胜 4 负、伤害 50,425 对 20,551；岛屿图 99 胜 29 负、
+   45,139 对 22,446、淹死 139 对 338。细网格（`--fine`）经典图 82 胜 46 负、41,975 对 34,290。三跑都
+   `preludes by seat` 对手那格是 0。新闸 `bot_match_can_face_a_bot_that_only_stands_and_shoots`。
+   CI 第 157 次（`11addbc`）/ 第 158 次（`0455c35`）/ 第 159 次（`d5f533a`）/ 第 160 次（`06c1a58`）全绿。
    **带一份能直接 Play 的场景**（2026-12-22，`unity/Assets/BoomSquad/Scenes/HotSeat.unity` + `Editor/HotSeatScene.cs`
    + `BoomSquadRunner.cs.meta`）：手写的场景 YAML —— 一台正交相机（size 13.8，正好装下 51×26 格）+ 一个挂
    `BoomSquadRunner` 的物体，`hotSeat` / `hotSeatOpponentBot` 勾着；编辑器里能用菜单 **Boom Squad → Make hot-seat
@@ -279,6 +286,7 @@
    （同上，没重跑）、第 142 次（`59ab42e`）全绿、第 143 次（`88a6d5f`）红在 macOS 那一格（同上）、第 144 次（`9cf0f5d`）/ 第 145 次
    （`377dc61`）全绿、第 146 次（`3ca1e5f`）全绿、第 147 次（`d03e6aa`）/ 第 148 次（`e482145`）/ 第 149 次（`292131b`）/ 第 150 次（`787c90a`）/
    第 151 次（`b8f3837`）/ 第 152 次（`17c8b3c`）全绿（见 §3）。2026-12-21，见 §5）。
+   第 153 次红在 macOS 排队取消（第 24 条，没重跑），第 154–160 次全绿（见 §5 开头）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -3590,7 +3598,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   ✅ 用户定了（开，见 §5）；~~`-bot-preludes` 的默认值没有动~~ ✅ 同一天也定了（开，见 §5）。
   ~~库的默认值 `BotConfig::reply` 和它一起的默认预算（11,488）没有动~~ ✅ 同一天也改成开了
   （见 §5）。还欠的：绳索 + 应着联机里没有闸（第 42 条显式关了应着）；qemu / 慢机器上默认
-  配置的耗时没量；默认配置对"只站着打"的托管 bot 的胜负没有量；库默认开着应着之后对
+  配置的耗时没量；~~默认配置对"只站着打"的托管 bot 的胜负没有量~~ ✅ 2026-12-22（`--foe-preludes off`，见 §5 开头）；库默认开着应着之后对
   `--vs old`、对只开前奏的 bot 在默认网格上的胜负没有重量。
 - "甩了绳就不开火"（2026-12-15）：~~它那条闸没有做变异验证~~ ✅ 同一天（两种写错抓住了；
   ~~"站着不动也弃权"没有闸抓得住~~（2026-12-18 有了：深坑那条闸，变异 M9 红））；联机里只验了
