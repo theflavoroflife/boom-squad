@@ -30,7 +30,7 @@
 # 第 39 条也是这一种（开火前先动一步的那一局），第 41 条也是（动之前替对手
 # 搜一遍回击的那一局），第 42 条也是（开火前先甩一根绳的那一局，地图是挑过的），
 # 第 45 条也是（手抖 16 的那一局，`-bot-noise`），第 46 条也是（挑过的图上主动结束回合的那一局，
-# `-map-seed 0xa17e0024`）。
+# `-map-seed 0xa17e0024`），第 47 条也是（绳索 + 应着都开着的那一局，`-map-seed 0xa17e0002`）。
 #
 # 第 20–26 条是票据（M5 第一刀）：一个 `gated -dev` 签票、房间带
 # `-ticket-key` 验票。它们要 `curl`（向 gate 要票）。
@@ -2036,6 +2036,86 @@ else
 	bp=0
 fi
 [ $bp -eq 1 ] && ok bot-pass "$(field "$WORK/bp.srv" tick) ticks, winner=$(field "$WORK/bp.srv" winner), passes $passed, $BP_HASH, replayed OK"
+
+# ── 47. bot-rope-reply ──────────────────────────────────────────
+#
+# 两个 `bot-seat --preludes --rope --reply` 把一局打完，而且**这一局里真的甩了绳**。
+#
+# 第 42 条显式关了应着（开着时那张图上先手不甩绳：绳索把虫子拉到没遮挡的地方，算上回击它
+# 赢不了站着打）。"绳索 + 应着"这个组合此前联机里没有闸，只在离线量过（默认网格上
+# 126 : 130、128 : 128，在噪声里）。这一条补上：两边都开着绳索和应着，图是
+# `bot-match --rope --foe-rope on --seeds 64` 里数出来的（2026-12-22：128 局里 60 局甩过绳，
+# 挑了 `0xa17e0002`，10 个回合、ropes 1）。
+#
+# 非空性和第 42 条一样只对席位 0 断言。换了搜索 / 武器表 / 评分之后这张图可能不再甩绳 ——
+# 那时该做的是重新挑图（`bot-match --rope --foe-rope on`），不是把非空性拿掉。
+
+port
+RR_REPLAY=$WORK/rr.wrpl
+if [ "$EXE" = .exe ]; then
+	rrt0=$(cygpath -m "$WORK/ro.t0")
+	rrt1=$(cygpath -m "$WORK/ro.t1")
+else
+	rrt0=$WORK/ro.t0
+	rrt1=$WORK/ro.t1
+fi
+timeout "$BOT_LIMIT" "$ROOMD" -wasm "$WASM" -listen "127.0.0.1:$P" -hz "$BOT_HZ" -ticks "$BOT_TICKS" \
+	-map-seed 0xa17e0002 -record "$RR_REPLAY" -ticket-key "$KEY_PUB" -bot-seat "$BOT_SEAT" \
+	-bot-preludes -bot-rope -bot-reply -fill 0,1 -bot "0=$rrt0" -bot "1=$rrt1" >"$WORK/rr.srv" 2>&1
+srvcode=$?
+
+rr=1
+zero bot-rope-reply "$srvcode" "roomd" || rr=0
+for seat in 0 1; do
+	sed -n "s/^bot $seat    | //p" "$WORK/rr.srv" >"$WORK/rr.c$seat"
+	if ! grep -Eq "botworker seat $seat: pid [0-9]+ exited: exit 0" "$WORK/rr.srv"; then
+		no bot-rope-reply "seat $seat did not report a clean exit"
+		rr=0
+	fi
+	if ! grep -Eq '^bot +welcome .*preludes=true reply=true rope=true' "$WORK/rr.c$seat"; then
+		no bot-rope-reply "seat $seat did not start with the rope layer and the reply both on"
+		rr=0
+	fi
+done
+bot_endgame bot-rope-reply "$WORK/rr.srv" "$WORK/rr.c0" "$WORK/rr.c1" || rr=0
+roped=
+answered=
+for f in c0 c1; do
+	n=$(grep -oE 'ropes +[0-9]+' "$WORK/rr.$f" | tail -1 | tr -dc '0-9')
+	roped="$roped $f=${n:-0}"
+	if [ "$f" = c0 ] && [ "${n:-0}" -lt 1 ]; then
+		no bot-rope-reply "$f never chose a rope with the reply on — this map no longer wants one"
+		rr=0
+	fi
+	k=$(grep -oE 'replies [0-9]+' "$WORK/rr.$f" | tail -1 | cut -d' ' -f2)
+	if [ "${k:-0}" -lt 1 ]; then
+		no bot-rope-reply "$f searched ${k:-0} replies — the reply pass was not exercised"
+		rr=0
+	fi
+	if [ "$f" = c1 ] && [ "${n:-0}" -ge 1 ]; then
+		answered="$answered $f roped too"
+	fi
+done
+RR_HASH=$(field "$WORK/rr.srv" hash)
+if [ -z "$RR_HASH" ]; then
+	no bot-rope-reply "roomd did not print a final hash"
+	rr=0
+elif [ "$RR_HASH" = "$RO_HASH" ]; then
+	no bot-rope-reply "the rope+reply match ($RR_HASH) is the same game as gate 42's rope-only one"
+	rr=0
+fi
+if [ -f "$RR_REPLAY" ]; then
+	timeout $BOT_LIMIT "$ROOMCLI" -wasm "$WASM" -replay "$RR_REPLAY" \
+		-expect "$RR_HASH" >"$WORK/rr.replay" 2>&1
+	code=$?
+	zero bot-rope-reply "$code" "roomcli -replay" || rr=0
+	want bot-rope-reply "$WORK/rr.replay" "hash  $RR_HASH  OK" \
+		"the recording of a rope+reply match did not replay to the same hash" || rr=0
+else
+	no bot-rope-reply "roomd never wrote $RR_REPLAY"
+	rr=0
+fi
+[ $rr -eq 1 ] && ok bot-rope-reply "$(field "$WORK/rr.srv" tick) ticks, winner=$(field "$WORK/rr.srv" winner), replayed to $RR_HASH, ropes$roped$answered"
 
 # ── 43. silent-client ───────────────────────────────────────────
 #
