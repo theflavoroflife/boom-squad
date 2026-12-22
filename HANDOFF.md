@@ -32,7 +32,8 @@
    （托管房间里"只站着打"的 bot；`--vs old` 还连位置价值一起关）。`driver::Outcome` 多了 `preludes_by_seat`，
    收场多一行 `preludes by seat  bot N / <对手> M`。顺手把 §5 记了很久的一笔欠账量了：默认配置（前奏 + 应着都开）
    对只站着打的 bot —— 粗网格每格 128 局：经典图 124 胜 4 负、伤害 50,425 对 20,551；岛屿图 99 胜 29 负、
-   45,139 对 22,446、淹死 139 对 338。细网格（`--fine`）经典图 82 胜 46 负、41,975 对 34,290。三跑都
+   45,139 对 22,446、淹死 139 对 338。细网格（`--fine`）经典图 82 胜 46 负、41,975 对 34,290；岛屿图 65 胜 63 负、
+  30,749 对 28,341（对半，在噪声里）。四跑都
    `preludes by seat` 对手那格是 0。新闸 `bot_match_can_face_a_bot_that_only_stands_and_shoots`。
    CI 第 157 次（`11addbc`）/ 第 158 次（`0455c35`）/ 第 159 次（`d5f533a`）/ 第 160 次（`06c1a58`）全绿。
    **带一份能直接 Play 的场景**（2026-12-22，`unity/Assets/BoomSquad/Scenes/HotSeat.unity` + `Editor/HotSeatScene.cs`
