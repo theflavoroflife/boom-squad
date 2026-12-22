@@ -3402,6 +3402,17 @@ TDD：新闸 `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jum
 `TestCSharp*` 在里面）。跳过的：归档里只有 v3，"旧版放旧录像"没法验；
 Unity `ReplayPlayer` / `sim-dev --replay` 没接（不走 wasm）。
 
+**录像按版本选模拟器（Unity 那一侧）**（2026-12-22，同日第二刀；说明见 `README.md`「录像按版本选模拟器」）：
+`DllImport` 绑死库名，于是改搜索路径 —— `SimNative` 静态构造读 `BOOM_SQUAD_SIM_DIR`、`SetDllDirectory` 一次，
+打 `client   simdir  <目录>`。`Replay.PeekAbiVersion`（纯托管、不 P/Invoke）+ `Replay.SelectArchive(根, 文件)`：
+`<根>/v<N>/sim_ffi.dll` 有就用；没有而且是当前版本（`SimMatch.SupportedVersion`，改成 internal）返回 null；没有又是
+别的版本抛。两处接线：冒烟 `-play-replay … -archive DIR`（`Main` 里、碰 `SimNative` 之前）、`BoomSquadRunner.replayArchive`
+（`Start()` 里；**编辑器里 DLL 多半已加载，只对打包后的程序起作用**）。`scripts/unity-plugin.ps1 -Archive` 存 DLL。
+TDD：`TestCSharpLoadsTheSimFromTheArchiveDir` 先红（`0xe0434352`，`DllNotFoundException`）后绿。本机手工三条路：
+归档目录放（exe 旁边没有 DLL）→ `replay-archive …3` + `simdir` + `0xfafc2545691994d2` verified；不设 → 加载失败；
+头部写 9 → `WireException` 指向 `v9`。`go vet` / gofmt 干净，`TestCSharp*` + `TestUnityShell` 全过（97 秒）。跳过的：
+编辑器里没试过（本机没 Unity）；归档里只有 v3。
+
 **绳索第二版：荡、松手**（2026-12-15；说明见 `README.md`「绳索（第二版）」）：挂在绳上的时候
 **按住方向键是荡**（按下的第一 tick 把绳长定在那一刻的身体中心到钩点，`State::rope_len`；
 之后受重力、被按键水平推 `rope_pump = 0.04` 像素/tick²，每一步把身体中心按回绳上、去掉速度里
@@ -3910,9 +3921,10 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
    开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
    分批推进以保持窗口响应。Unity 场景里填 `replayFile` 也能放（2026-12-21，`47ba797`，只编过）。~~按录像选择历史模拟器版本仍需实现~~
    ✅ 2026-12-22 第一刀：`roomcli -replay -archive DIR` 按头部偏移 8 的 `SIM_VERSION` 挑 `DIR/sim_ffi-v<N>.wasm`
-   （`worms/simarchive.go`，`scripts/sim-archive.sh` 存档；三条路本机都走过，见 §5）。**还没做的**：Unity 的
-   `ReplayPlayer` 和 `sim-dev --replay` 仍然只有当前这一版 DLL / 原生库（它们不走 wasm，归档得换成
-   `sim_ffi-v<N>.dll` 才能用上）；归档里今天只有 v3，"旧版放旧录像"要等下一次升版本。
+   （`worms/simarchive.go`，`scripts/sim-archive.sh` 存档；三条路本机都走过，见 §5）。Unity 那一侧同日也有了
+   （`Replay.SelectArchive` + `BOOM_SQUAD_SIM_DIR` → `SetDllDirectory`，`scripts/unity-plugin.ps1 -Archive` 存
+   `target/sim-archive-unity/v<N>/`；编辑器里只能放当前版本，见 §5）。**还没做的**：`sim-dev --replay` 仍然只有当前
+   这一版原生库；归档里今天只有 v3，"旧版放旧录像"要等下一次升版本。
 
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。

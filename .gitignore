@@ -35,3 +35,6 @@ desktop.ini
 
 # 版本归档（scripts/sim-archive.sh 编出来的 wasm，按 SIM_VERSION 存）
 /target/sim-archive/
+
+# 版本归档的 DLL（scripts/unity-plugin.ps1 -Archive）
+/target/sim-archive-unity/

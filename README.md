@@ -1941,6 +1941,17 @@ sim 的 `SIM_VERSION`。用新版物理跑旧版输入，播出来的不是当�
 头部写 9 → 拒绝）；"旧 wasm 放旧录像"要等下一次升版本才有东西可验。逻辑在 `worms/simarchive.go`
 （`PeekAbiVersion` / `ArchivePath` / `LoadForReplay`，四条测试）。
 
+**Unity 那一侧**（同日）：`DllImport("sim_ffi")` 是编译期绑死的名字，运行时换不了，但 Windows 找 DLL 的目录可以换 ——
+`SimNative` 的静态构造读环境变量 `BOOM_SQUAD_SIM_DIR`，设了就先 `SetDllDirectory` 指过去，之后 46 个 P/Invoke
+都从那里加载。归档于是是"一个版本一个目录、文件名不变"：`<根>/v<N>/sim_ffi.dll`。`Replay.SelectArchive(根, 文件)`
+按头部偏移 8 挑目录（纯托管、**不 P/Invoke**，因为这一步必须在 DLL 加载之前；没有那个目录而且是当前版本返回 null、
+是别的版本抛）。挑目录必须在进程里**第一次碰 `SimNative` 之前**：冒烟 `-play-replay X -archive DIR` 在 `Main` 里做；
+`BoomSquadRunner.replayArchive` 在 `Start()` 里做 —— 编辑器里 DLL 多半已经加载，所以**编辑器里只能放当前版本的录像**，
+归档那一支是给打包后的程序用的。存 DLL：`./scripts/unity-plugin.ps1 -Archive`（按 `SIM_VERSION` 存进
+`target/sim-archive-unity/v<N>/`，同样要在升版本之前跑）。闸：`TestCSharpLoadsTheSimFromTheArchiveDir`（exe 旁边不放 DLL、
+只放归档目录里：不设环境变量加载失败、设了打到收场并打 `client   simdir  <目录>`）；三条路用录好的那一局手工走过
+（归档目录放 → `replay-archive …3` + `simdir` + 哈希 OK；头部写 9 → `WireException` 指向缺的 `v9`）。
+
 **分工是 OVERVIEW §2 那条箭头定的**（`match → battle`，battle 从不回头问
 match）：
 

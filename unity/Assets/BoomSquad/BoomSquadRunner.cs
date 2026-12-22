@@ -39,6 +39,9 @@ namespace BoomSquad
         [Header("看录像（填了就不联机）")]
         [Tooltip("一份 .wrpl 录像（服务端 -record-dir 归的、或 GET /v1/replay 拿的）。填了就不登录、不排队，只放它。")]
         [SerializeField] string replayFile = "";
+        [Tooltip("版本归档的根目录（一个版本一个子目录 v<N>/sim_ffi.dll，N = 录像头部的 SIM_VERSION）。放录像时按它挑那一版的 DLL；" +
+            "编辑器里进程已起来、DLL 已加载，只有录像就是当前这一版才放得了 —— 归档那一支是给打包后的程序和冒烟用的。")]
+        [SerializeField] string replayArchive = "";
         [Tooltip("录像所在的房间每秒走多少 tick（roomd 默认 480）。录像里不记这个数，120 Hz 的局改成 120。")]
         [SerializeField] float replayTicksPerSecond = 480f;
 
@@ -143,7 +146,17 @@ namespace BoomSquad
                 // 读不到 / 解析不了：记一次、状态框里留着那一行，场景里什么都不画（不是静默地联机去）。
                 try
                 {
-                    Player = new ReplayPlayer(System.IO.File.ReadAllBytes(replayFile));
+                    byte[] bytes = System.IO.File.ReadAllBytes(replayFile);
+                    // 版本归档：录像头部的 SIM_VERSION 挑 `<replayArchive>/v<N>/`，把目录交给 SimNative。
+                    // 编辑器里 DLL 多半已经加载（这一行来晚了，只对打包后的程序真起作用）：录像不是当前这一版时
+                    // SelectArchive 会抛，那一行留在状态框里。
+                    string dir = Replay.SelectArchive(replayArchive, bytes);
+                    if (dir != null)
+                    {
+                        Environment.SetEnvironmentVariable(SimNative.SimDirVariable, dir);
+                        Debug.Log("BoomSquad: sim for this replay is in " + dir);
+                    }
+                    Player = new ReplayPlayer(bytes);
                     string worn = "";
                     if (Player.Replay.Worn != null)
                         for (int seat = 0; seat < Player.Replay.Worn.Length; seat++)

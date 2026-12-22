@@ -47,7 +47,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null, profile = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, archive = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null, profile = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -60,6 +60,7 @@ internal static class NetBridgeSmoke
                 case "-name": name = args[i + 1]; break;
                 case "-api": api = args[i + 1]; break;
                 case "-play-replay": playReplay = args[i + 1]; break;
+                case "-archive": archive = args[i + 1]; break;
                 case "-seek-check": seekCheck = args[i + 1]; break;
                 case "-hats": hats = args[i + 1]; break;
                 case "-hotseat": hotSeat = args[i + 1]; break;
@@ -133,6 +134,14 @@ internal static class NetBridgeSmoke
             {
                 Console.Error.WriteLine("netsmoke: -seek-check wants 0 or 1, got \"" + seekCheck + "\"");
                 return 2;
+            }
+            // 版本归档：按录像头部的 SIM_VERSION 挑 `<archive>/v<N>/`，把那个目录交给 SimNative。这一行是进程里
+            // 第一次碰 SimNative 之前做的（SelectArchive 自己不 P/Invoke），不然搜索路径已经定下了。
+            string dir = Replay.SelectArchive(archive, System.IO.File.ReadAllBytes(playReplay));
+            if (dir != null)
+            {
+                Environment.SetEnvironmentVariable(SimNative.SimDirVariable, dir);
+                Console.WriteLine("client   replay-archive  " + dir);
             }
             return PlayReplay(playReplay, seekCheck == "1");
         }

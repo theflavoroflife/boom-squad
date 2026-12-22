@@ -107,6 +107,22 @@ namespace BoomSquad
         internal const string Library = "sim_ffi";
         internal const CallingConvention Convention = CallingConvention.Cdecl;
 
+        // 版本归档（OVERVIEW §16.1）在 Unity 这一侧：`DllImport("sim_ffi")` 是编译期绑死的名字，运行时换不了，
+        // 但 Windows 找 DLL 的目录可以换。环境变量 `BOOM_SQUAD_SIM_DIR` 指向一个"一个版本一个目录"的归档里的
+        // 某一版（`<归档>/v<N>/sim_ffi.dll`），设了就先把搜索路径带过去，之后 46 个 P/Invoke 都从那里加载。
+        // 没设就是原样：exe 旁边（编辑器里是 `Assets/Plugins/x86_64/`）。`Replay.AbiVersion` 挑目录。
+        internal const string SimDirVariable = "BOOM_SQUAD_SIM_DIR";
+
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetDllDirectory(string path);
+
+        static SimNative()
+        {
+            string dir = Environment.GetEnvironmentVariable(SimDirVariable);
+            if (!string.IsNullOrEmpty(dir) && SetDllDirectory(dir))
+                Console.WriteLine("client   simdir  " + dir);
+        }
+
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_version();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_state_size();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_scratch_size();

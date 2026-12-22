@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"gitlab.papegames.com/xingyin/boom-squad/svc/pgschema"
+	"gitlab.papegames.com/xingyin/boom-squad/worms"
 	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
 )
 
@@ -1527,4 +1528,52 @@ func nativeSim(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dll
+}
+
+// 版本归档（OVERVIEW §16.1）在 Unity 这一侧：`DllImport("sim_ffi")` 是编译期绑死的名字，运行时换不了 ——
+// 但 Windows 找 DLL 的目录可以换：`SimNative` 的静态构造读 `BOOM_SQUAD_SIM_DIR`，设了就先 `SetDllDirectory`
+// 指过去，之后 P/Invoke 从那里找 `sim_ffi.dll`。归档于是是"一个版本一个目录、文件名不变"：
+// `<DIR>/v<N>/sim_ffi.dll`，N 是录像头部偏移 8 的 `SIM_VERSION`（`Replay.AbiVersion`）。
+//
+// 这一条钉的是机制本身：exe 旁边**没有** DLL、只有归档目录里有 —— 设了环境变量那一局照样打到收场
+// （`SetDllDirectory` 真把搜索路径带过去了）；不设就是加载失败（对照）。今天归档里只有当前这一个版本，
+// "旧版放旧录像"要等下一次升版本。
+func TestCSharpLoadsTheSimFromTheArchiveDir(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	// 归档布局：一个版本一个目录。版本号问 wasm 那边（`worms.SimVersion` 和 DLL 的 `sim_version()` 是同一个数）。
+	archive := filepath.Join(t.TempDir(), "v"+strconv.Itoa(worms.SimVersion))
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "sim_ffi.dll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archive, "sim_ffi.dll"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(filepath.Dir(exe), "sim_ffi.dll")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 对照：exe 旁边没有 DLL、也没指归档 → 加不起来（`DllNotFoundException`，退出码非零）。
+	if out, err := exec.Command(exe, "-hotseat-bot", "7").CombinedOutput(); err == nil {
+		t.Fatalf("the smoke ran without a DLL next to the exe and without BOOM_SQUAD_SIM_DIR:\n%s", out)
+	}
+
+	cmd := exec.Command(exe, "-hotseat-bot", "7")
+	cmd.Env = append(os.Environ(), "BOOM_SQUAD_SIM_DIR="+archive)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -hotseat-bot 7 with BOOM_SQUAD_SIM_DIR=%s: %v\n%s", archive, err, out)
+	}
+	if !regexp.MustCompile(`client\s+botseat\s+done seed=7 ticks=\d+ frames=\d+ hash=0x[0-9a-f]{16}`).Match(out) {
+		t.Fatalf("the bot-seat smoke did not finish from the archived DLL:\n%s", out)
+	}
+	if !strings.Contains(string(out), "client   simdir  "+archive) {
+		t.Fatalf("the smoke did not say which directory it took the sim from:\n%s", out)
+	}
 }

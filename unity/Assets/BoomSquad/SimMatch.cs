@@ -6,7 +6,7 @@ namespace BoomSquad
     // Call from the owning game thread. This class keeps State opaque.
     public sealed class SimMatch : IDisposable
     {
-        private const uint SupportedVersion = 3;
+        internal const uint SupportedVersion = 3;
         private const int EventHeaderSize = 8; // u32 length, u32 dropped
         private static readonly int HeaderSize = Marshal.SizeOf<RenderHeader>();
         private static readonly int WormSize = Marshal.SizeOf<WormView>();

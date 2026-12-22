@@ -11,6 +11,7 @@ namespace BoomSquad
     public sealed class Replay
     {
         public const int FormatOffset = 4;         // u16：2 = 末尾带内容，3 = 内容之后还有一块"戴着什么"
+        public const int AbiVersionOffset = 8;     // u32：录它时那个 sim 的 SIM_VERSION（版本归档按它挑 DLL，见 SelectArchive）
         public const ushort FormatWithContent = 2;
         public const ushort FormatWithWorn = 3;
         public const int WornLenOffset = 96;       // u16：版本 3 里"戴着什么"那一块的长度
@@ -26,6 +27,40 @@ namespace BoomSquad
         public byte[] Content;      // null = 这一局用的是 sim 的默认内容
         public string[][] Worn;     // 版本 3：每个席位开局那刻戴着的装饰物 id（没戴的席位是空数组）；null = 版本 1 / 2
         public SimInput[] Inputs;   // 按 tick 非降序
+
+        // 录它时那个 sim 的 `SIM_VERSION`。**不碰 `SimNative`**（不 P/Invoke）：这个数要在 DLL 加载**之前**读到，
+        // 否则 `SimNative` 的静态构造已经跑过、搜索路径已经定下了。只看前 12 个字节。
+        public static uint PeekAbiVersion(byte[] file)
+        {
+            if (file == null || file.Length < AbiVersionOffset + 4)
+                throw new WireException("the recording is " + (file == null ? 0 : file.Length) + " bytes, the abi_version alone needs " + (AbiVersionOffset + 4));
+            if (file[0] != 'W' || file[1] != 'R' || file[2] != 'P' || file[3] != 'L')
+                throw new WireException("the recording does not start with WRPL");
+            return BitConverter.ToUInt32(file, AbiVersionOffset);
+        }
+
+        // 版本归档（OVERVIEW §16.1）在 Unity 这一侧：归档是"一个版本一个目录"，`archiveRoot/v<N>/sim_ffi.dll`，
+        // N 就是 `PeekAbiVersion`。挑中之后把那个目录交给 `SimNative`（它读 `BOOM_SQUAD_SIM_DIR` 再
+        // `SetDllDirectory`），**必须在第一次碰 `SimNative` 之前调**。没有那个目录、而录像就是当前这一版，
+        // 返回 null（用 exe 旁边 / Plugins 里那份）；没有又是别的版本，抛 —— 不拿新版物理跑旧版输入。
+        // Unity 编辑器里进程起来时环境变量就定下了，所以编辑器里只能放当前版本（归档那一支是给打包后的
+        // 独立程序和冒烟用的）；那里 `archiveRoot` 填空字符串就等于只走退回那一路。
+        public static string SelectArchive(string archiveRoot, byte[] file)
+        {
+            uint abi = PeekAbiVersion(file);
+            if (string.IsNullOrEmpty(archiveRoot))
+            {
+                if (abi != SimMatch.SupportedVersion)
+                    throw new WireException("the recording was made by sim " + abi + ", this build is sim " + SimMatch.SupportedVersion + " and no archive is configured");
+                return null;
+            }
+            string dir = System.IO.Path.Combine(archiveRoot, "v" + abi);
+            if (System.IO.File.Exists(System.IO.Path.Combine(dir, "sim_ffi.dll")))
+                return dir;
+            if (abi == SimMatch.SupportedVersion)
+                return null;
+            throw new WireException("the recording was made by sim " + abi + " and the archive has no " + dir + "; archive that DLL before bumping SIM_VERSION");
+        }
 
         public static Replay Parse(byte[] file)
         {
