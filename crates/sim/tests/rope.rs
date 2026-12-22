@@ -400,6 +400,44 @@ fn a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length() {
     let _ = lowest;
 }
 
+/// 荡的时候绳不伸：每一步把"正在把绳拉长"的那部分速度（`v·n > 0`）去掉。位置每一步
+/// 都被拉回弧上，所以任何"绳长"判据都看不见这一句有没有做（变异 R6 原本全绿）。
+/// 看得见的只有速度：弧上每一刻，速度沿绳向外的分量最多是这一 tick 新加的重力，
+/// 不会 tick 复一 tick 地堆起来。
+#[test]
+fn a_swing_keeps_no_speed_that_stretches_the_rope() {
+    let mut h = scene();
+    add_ceiling(&mut h);
+    throw_rope(&mut h, 768, 65_535);
+    h.step(&[InputFrame::walk(0, 0, -1)]);
+    let anchor = h.st.rope_anchor;
+    let half = Vec2::new(Fx::ZERO, Fx::from_int(WORM_H / 2));
+    let g = h.st.gravity;
+    let mut worst = Fx::ZERO;
+    let mut on_rope = 0;
+    for _ in 0..90 {
+        h.step(&[]);
+        let w = &h.st.worms[0];
+        if w.flying != FLY_ROPE {
+            break;
+        }
+        on_rope += 1;
+        let off = (w.fly_pos - half) - anchor;
+        let d = sim::isqrt::hypot_fx(off.x, off.y);
+        let n = Vec2::new(off.x / d, off.y / d);
+        let outward = w.fly_vel.x * n.x + w.fly_vel.y * n.y;
+        worst = worst.max(outward);
+    }
+    // 正常是每 tick 新加的那一点重力（量到 334，重力 9830 = 0.15 像素）；不去掉的话堆到 524,606（8 像素）。
+    assert!(on_rope >= 30, "只荡了 {on_rope} tick，没量到什么");
+    assert!(
+        worst <= Fx::from_bits(g.to_bits() / 4),
+        "荡着的时候速度沿绳向外堆到了 {}（每 tick 重力 {}）：拉长绳的那部分没去掉",
+        worst.to_bits(),
+        g.to_bits()
+    );
+}
+
 /// 按哪边就往哪边荡。
 #[test]
 fn the_swing_goes_the_way_the_key_points() {

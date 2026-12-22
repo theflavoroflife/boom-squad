@@ -8,8 +8,9 @@
 
 1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这两刀验证债（都不改任何着法、
    不改物理；本机 `cargo fmt --check` + `clippy` 零警告 + 相关测试全过）：**绳索第二版的变异验证**（`e482145`）——
-   `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；R6（`swing` 里去掉
-   径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
+   `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；~~R6（`swing` 里去掉
+   径向分量那一句）全绿、没闸抓住~~（位置每 tick 被 `d > len` 拉回弧上，只有速度才看得见；2026-12-22 补了
+   `a_swing_keeps_no_speed_that_stretches_the_rope`，量速度沿绳向外的分量：正常 334、变异 524,606，R1–R11 现在全红）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
@@ -31,7 +32,8 @@
    `bot-match --rope --foe-rope on --seeds 64` 数出来的（128 局里 60 局甩过绳）。换成第 42 条那张图
    （`0xa17e0003`）试过：红在"c0 没选绳"上，和第 42 条注释里写的一致。本机 47 条全过。CI 第 162 次
    （`1840b14`，第 46 条）/ 第 163 次（`58b5e78`，第 47 条）：都是 6 格全绿、macOS 排队取消
-   （第 24 条；153 / 161 / 162 / 163 / 164 五次，都没重跑）。第 166 次（`c6bd9f3`，`-fetch-replay -play`）全绿。
+   （第 24 条；153 / 161 / 162 / 163 / 164 五次，都没重跑）。第 166 次（`c6bd9f3`，`-fetch-replay -play`）全绿；第 167 次（`d65feae`，文档）macOS 排队取消（第六次）；
+   第 168 次（`52014d8`，`-at`）全绿，macOS 这一列也跑了。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到
@@ -3483,8 +3485,8 @@ TDD：`tests/rope.rs` 新增 6 条（现在 14 条），松手、荡、松开方
 先红后绿；"伤到的爆炸断绳"是对已有分支的刻画，一写就绿。写文档时发现这一刀自己的一个
 bug：爆炸循环里"清钩点"放在了"伤没伤到"之前，擦个边的爆炸等于松手（今天没有武器能在虫子
 挂着的时候炸到它，是给将来的地雷之类留的），补了那两条测试再改。**2026-12-21 补：**
-`scripts/rope-mutations.sh`（R1–R11）10 红 1 绿 —— R6（去掉径向分量那一句）没闸抓住，原因见
-「欠下的验证」；为此加的 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`
+`scripts/rope-mutations.sh`（R1–R11）10 红 1 绿 —— R6（去掉径向分量那一句）没闸抓住（2026-12-22 补了
+`a_swing_keeps_no_speed_that_stretches_the_rope`，现在 11 条全红，见「欠下的验证」）；为此加的 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`
 （现在 15 条）抓 R2 / R3。这一刀（`e482145`）在本机验证了：`cargo test -p sim --test rope` 15 过、
 `cargo fmt --all --check`、`clippy -p sim --all-targets` 零警告；整张闸表没有为它重跑（不改物理）。再前面是
 **`driver::reach` 的变异验证**（`d03e6aa`，2026-12-22）：`scripts/bot-mutations.sh` 多了 M38–M40（三问的顺序、
@@ -3647,8 +3649,8 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   没有重跑；对手是人时没有量。
 - 绳索第二版（2026-12-15，荡、松手；清单在 `README.md`「绳索（第二版）→ 待验证」）：
   ~~`tests/rope.rs` 的 14 条没有做变异验证~~ ✅ 2026-12-21：`scripts/rope-mutations.sh` R1–R11，10 条红，
-  R6（径向分量那一句）全绿、没闸抓住（位置被 `d > len` 拉回弧上，只有速度才看得见；补的
-  `a_swing_drops_the_pulling_speed…` 抓住了 R2 / R3）；golden 剧本里那根绳不荡、不松手（**加不了**：
+  ~~R6（径向分量那一句）全绿、没闸抓住~~（2026-12-22 补 `a_swing_keeps_no_speed_that_stretches_the_rope`：
+  荡的每一刻 `v·n` 正常 ≤ 334、变异下 524,606，阈值取重力的 1/4；R1–R11 现在全红）；golden 剧本里那根绳不荡、不松手（**加不了**：
   那一段在 Settling 阶段，方向键不被接受），**wasm 那两列
   一次都没跑过 `Worm::swing`**；`rope_pump = 0.04` 是占位手感值，没有在 sim-dev 的窗口里
   荡过一次（窗口里不需要新按键：挂着时按住 ← / → 是荡，再按一次空格是松手）；~~bot 还不会
