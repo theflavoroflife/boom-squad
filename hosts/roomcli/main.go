@@ -199,6 +199,7 @@ func main() {
 	replayOut := flag.String("o", "", "where -fetch-replay writes the file (default <battle>.wrpl)")
 	play := flag.Bool("play", false,
 		"with -fetch-replay: after saving the file, play it like -replay would (-archive and -expect apply)")
+	at := flag.Int("at", -1, "with -replay: stop at this tick and print the hash there instead of playing to the end")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
 
@@ -267,6 +268,24 @@ func main() {
 		}
 	}
 
+	if *replay != "" && *at >= 0 {
+		// 停在哪一刻只看头部 20 个字节（@16 是 tick_count）：超范围的在装 wasm 之前就拒。
+		head := make([]byte, 20)
+		var rerr error
+		if f, oerr := os.Open(*replay); oerr == nil {
+			_, rerr = io.ReadFull(f, head)
+			f.Close()
+		} else {
+			rerr = oerr
+		}
+		if rerr != nil {
+			die("%s: %v", *replay, rerr)
+		}
+		if uint32(*at) > binary.LittleEndian.Uint32(head[16:]) {
+			die("-at %d is beyond the recording's %d ticks", *at, binary.LittleEndian.Uint32(head[16:]))
+		}
+	}
+
 	ctx := context.Background()
 	var mod *simhost.Module
 	// 版本归档（§16.1）：放录像时按录像头部写的 `abi_version` 挑 wasm —— 归档里有那一份就用它，
@@ -305,7 +324,7 @@ func main() {
 	sizes := mod.Sizes()
 
 	if *replay != "" {
-		playReplay(in, sizes, *replay, *expect)
+		playReplay(in, sizes, *replay, *expect, *at)
 		return
 	}
 
@@ -1136,7 +1155,7 @@ func replayWorn(worn [][]string) {
 //
 // 同进程里放的话，它证明不了"录像是自足的" —— 上一局留在实例里的字节
 // 可能正好补上了录像里缺的东西。
-func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string) {
+func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string, at int) {
 	file, err := os.ReadFile(path)
 	if err != nil {
 		die("cannot read %s: %v", path, err)
@@ -1149,6 +1168,19 @@ func playReplay(in *simhost.Instance, sizes simhost.Sizes, path, expect string) 
 		die("%s: %v", path, err)
 	}
 	n := uint32(len(body) / worms.InputFrameBytes)
+
+	if at >= 0 {
+		// 停在第 N tick：同一条 drive，只是 until 不同。不比头部的期望哈希 —— 那是终局的。
+		code, a, b := in.ReplayOpen(hdr, body, content)
+		if code < 0 {
+			fmt.Printf("replay   FAIL  %s  %s (%#016x vs %#016x)\n", path, in.ReplayErrorName(code), a, b)
+			os.Exit(1)
+		}
+		stopped := in.ReplayDriveUntil(body, uint32(at))
+		fmt.Printf("replay   stopped at tick %d  hash=%#016x  (%s, %d frames)\n", stopped, in.Hash(), path, n)
+		replayWorn(worn)
+		return
+	}
 
 	code, got, exp := in.ReplayRun(hdr, body, content)
 	if code < 0 {

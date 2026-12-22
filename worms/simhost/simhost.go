@@ -782,6 +782,43 @@ func (in *Instance) ReplayRun(hdr, frames, content []byte) (int32, uint64, uint6
 	return code, binary.LittleEndian.Uint64(pair), binary.LittleEndian.Uint64(pair[8:])
 }
 
+// ReplayOpen 只做回放的第一步：校验开局契约、把 state 摆到 tick 0，不推进。
+// 之后由 ReplayDriveUntil 按调用方的时钟推进（"停在第 N tick"的排查工具、可见播放器）。
+// 返回值和 ReplayRun 同一套。调用前先 FillScratch（和 ReplayRun 一样：一份录像要能在脏实例上放）。
+func (in *Instance) ReplayOpen(hdr, frames, content []byte) (int32, uint64, uint64) {
+	if uint32(len(hdr)) != in.l.rpHdrLen {
+		panic(fmt.Sprintf("simhost: the replay header is %d bytes, sim says %d", len(hdr), in.l.rpHdrLen))
+	}
+	n := uint32(len(frames)) / in.sizes.InputFrame
+	in.ensureReplay(n)
+	in.FillScratch()
+	in.write(in.l.rpHdr, hdr)
+	if n > 0 {
+		in.write(in.l.rpFrames, frames)
+	}
+	fn := "sim_replay_open_with_content"
+	args := []uint64{uint64(in.l.rpHdr), uint64(in.l.rpFrames), uint64(n), 0}
+	if len(content) != 0 {
+		if uint32(len(content)) != in.sizes.Content {
+			panic(fmt.Sprintf("simhost: the replay content is %d bytes, sim says %d", len(content), in.sizes.Content))
+		}
+		in.write(in.l.content, content)
+		args[3] = uint64(in.l.content)
+	}
+	args = append(args, uint64(in.l.state), uint64(in.l.rpHash))
+	code := in.i32(fn, args...)
+	pair := in.read(in.l.rpHash, 16)
+	return code, binary.LittleEndian.Uint64(pair), binary.LittleEndian.Uint64(pair[8:])
+}
+
+// ReplayDriveUntil 从 state.tick 推进到 until，返回停下时的 tick。要先把 hdr / frames 写进缓冲
+// （ReplayOpen 做了）并且 ReplayOpen 返回过 0。u32::MAX 表示空指针。
+func (in *Instance) ReplayDriveUntil(frames []byte, until uint32) uint32 {
+	n := uint32(len(frames)) / in.sizes.InputFrame
+	return uint32(in.i32("sim_replay_drive_until", uint64(in.l.rpFrames), uint64(n), uint64(until),
+		uint64(in.l.state), uint64(in.l.scratch), uint64(in.l.events)))
+}
+
 // ReplayErrorName 把一个负返回码变成人话。**向 sim 问**，不在宿主侧存表。
 func (in *Instance) ReplayErrorName(code int32) string {
 	if code >= 0 {

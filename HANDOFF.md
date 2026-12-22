@@ -11,6 +11,13 @@
    `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；R6（`swing` 里去掉
    径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
+   **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
+   （不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的）。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，
+   第一个对不上的 N 就是出事的那一拍。wasm 那头新开 `sim_replay_open_with_content`（`open_checked`）和
+   `sim_replay_drive_until`（和整局回放 / golden / 重连同一条 `sim::replay::drive`，只是 `until` 不同）；
+   `simhost` 包一层 `ReplayOpen` / `ReplayDriveUntil`。`-at` 超范围在装 wasm **之前**拒（只读头部 20 字节）。
+   闸 `TestReplayStopsAtAGivenTick`（0 / 500 / 1000 = golden 整局 / 1001 拒）；去掉 drive 那一句试过，红在 `stopped at tick 0`。
+   真录像（本机 roomd 录的 1,988 tick 一局）：`-at 1988` = 整局哈希 `0xa9b8a927f508618b`，`-at 0` / `500` 各不同，`1989` 拒。
    **`roomcli -fetch-replay … -play`**（2026-12-22）：取了录像接着放（和 `sim-dev --fetch-replay` 对齐；以前到落盘就退出）。
    落盘那个文件交给 `-replay` 那条路，`-archive` / `-expect` 照样可用。闸 `TestFetchReplayPlays`：gate / apid 都是 `httptest`
    替身，放的是新进仓库的 `hosts/roomcli/testdata/golden.wrpl`（528 字节，golden 那一局，`0xfafc2545691994d2`）；去掉交接
@@ -21,7 +28,7 @@
    `bot-match --rope --foe-rope on --seeds 64` 数出来的（128 局里 60 局甩过绳）。换成第 42 条那张图
    （`0xa17e0003`）试过：红在"c0 没选绳"上，和第 42 条注释里写的一致。本机 47 条全过。CI 第 162 次
    （`1840b14`，第 46 条）/ 第 163 次（`58b5e78`，第 47 条）：都是 6 格全绿、macOS 排队取消
-   （第 24 条；153 / 161 / 162 / 163 连续四次，都没重跑）。第 164 次（`db1cd9b`，`pick-map.sh`）等结果。
+   （第 24 条；153 / 161 / 162 / 163 / 164 五次，都没重跑）。第 166 次（`c6bd9f3`，`-fetch-replay -play`）全绿。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到
@@ -3975,7 +3982,7 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
   ~~`-reconcile-abort` 要不要默认开~~ ✅ 用户定了：默认关（见 §5）。
-- **matchd 按地图 / 模式选内容**：`-map-seed` 和 `-rules` 现在可以一起指定，适用于同一撮合器的所有房间。
+- ~~**matchd 按地图 / 模式选内容**~~ ✅：`-map-seed random -map-kinds 0,1` 每局换图、按种类挑；`-map-seed <hex>` 和 `-rules` 一起指定则适用于同一撮合器的所有房间。
 - ~~**把戴着的装饰物带进房间**~~ ✅（2026-12-21，`48e2302`：拉的模式，`GET /v1/battle/roster`，三个客户端都能拿到名册，见 §5）。
   (a) ~~**录像里带上每个席位开局戴的**~~ ✅（2026-12-21，`4a7fbb1`：容器版本 3，三家读者都认，见 §5）。接着的一刀：
   (b) ~~**Unity 场景里按 `RosterSeat.Worn` 给对手的虫子戴装饰物**~~ ✅ 第一版（2026-12-21，`2161a21`：几何体不是贴图，

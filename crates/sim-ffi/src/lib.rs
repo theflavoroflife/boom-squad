@@ -1117,6 +1117,86 @@ pub unsafe extern "C" fn sim_replay_run_with_content(
     code
 }
 
+/// 只做回放的第一步：校验开局契约、按头部把 `state` 摆到 tick 0。**不推进**。
+///
+/// 配合 [`sim_replay_drive_until`]：可见播放器 / "停在第 N tick"的排查工具从 tick 0 开始，
+/// 再按自己的时钟推进。两者之间 `state` 必须不被别人碰。
+///
+/// 返回值和 [`sim_replay_run_with_content`] 同一套（`OK` 或 `-(kind as i32)`，
+/// `out_hash[0]` / `[1]` 在内容 / 地图指纹不对时分别写声明的和实际的）。
+///
+/// # Safety
+/// 同 [`sim_replay_run_with_content`]；`out_hash` 要么空、要么指向 16 个可写字节。
+#[no_mangle]
+pub unsafe extern "C" fn sim_replay_open_with_content(
+    hdr: *const ReplayHeader,
+    frames: *const InputFrame,
+    n: u32,
+    content: *const u8,
+    state: *mut u8,
+    out_hash: *mut u64,
+) -> i32 {
+    if hdr.is_null() || state.is_null() {
+        return ERR_NULL;
+    }
+    let f: &[InputFrame] = if n == 0 || frames.is_null() {
+        &[]
+    } else {
+        core::slice::from_raw_parts(frames, n as usize)
+    };
+    let s = &mut *(state as *mut State);
+    let content: Option<Content> = (!content.is_null()).then(|| {
+        bytemuck::pod_read_unaligned(core::slice::from_raw_parts(
+            content,
+            core::mem::size_of::<Content>(),
+        ))
+    });
+    match sim::replay::open_checked(&*hdr, f, content.as_ref(), s) {
+        Ok(()) => OK,
+        Err(e) => {
+            if !out_hash.is_null() {
+                let dst = core::slice::from_raw_parts_mut(out_hash, 2);
+                dst[0] = e.expected;
+                dst[1] = e.found;
+            }
+            -(e.kind as i32)
+        }
+    }
+}
+
+/// 回放的第二步：从 `state.tick` 一直推进到 `until`（不越过录像里的总 tick 数也不校验 ——
+/// 那是 [`sim_replay_open_with_content`] 已经做过的），返回停下时的 tick。
+///
+/// 这是整局回放、`golden` 的驱动和 rejoin 共用的那一个 [`sim::replay::drive`]：停在第 N tick
+/// 和放到底的差别只是 `until`，所以"-at 等于总 tick 数"必须和整局放出来同一个哈希。
+///
+/// # Safety
+/// 见模块头的契约。`state` / `scratch` / `events` 是三块缓冲；`state` 必须是
+/// [`sim_replay_open_with_content`] 摆好的那一个。
+#[no_mangle]
+pub unsafe extern "C" fn sim_replay_drive_until(
+    frames: *const InputFrame,
+    n: u32,
+    until: u32,
+    state: *mut u8,
+    scratch: *mut u8,
+    events: *mut u8,
+) -> u32 {
+    if state.is_null() || scratch.is_null() || events.is_null() {
+        return u32::MAX;
+    }
+    let f: &[InputFrame] = if n == 0 || frames.is_null() {
+        &[]
+    } else {
+        core::slice::from_raw_parts(frames, n as usize)
+    };
+    let s = &mut *(state as *mut State);
+    let scr = &mut *(scratch as *mut Scratch);
+    let ev = &mut *(events as *mut EventSink);
+    sim::replay::drive(s, scr, ev, f, until);
+    s.tick
+}
+
 /// 一个拒绝原因的名字，ASCII。写进 `out`，返回写了几个字节；
 /// `kind` 非法或缓冲太小返回 `0`。
 ///

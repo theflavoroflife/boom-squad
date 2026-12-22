@@ -1,0 +1,69 @@
+package main
+
+import (
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"gitlab.papegames.com/xingyin/boom-squad/worms/simhost"
+)
+
+// `roomcli -replay FILE -at N`：只放到第 N tick 就停，打出那一刻的 `hash_state`。
+// 分叉排查的第一个问题是"到哪个 tick 两边还不一样"，整局放到底比对回答不了它。
+//
+// 两件事：停下的 tick 是 N（不是放到底）；`-at` 等于总 tick 数时哈希和整局放的相同
+// （同一条 `drive`，只是 `until` 不同）。
+func TestReplayStopsAtAGivenTick(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "roomcli.exe")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build roomcli: %v\n%s", err, out)
+	}
+	run := func(args ...string) string {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = t.TempDir()
+		cmd.Args = append(cmd.Args, "-wasm", simhost.DefaultWasmPath())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("roomcli %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	file, err := filepath.Abs(filepath.Join("testdata", "golden.wrpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := regexp.MustCompile(`hash=(0x[0-9a-f]{16})`).FindStringSubmatch(run("-replay", file, "-expect", ""))
+	if full == nil {
+		t.Fatal("the whole-recording replay did not print its hash")
+	}
+
+	for _, at := range []string{"0", "500", "1000"} {
+		report := run("-replay", file, "-at", at)
+		m := regexp.MustCompile(`replay\s+stopped at tick (\d+)  hash=(0x[0-9a-f]{16})`).FindStringSubmatch(report)
+		if m == nil {
+			t.Fatalf("-at %s: no stopped line:\n%s", at, report)
+		}
+		if m[1] != at {
+			t.Fatalf("-at %s stopped at tick %s", at, m[1])
+		}
+		if strings.Contains(report, "hash  ") {
+			t.Fatalf("-at %s still printed the end-of-recording verdict:\n%s", at, report)
+		}
+		if at == "1000" && m[2] != full[1] {
+			t.Fatalf("-at 1000 hashed %s, the whole replay %s", m[2], full[1])
+		}
+		if at == "0" && m[2] == full[1] {
+			t.Fatalf("-at 0 hashed the end of the game")
+		}
+	}
+
+	// 超出总 tick 数的 -at 是参数错误，在装 wasm 之前就说。
+	cmd := exec.Command(bin, "-replay", file, "-at", "1001")
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "beyond") {
+		t.Fatalf("-at 1001 should be refused: %v\n%s", err, out)
+	}
+}
