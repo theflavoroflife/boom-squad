@@ -3145,7 +3145,7 @@ C# 桥那一条已经补上：2026-12-14 推送之后，GitHub Actions 的 Windo
   看不见它，只有速度（能量）才看得见，而现有测试没有量速度随时间的那一条。写 R6 时顺带补了一条
   `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（按下那一 tick 清掉拉着的速度、
   受重力、绳不伸；现在 15 条）。第一版那几条路（拉的速度、绳上不受重力、撞停后落地伤害从停处算、一回合一次）
-  同一天也有了 V1–V4，四条全红。golden 场景里那根绳不荡、不松手（**没法加**：剧本那一段处在
+  同一天也有了 V1–V4，四条全红；V5（钩住了不发 `RopeAttached`）同日补上，`golden_covers_the_rope` 红。golden 场景里那根绳不荡、不松手（**没法加**：剧本那一段处在
   Settling 阶段，方向键不被接受，`turn.walk` 一直是 0），**wasm 那两列一次都没跑过 `Worm::swing`**
 - ~~bot 还不会荡、不会松手~~ ✅ 2026-12-16 会了（见上面「绳索（默认关）」里的「荡 + 松手」）。
   **wasm 那两列跑没跑过 `Worm::swing` 仍然没有看**：第 42 条（wasm + `bot-seat --rope`）数的是

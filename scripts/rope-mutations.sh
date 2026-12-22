@@ -94,6 +94,8 @@ run "$STEP" "R11 擦个边也断绳（没伤到也算）" \
 	's/if dmg > 0 && s\.worms\[i\]\.flying == FLY_ROPE \{/if s.worms[i].flying == FLY_ROPE {/'
 
 # ── 第一版：拉、停、一回合一次 ─────────────────────────────────────
+run_v1 "$STEP" "V5 钩住了不发事件（RopeAttached 不 push）" \
+	's/out\.push\(Event::new\(EventKind::RopeAttached, slot, pos, d as i32\)\);/let _ = (slot, pos, d);/'
 run_v1 "$WORM" "V1 拉的速度是 0（rope_speed 不乘）" \
 	's/r\.rope_speed\.mul_int\(dx\)\.div_int\(d\),\r?\n(\s+)r\.rope_speed\.mul_int\(dy\)/Fx::ZERO,\n$1r.rope_speed.mul_int(dy)/'
 run_v1 "$WORM" "V2 绳上受重力（fly 里去掉那个例外）" \
