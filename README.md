@@ -368,12 +368,17 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
    `DllImport("sim_ffi")` 按这个名字找；这个目录不进仓库）。Rust 不在 PATH 上时脚本按
    `C:\Rust` 找。
 2. **建工程**：Unity Hub → New Project → 位置选 `G:\Game`、名字 `unity`（`Assets/BoomSquad/` 已经
-   在里面，Unity 会编译那 18 个脚本）。**第一次编译大概率有红字** —— 这些脚本只用 Roslyn
+   在里面，Unity 会编译那 18 个运行时脚本，`Editor/` 下的那个只在编辑器里编）。**第一次编译大概率有红字** —— 这些脚本只用 Roslyn
    `csc` 加一个手写的 `UnityEngine` 替身编过，没在真编辑器里编过；把 Console 里的红字贴出来。
-3. **建场景**：新建场景，建一个空物体挂 `BoomSquadRunner`，勾上 `hotSeat`，按 Play。默认对手是原生库里的
-   bot（`hotSeatOpponentBot` 勾着；两个人打就改勾 `hotSeatTwoHumans`）。键位：← → 走、↑ ↓ 瞄准（Shift ×8）、
+3. **打开场景、按 Play**：`Assets/BoomSquad/Scenes/HotSeat.unity` 已经在仓库里（2026-12-22 起）——
+   一台正交相机 + 一个挂着 `BoomSquadRunner` 的物体，`hotSeat` 勾着、对手是原生库里的 bot
+   （`hotSeatOpponentBot` 勾着；两个人打就改勾 `hotSeatTwoHumans`）。键位：← → 走、↑ ↓ 瞄准（Shift ×8）、
    X / Z 力度、1–9 选武器、J 跳、B 后空翻、空格开火 / 甩绳 / 松手、Enter 结束回合，Tab 商店、P 个人页。
    联机那几项（`GatePanel` / `OnlineSession`）要先有跑着的 `apid` / `matchd`。
+   场景文件是手写的 YAML，想用编辑器重新生成一份：菜单 **Boom Squad → Make hot-seat scene**
+   （`Editor/HotSeatScene.cs`，只在编辑器里编译）。场景里绑脚本靠 `BoomSquadRunner.cs.meta` 里的
+   guid，这个文件和场景一起进仓库，别删；`TestHotSeatSceneIsPlayable` 守着这两样对得上、场景里填的每个
+   字段都是 runner 上真的 `[SerializeField]`。
 
 ### Unity 客户端联机：`RoomClient`（2026-12-21 起）
 
