@@ -17,7 +17,9 @@
    第一个对不上的 N 就是出事的那一拍。wasm 那头新开 `sim_replay_open_with_content`（`open_checked`）和
    `sim_replay_drive_until`（和整局回放 / golden / 重连同一条 `sim::replay::drive`，只是 `until` 不同）；
    `simhost` 包一层 `ReplayOpen` / `ReplayDriveUntil`。`-at` 超范围在装 wasm **之前**拒（只读头部 20 字节）。
-   闸 `TestReplayStopsAtAGivenTick`（0 / 500 / 1000 = golden 整局 / 1001 拒）；去掉 drive 那一句试过，红在 `stopped at tick 0`。
+   闸 `TestReplayStopsAtAGivenTick`（0 / 500 / 1000 = golden 整局 / 1001 拒 / 头部 `content_hash` 翻一位要 FAIL 退 1）；
+   变异三条红：去掉 drive（`stopped at tick 0`）、`drive` 多走一 tick（`stopped at tick 1`）、`open_checked` 的拒绝改成放行
+   （最后这条原本全绿，补了 `content_hash` 那一段才红）。
    真录像（本机 roomd 录的 1,988 tick 一局）：`-at 1988` = 整局哈希 `0xa9b8a927f508618b`，`-at 0` / `500` 各不同，`1989` 拒。
    **`roomcli -fetch-replay … -play`**（2026-12-22）：取了录像接着放（和 `sim-dev --fetch-replay` 对齐；以前到落盘就退出）。
    落盘那个文件交给 `-replay` 那条路，`-archive` / `-expect` 照样可用。闸 `TestFetchReplayPlays`：gate / apid 都是 `httptest`

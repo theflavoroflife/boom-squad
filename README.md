@@ -2702,7 +2702,9 @@ Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）�
 闸 `TestReplayStopsAtAGivenTick`：`-at 0` / `500` / `1000`（= golden 整局的哈希）/ `1001`（拒）；`-at 0` 每队血量
 满（100 × 只数）、`-at 500` 总血比开局少（把"活着的"筛反了试过，红在 team 2 starts with 0 hp）。wasm 那头新开了两个口：
 `sim_replay_open_with_content`（`open_checked`：验证 + 放到 tick 0）和 `sim_replay_drive_until`（和整局回放、golden、重连同一条
-`sim::replay::drive`，只是 `until` 不同）。
+`sim::replay::drive`，只是 `until` 不同）。变异两条都红：`drive` 多走一 tick（`-at 0 stopped at tick 1`）；`open_checked` 的拒绝
+改成放行（新加的"头部 `content_hash` 翻一位、`-at 0` 要 FAIL 退 1"那一段 —— 这条变异原本全绿，`ReplayOpen` 的失败路径没有闸）。
+`drive` 只认 `until`、不在录像末尾停，越界是调用方的事（roomcli 先查 `at ≤ tick_count`）；把 `until` 换成 `u32::MAX` 那条变异是挂死，不算。
 窗口版是 `sim-dev --fetch-replay BATTLE --name alice [-o FILE]`（下面「开发窗口里拿一局的录像回来看」）：
 同样登录、拿字节、落盘，然后直接像 `--replay` 那样打开。
 录像目录的留量：matchd / battled 的 `-record-keep 72h`（要和 `-record-dir` 一起给；默认 0 = 不删）：进程起来先扫一遍、

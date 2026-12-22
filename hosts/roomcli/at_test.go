@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -94,5 +95,22 @@ func TestReplayStopsAtAGivenTick(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "beyond") {
 		t.Fatalf("-at 1001 should be refused: %v\n%s", err, out)
+	}
+
+	// 停在哪一刻也要先过开局的校验：头部的 content_hash（偏移 32）翻一位，-at 0 不能放、退 1。
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[32] ^= 1
+	bad := filepath.Join(t.TempDir(), "bad.wrpl")
+	if err := os.WriteFile(bad, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(bin, "-replay", bad, "-at", "0", "-wasm", simhost.DefaultWasmPath())
+	cmd.Dir = t.TempDir()
+	out, err = cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "replay   FAIL") {
+		t.Fatalf("-at 0 on a replay with a wrong content_hash should fail: %v\n%s", err, out)
 	}
 }
