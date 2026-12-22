@@ -197,10 +197,12 @@ func main() {
 	fetchReplay := flag.String("fetch-replay", "",
 		"sign in at -gate as -signin, fetch this battle's .wrpl from -api, write it to -o and exit (no match)")
 	replayOut := flag.String("o", "", "where -fetch-replay writes the file (default <battle>.wrpl)")
+	play := flag.Bool("play", false,
+		"with -fetch-replay: after saving the file, play it like -replay would (-archive and -expect apply)")
 	verbose := flag.Bool("v", false, "print every turn hash")
 	flag.Parse()
 
-	// 拿录像不打局：登录、向 apid 要、落盘，不连房间、不装 wasm。
+	// 拿录像不打局：登录、向 apid 要、落盘，不连房间；不带 -play 时也不装 wasm。
 	if *fetchReplay != "" {
 		if *signinName == "" || *matchURL != "" {
 			die("-fetch-replay needs -signin and cannot be combined with -match")
@@ -209,7 +211,19 @@ func main() {
 		if code != 0 {
 			os.Exit(code)
 		}
-		os.Exit(saveReplay(*apiURL, session, *fetchReplay, *replayOut))
+		out := *replayOut
+		if out == "" {
+			out = *fetchReplay + ".wrpl"
+		}
+		if code := saveReplay(*apiURL, session, *fetchReplay, out); code != 0 {
+			os.Exit(code)
+		}
+		if !*play {
+			return
+		}
+		// 接着放：落盘那个文件交给下面 `-replay` 那条路（同一个入口、同样的抬头和收场，
+		// `-archive` 照样按头部挑 wasm）。这一段之后 wasm 会装一次 —— 只拿录像不 `-play` 时不装。
+		*replay = out
 	}
 
 	// 排队拿到的就是 -addr / -room / -seat / -ticket 这四样（和对局号），所以它在一切

@@ -2688,9 +2688,10 @@ apid 先问库这一局里坐了谁（`BattlePlayers`）：不在任何一个席
 （`TestBattledSettlementReachesTheDatabase`）末尾也验一遍。变异
 `target/hv/mut-replay.py` 八条全红（陌生人照给、不查 id、没目录也读、不认识的局不回 404、文件名不对、少了
 Content-Disposition、econ 把"没开过"回成别的错、席位全写成 0）。
-手上取录像的命令：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE]` —— 不打局、不装 wasm，
-登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器不留录像）就把它的话
-打出来、退 2。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
+手上取录像的命令：`roomcli -signin NAME -fetch-replay BATTLE [-api http://127.0.0.1:7960] [-o FILE] [-play]` —— 不打局、
+不带 `-play` 时也不装 wasm，登录拿会话、向 apid 要、字节原样写进 FILE（默认 `BATTLE.wrpl`）；apid 不给（不是自己的局、这台机器
+不留录像）就把它的话打出来、退 2。`-play`（2026-12-22）落盘之后接着像 `-replay FILE` 那样放一遍（`-archive` / `-expect` 照样可用，
+以前要再跑一次）；闸 `TestFetchReplayPlays`（apid 和 gate 都是替身，放的是 `testdata/golden.wrpl`）。端到端测试末尾就有这一段（拿到的和 matchd 落盘的相同；`no-such-battle` 退 2）；变异
 `target/hv/mut-roomcli-replay.py` 四条全红（不带会话、拒了也当成功、拒了不说原话、只写一半）。
 窗口版是 `sim-dev --fetch-replay BATTLE --name alice [-o FILE]`（下面「开发窗口里拿一局的录像回来看」）：
 同样登录、拿字节、落盘，然后直接像 `--replay` 那样打开。

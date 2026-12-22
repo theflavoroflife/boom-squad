@@ -11,6 +11,10 @@
    `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；R6（`swing` 里去掉
    径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
+   **`roomcli -fetch-replay … -play`**（2026-12-22）：取了录像接着放（和 `sim-dev --fetch-replay` 对齐；以前到落盘就退出）。
+   落盘那个文件交给 `-replay` 那条路，`-archive` / `-expect` 照样可用。闸 `TestFetchReplayPlays`：gate / apid 都是 `httptest`
+   替身，放的是新进仓库的 `hosts/roomcli/testdata/golden.wrpl`（528 字节，golden 那一局，`0xfafc2545691994d2`）；去掉交接
+   那一行试过，红。CI 第 164 次（`db1cd9b`）6 格全绿、macOS 排队取消；第 165 次（`17fafd1`）全绿。
    **闸表第 47 条 `bot-rope-reply`**（2026-12-22）：两个 `--preludes --rope --reply` 的 bot 在挑过的图上
    （`-map-seed 0xa17e0002`）打完一局、真的甩了绳（`ropes c0=1`，`0x57f361c6c1f67f57`，3,012 tick，录像回放一致）。
    第 42 条为了走到绳索那条路显式关了应着，"绳索 + 应着"联机里一直没有闸 —— 这一条补上。图是

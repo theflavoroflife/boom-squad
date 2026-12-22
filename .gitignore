@@ -38,3 +38,5 @@ desktop.ini
 
 # 版本归档的 DLL（scripts/unity-plugin.ps1 -Archive）
 /target/sim-archive-unity/
+# 唯一进仓库的录像：roomcli 那条 `-fetch-replay -play` 的闸拿它当 apid 的回包（golden 那一局，528 字节）。
+!hosts/roomcli/testdata/golden.wrpl
