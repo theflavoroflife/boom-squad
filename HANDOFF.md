@@ -12,7 +12,8 @@
    径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
    再前面是 **`driver::reach` 的变异验证**（`d03e6aa`，`scripts/bot-mutations.sh` M38–M40，三条全红）。CI 第 147 次
-   （`d03e6aa`）/ 第 148 次（`e482145`）**全绿**。再前面是（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
+   （`d03e6aa`）/ 第 148 次（`e482145`）**全绿**，第 149 次（`292131b`）/ 第 150 次（`787c90a`，范围重申）/
+   第 151 次（`b8f3837`，Unity 插件脚本）/ 第 152 次（`17c8b3c`，录像按版本选模拟器）**全绿**。再前面是（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
    （`wind`，`[-wind_max, +wind_max]` 里重抽，在哈希里），只是 `RenderView` 没带它；新加一个只读导出 `sim_wind(state) → (wind, wind_max)`
    （不动布局、不升版本），`Hud.ReadClock` 顺带读进 `Clock.WindBits / WindMaxBits`，回合那一行末尾多一段 `wind=-22%`（占上限的几成，
    往右吹为正；没有风 `wind=-`），`Hud.BarPixels` 是开发窗口那条条的长度，`WormDrawer` 照它在场地上沿画一条底 + 一条亮条。冒烟多三行
@@ -266,7 +267,8 @@
 没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）、第 136 次（`f9d6900`）红在 macOS 那一格（同上，没重跑）、
    第 137 次（`f320100`）/ 第 138 次（`2bf00f0`）/ 第 139 次（`3722956`）全绿、第 140 次（`76f78b0`）/ 第 141 次（`4002f3a`）红在 macOS 那一格
    （同上，没重跑）、第 142 次（`59ab42e`）全绿、第 143 次（`88a6d5f`）红在 macOS 那一格（同上）、第 144 次（`9cf0f5d`）/ 第 145 次
-   （`377dc61`）全绿、第 146 次（`3ca1e5f`）全绿、第 147 次（`d03e6aa`）/ 第 148 次（`e482145`）全绿（见 §3）。2026-12-21，见 §5）。
+   （`377dc61`）全绿、第 146 次（`3ca1e5f`）全绿、第 147 次（`d03e6aa`）/ 第 148 次（`e482145`）/ 第 149 次（`292131b`）/ 第 150 次（`787c90a`）/
+   第 151 次（`b8f3837`）/ 第 152 次（`17c8b3c`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -3396,8 +3398,9 @@ TDD：新闸 `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jum
 （不进仓库，同版本不覆盖）。TDD：四条测试先红（`undefined: PeekAbiVersion`）后绿。本机端到端三条路：
 `roomd -record` 录一局（528 字节，`0xfafc2545691994d2`）→ `-archive target/sim-archive` 打印
 `sim 3 wasm …sim_ffi-v3.wasm` 哈希 OK；空目录退回 `-wasm` 哈希 OK；头部改成 9 退出码 2。
-`go vet` + gofmt 干净、`go test ./worms/` 全过。跳过的：归档里只有 v3，"旧版放旧录像"没法验；
-Unity `ReplayPlayer` / `sim-dev --replay` 没接（不走 wasm）；CI 没跑过这一刀。
+`go vet` + gofmt 干净、`go test ./worms/` 全过。CI 第 152 次（`17c8b3c`）全绿（六列都过，Windows 列的
+`TestCSharp*` 在里面）。跳过的：归档里只有 v3，"旧版放旧录像"没法验；
+Unity `ReplayPlayer` / `sim-dev --replay` 没接（不走 wasm）。
 
 **绳索第二版：荡、松手**（2026-12-15；说明见 `README.md`「绳索（第二版）」）：挂在绳上的时候
 **按住方向键是荡**（按下的第一 tick 把绳长定在那一刻的身体中心到钩点，`State::rope_len`；
