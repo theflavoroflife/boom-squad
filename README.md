@@ -1840,6 +1840,11 @@ tick 才松手（`bot::swing_release_latest`；2026-12-16 起和拉动时长取�
 `0x958da6f97e8b943a`）—— 抖了之后打不死人，一局长了近 5 倍。对着改动之前的 `bot-seat` 二进制跑同一张表，这一条
 红在两席的 "never shook a shot" 上，其余 44 条全绿。
 
+第 46 条（`bot-pass`）和第 47 条（`bot-rope-reply`，2026-12-22）也是挑过的图：`-map-seed 0xa17e0024` 上两个默认
+bot 有人主动结束回合（`passes 1`），`-map-seed 0xa17e0002` 上绳索 + 应着都开着还甩了绳（`ropes c0=1`）。
+搜索 / 武器表 / 评分一变，这三张图可能不再触发 —— 那时用 `scripts/pick-map.sh rope|rope-reply|pass` 重挑
+（跑 64 张图、列出两局都触发的那些和回合数），不要把非空性拿掉。
+
 实测（release，120 Hz 服务端 / `BOT_HZ=480`）：一局 **6,931–6,949 tick、
 41 个回合、14 秒**；那次 531 KB 的拷贝 **59–120 µs**，一局只发生
 **20–21 次**；一次 `decide` **≤12 ms**；客户端落后服务端 `confirmedUpto`
