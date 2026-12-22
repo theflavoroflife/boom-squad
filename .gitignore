@@ -32,3 +32,6 @@ desktop.ini
 
 # Unity 原生插件是编出来的（scripts/unity-plugin.ps1），不进仓库
 /unity/Assets/Plugins/
+
+# 版本归档（scripts/sim-archive.sh 编出来的 wasm，按 SIM_VERSION 存）
+/target/sim-archive/

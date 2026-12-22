@@ -160,6 +160,8 @@ func main() {
 	expect := flag.String("expect", "golden",
 		`require this final hash: a hex value, "golden", or "" to skip the check`)
 	replay := flag.String("replay", "", "play this .wrpl instead of connecting")
+	archive := flag.String("archive", "", "with -replay: directory holding sim_ffi-v<N>.wasm per abi_version (OVERVIEW §16.1); "+
+		"the wasm is picked from the recording's header instead of -wasm")
 
 	badVersion := flag.Bool("bad-version", false, "say the wrong sim_version in Hello")
 	badBehavior := flag.Bool("bad-behavior", false, "say the wrong behavior hash in Hello")
@@ -252,9 +254,33 @@ func main() {
 	}
 
 	ctx := context.Background()
-	mod, err := simhost.Load(ctx, *wasmPath)
-	if err != nil {
-		die("%v", err)
+	var mod *simhost.Module
+	// 版本归档（§16.1）：放录像时按录像头部写的 `abi_version` 挑 wasm —— 归档里有那一份就用它，
+	// 没有而录像就是当前版本就退回 `-wasm`，没有又是别的版本就拒绝（不拿新版物理跑旧版输入）。
+	// 只有 `-replay` + `-archive` 走这条路；打局永远是 `-wasm` 那一份。
+	if *replay != "" && *archive != "" {
+		hdr := make([]byte, 12)
+		f, rerr := os.Open(*replay)
+		if rerr != nil {
+			die("cannot read %s: %v", *replay, rerr)
+		}
+		_, rerr = io.ReadFull(f, hdr)
+		f.Close()
+		if rerr != nil {
+			die("%s: %v", *replay, rerr)
+		}
+		var lerr error
+		mod, *wasmPath, lerr = worms.LoadForReplay(ctx, *wasmPath, *archive, hdr)
+		if lerr != nil {
+			die("%s: %v", *replay, lerr)
+		}
+		fmt.Printf("replay   %s  sim %d  wasm %s\n", *replay, binary.LittleEndian.Uint32(hdr[8:]), *wasmPath)
+	} else {
+		var lerr error
+		mod, lerr = simhost.Load(ctx, *wasmPath)
+		if lerr != nil {
+			die("%v", lerr)
+		}
 	}
 	defer mod.Close(ctx)
 

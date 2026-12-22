@@ -1930,6 +1930,17 @@ cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 写完才以 `.wrpl` 出现在目录里，服务重启后也能用 `sim-dev --replay` 或
 `roomcli -replay` 打开。撮合器会在开放排队前检查目录能否写入。
 
+**录像按版本选模拟器**（2026-12-22；OVERVIEW §16.1 的版本归档）：一份 `.wrpl` 头部偏移 8 写着录它时那个
+sim 的 `SIM_VERSION`。用新版物理跑旧版输入，播出来的不是当时那一局 —— sim 自己的闸（`ReplayHeader::validate`）
+会拒绝，但那是**加载之后**的事。`roomcli -replay X.wrpl -archive DIR` 在加载**之前**按那个数挑 wasm：
+`DIR/sim_ffi-v<N>.wasm` 有就用它；没有、而录像就是当前版本，退回 `-wasm` 那份；没有又是别的版本，
+退出码 2、错误指向归档里缺的那个文件名，**不**拿当前那份去试。打局（不带 `-archive`）永远是 `-wasm`。
+`scripts/sim-archive.sh [DIR]` 把**当时**编出来的 wasm 按 `SIM_VERSION` 存进 `DIR`（默认 `target/sim-archive`，
+不进仓库；同一个版本已有一份就不覆盖）。**要在改 `SIM_VERSION` 之前跑** —— 升版之后再跑存进去的是新版。
+今天归档里只有 v3，所以本机验过的只是"挑文件"这一步（三条路都走过：归档有 → 用归档；空目录 → 退回；
+头部写 9 → 拒绝）；"旧 wasm 放旧录像"要等下一次升版本才有东西可验。逻辑在 `worms/simarchive.go`
+（`PeekAbiVersion` / `ArchivePath` / `LoadForReplay`，四条测试）。
+
 **分工是 OVERVIEW §2 那条箭头定的**（`match → battle`，battle 从不回头问
 match）：
 

@@ -3388,6 +3388,17 @@ TDD：新闸 `letting_go_of_the_rope_carries_the_worm_across_a_gap_it_cannot_jum
 「欠下的验证」：新闸没有做变异验证；按方向键的四张牌没有场景验过、随机地图上被选中的荡没分牌数；
 `driver::reach` 只探不荡的绳（这一条后来查明是记错了，见上面「数一数只有荡才过得去的位置」）。
 
+**录像按版本选模拟器（第一刀）**（2026-12-22；OVERVIEW §16.1 的版本归档；说明见 `README.md`「录像按版本选模拟器」）：
+`worms/simarchive.go` 三样东西 —— `PeekAbiVersion`（读头部偏移 8 的 u32，只看前 12 字节、不装 wasm）、
+`ArchivePath`（`DIR/sim_ffi-v<N>.wasm`）、`LoadForReplay`（归档有就用；没有而且是当前版本退回 `-wasm`；
+没有又是别的版本报错指向归档里缺的文件，不拿新版去试）。`roomcli` 多一个 `-archive`，只在 `-replay` 时生效。
+`scripts/sim-archive.sh` 按 `crates/sim/src/lib.rs` 里的 `SIM_VERSION` 把当时编的 wasm 存进 `target/sim-archive/`
+（不进仓库，同版本不覆盖）。TDD：四条测试先红（`undefined: PeekAbiVersion`）后绿。本机端到端三条路：
+`roomd -record` 录一局（528 字节，`0xfafc2545691994d2`）→ `-archive target/sim-archive` 打印
+`sim 3 wasm …sim_ffi-v3.wasm` 哈希 OK；空目录退回 `-wasm` 哈希 OK；头部改成 9 退出码 2。
+`go vet` + gofmt 干净、`go test ./worms/` 全过。跳过的：归档里只有 v3，"旧版放旧录像"没法验；
+Unity `ReplayPlayer` / `sim-dev --replay` 没接（不走 wasm）；CI 没跑过这一刀。
+
 **绳索第二版：荡、松手**（2026-12-15；说明见 `README.md`「绳索（第二版）」）：挂在绳上的时候
 **按住方向键是荡**（按下的第一 tick 把绳长定在那一刻的身体中心到钩点，`State::rope_len`；
 之后受重力、被按键水平推 `rope_pump = 0.04` 像素/tick²，每一步把身体中心按回绳上、去掉速度里
@@ -3894,7 +3905,11 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
 - **录像版本归档**：默认内容录像用容器版本 1，自定义内容录像用版本 2，后者自带
   320 字节的内容。`matchd -record-dir` 归档完成的对局，`sim-dev --replay` 提供
    开发窗口回放，支持前后跳转 5 秒和 1 / 2 / 4 倍速。向后跳转从开局按录像重跑，
-   分批推进以保持窗口响应。Unity 场景里填 `replayFile` 也能放（2026-12-21，`47ba797`，只编过）。按录像选择历史模拟器版本仍需实现。
+   分批推进以保持窗口响应。Unity 场景里填 `replayFile` 也能放（2026-12-21，`47ba797`，只编过）。~~按录像选择历史模拟器版本仍需实现~~
+   ✅ 2026-12-22 第一刀：`roomcli -replay -archive DIR` 按头部偏移 8 的 `SIM_VERSION` 挑 `DIR/sim_ffi-v<N>.wasm`
+   （`worms/simarchive.go`，`scripts/sim-archive.sh` 存档；三条路本机都走过，见 §5）。**还没做的**：Unity 的
+   `ReplayPlayer` 和 `sim-dev --replay` 仍然只有当前这一版 DLL / 原生库（它们不走 wasm，归档得换成
+   `sim_ffi-v<N>.dll` 才能用上）；归档里今天只有 v3，"旧版放旧录像"要等下一次升版本。
 
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。
