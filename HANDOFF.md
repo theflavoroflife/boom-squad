@@ -6,7 +6,13 @@
 
 ## 接手先看
 
-1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这几刀（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
+1. 在 `G:\Game` 跑 `git status -sb` 和 `git diff --stat`。最新一次推送是这两刀验证债（都不改任何着法、
+   不改物理；本机 `cargo fmt --check` + `clippy` 零警告 + 相关测试全过）：**绳索第二版的变异验证**（`e482145`）——
+   `scripts/rope-mutations.sh` R1–R11，每条改一处、跑 `cargo test -p sim --test rope`，10 红；R6（`swing` 里去掉
+   径向分量那一句）**全绿、没闸抓住**（位置每 tick 被 `d > len` 拉回弧上，"绳长"判据看不见，只有速度才看得见）；
+   为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
+   再前面是 **`driver::reach` 的变异验证**（`d03e6aa`，`scripts/bot-mutations.sh` M38–M40，三条全红）。CI 第 147 次
+   （`d03e6aa`）/ 第 148 次（`e482145`）**全绿**。再前面是（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
    （`wind`，`[-wind_max, +wind_max]` 里重抽，在哈希里），只是 `RenderView` 没带它；新加一个只读导出 `sim_wind(state) → (wind, wind_max)`
    （不动布局、不升版本），`Hud.ReadClock` 顺带读进 `Clock.WindBits / WindMaxBits`，回合那一行末尾多一段 `wind=-22%`（占上限的几成，
    往右吹为正；没有风 `wind=-`），`Hud.BarPixels` 是开发窗口那条条的长度，`WormDrawer` 照它在场地上沿画一条底 + 一条亮条。冒烟多三行
@@ -260,7 +266,7 @@
 没重跑）、第 133 次（`8da8082`）/ 第 134 次（`7632901`）全绿（见 §3）、第 136 次（`f9d6900`）红在 macOS 那一格（同上，没重跑）、
    第 137 次（`f320100`）/ 第 138 次（`2bf00f0`）/ 第 139 次（`3722956`）全绿、第 140 次（`76f78b0`）/ 第 141 次（`4002f3a`）红在 macOS 那一格
    （同上，没重跑）、第 142 次（`59ab42e`）全绿、第 143 次（`88a6d5f`）红在 macOS 那一格（同上）、第 144 次（`9cf0f5d`）/ 第 145 次
-   （`377dc61`）全绿。2026-12-21，见 §5）。
+   （`377dc61`）全绿、第 146 次（`3ca1e5f`）全绿、第 147 次（`d03e6aa`）/ 第 148 次（`e482145`）全绿（见 §3）。2026-12-21，见 §5）。
    再前面是（**走队列的 bot 的两条端到端 + 拉不起 bot 的 botworker 要让开
    + 收场时局里的人重连回来**：`TestTicketedBotsFromTheQueuePlayAMatch`（`fffb549`，battled 带 `-ticket-key`，测试自己签两张票、看房间里坐下来的
    是票上的账号；变异 `target/hv/mut-ticket-queue.py` 三条全红）；`TestAnotherWorkerTakesOverTheTasksTheFirstOneCouldNotStart`（`ae1f410`）——
@@ -3398,7 +3404,18 @@ golden，哈希回到 `0x2ac4c55ea3739a9a`。golden → `0xd0c2a225e4a2e119`，�
 TDD：`tests/rope.rs` 新增 6 条（现在 14 条），松手、荡、松开方向键那四条和"没伤到的爆炸不断绳"
 先红后绿；"伤到的爆炸断绳"是对已有分支的刻画，一写就绿。写文档时发现这一刀自己的一个
 bug：爆炸循环里"清钩点"放在了"伤没伤到"之前，擦个边的爆炸等于松手（今天没有武器能在虫子
-挂着的时候炸到它，是给将来的地雷之类留的），补了那两条测试再改。在本机验证了：
+挂着的时候炸到它，是给将来的地雷之类留的），补了那两条测试再改。**2026-12-21 补：**
+`scripts/rope-mutations.sh`（R1–R11）10 红 1 绿 —— R6（去掉径向分量那一句）没闸抓住，原因见
+「欠下的验证」；为此加的 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`
+（现在 15 条）抓 R2 / R3。这一刀（`e482145`）在本机验证了：`cargo test -p sim --test rope` 15 过、
+`cargo fmt --all --check`、`clippy -p sim --all-targets` 零警告；整张闸表没有为它重跑（不改物理）。再前面是
+**`driver::reach` 的变异验证**（`d03e6aa`，2026-12-22）：`scripts/bot-mutations.sh` 多了 M38–M40（三问的顺序、
+荡那一问、绳索那一问），三条全红（分别是 `walled_positions…` 在 `ByMoving` 上红、`OnlyBySwing` 两条红、
+`OnlyByRope` 三条红）；`turn_starts` 只是逐回合调 `reach`，没有单独的变异。CI 第 147 次（`d03e6aa`）全绿
+（排了约 7 分钟；闸表那几列都过了）。CI 第 148 次（`e482145`）全绿：02:57:58Z 推送，macOS 那一格排了
+12 分钟（03:09:51Z 才开始）、跑完是绿的，闸表 12 格矩阵和 Windows 列都过了（`tests/rope.rs` 的 15 条在
+每一列上都跑了）。两刀都没有为它们重跑整张闸表（不改物理、不改着法），CI 自己跑的那一遍算数。
+在本机验证了：
 `cargo test --workspace` 全过、`clippy -D warnings` 零警告、`cargo fmt --check`、`go vet` +
 `WORMS_REQUIRE_WASM=1 go test`（`worms` 1.6 秒）、重编两个 wasm 和 release 的
 `room-check` / `bot-seat` / `bot-match` 之后闸表 42 条全过（数字见 §3）。跳过的验证见下面
@@ -3548,7 +3565,10 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
   bot 时改完重量了（两边都是新的着法：经典图 34 : 30 不变、赢家 64 局全同）；默认网格上
   没有重跑；对手是人时没有量。
 - 绳索第二版（2026-12-15，荡、松手；清单在 `README.md`「绳索（第二版）→ 待验证」）：
-  `tests/rope.rs` 的 14 条没有做变异验证；golden 剧本里那根绳不荡、不松手，**wasm 那两列
+  ~~`tests/rope.rs` 的 14 条没有做变异验证~~ ✅ 2026-12-21：`scripts/rope-mutations.sh` R1–R11，10 条红，
+  R6（径向分量那一句）全绿、没闸抓住（位置被 `d > len` 拉回弧上，只有速度才看得见；补的
+  `a_swing_drops_the_pulling_speed…` 抓住了 R2 / R3）；golden 剧本里那根绳不荡、不松手（**加不了**：
+  那一段在 Settling 阶段，方向键不被接受），**wasm 那两列
   一次都没跑过 `Worm::swing`**；`rope_pump = 0.04` 是占位手感值，没有在 sim-dev 的窗口里
   荡过一次（窗口里不需要新按键：挂着时按住 ← / → 是荡，再按一次空格是松手）；~~bot 还不会
   荡、不会松手~~ ✅（2026-12-16 会了，见 §5）；确定性四件里只有闸表跑过的那几样（`sim-check` /
