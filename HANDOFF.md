@@ -3413,6 +3413,12 @@ TDD：`TestCSharpLoadsTheSimFromTheArchiveDir` 先红（`0xe0434352`，`DllNotFo
 头部写 9 → `WireException` 指向 `v9`。`go vet` / gofmt 干净，`TestCSharp*` + `TestUnityShell` 全过（97 秒）。跳过的：
 编辑器里没试过（本机没 Unity）；归档里只有 v3。
 
+**`sim-dev --replay` 对旧录像把话说全**（2026-12-22，同日第三刀）：`Recording::decode` 读完头部就比 `abi_version`，
+不等 `open_checked`；新文案 `Msg::DevReplayAbi`（英 / 中，带两边的版本号、`git checkout` 提示、`roomcli -replay -archive`
+那条路）。TDD：`an_old_recording_names_both_versions_and_the_way_out` 先红（去掉那一行检查）后绿。本机 `cargo fmt --check`、
+`clippy -p sim-dev -p loc` 零警告、`cargo test -p loc -p sim-dev` 全过；手工跑 `sim-dev --replay` 对一份头部写 2 的录像，
+那一行如上、退出码 1。
+
 **绳索第二版：荡、松手**（2026-12-15；说明见 `README.md`「绳索（第二版）」）：挂在绳上的时候
 **按住方向键是荡**（按下的第一 tick 把绳长定在那一刻的身体中心到钩点，`State::rope_len`；
 之后受重力、被按键水平推 `rope_pump = 0.04` 像素/tick²，每一步把身体中心按回绳上、去掉速度里
@@ -3923,8 +3929,8 @@ Steam 客户端拿票、服务端剩下的几处简化版换成
    ✅ 2026-12-22 第一刀：`roomcli -replay -archive DIR` 按头部偏移 8 的 `SIM_VERSION` 挑 `DIR/sim_ffi-v<N>.wasm`
    （`worms/simarchive.go`，`scripts/sim-archive.sh` 存档；三条路本机都走过，见 §5）。Unity 那一侧同日也有了
    （`Replay.SelectArchive` + `BOOM_SQUAD_SIM_DIR` → `SetDllDirectory`，`scripts/unity-plugin.ps1 -Archive` 存
-   `target/sim-archive-unity/v<N>/`；编辑器里只能放当前版本，见 §5）。**还没做的**：`sim-dev --replay` 仍然只有当前
-   这一版原生库；归档里今天只有 v3，"旧版放旧录像"要等下一次升版本。
+   `target/sim-archive-unity/v<N>/`；编辑器里只能放当前版本，见 §5）。`sim-dev --replay` 没有归档可挑（一个二进制一个版本），但它把话说全了（哪两版、`git checkout` 到哪、
+   或者用 `roomcli -replay -archive`）。**还没做的**：归档里今天只有 v3，"旧版放旧录像"要等下一次升版本。
 
 - **对账的后续**（2026-12-18 对账找 running 对局、没录像的标 `aborted`、定时跑 `-reconcile-every` 都做了，
   见 §5）：~~aborted 的局怎么告诉玩家（没有通知系统）~~ ✅（2026-12-21：不推、让玩家拉，`GET /v1/matches`，见 §5「战绩接口」）；上线时隔多久对一次账、要不要默认开。

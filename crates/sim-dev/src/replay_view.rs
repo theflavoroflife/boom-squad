@@ -31,6 +31,16 @@ impl Recording {
             .split_at_checked(HEADER_BYTES)
             .ok_or_else(|| fmt1(Msg::DevReplayHeader.get(lang), &HEADER_BYTES.to_string()))?;
         let header: ReplayHeader = bytemuck::pod_read_unaligned(header);
+        // 开发窗口直接 `use sim::*`，一个二进制只有一个版本的 sim —— 录像要的不是这一版就放不了，
+        // 也没有归档可挑（wasm / DLL 那两边的版本归档见 `worms/simarchive.go`、`Replay.SelectArchive`）。
+        // 早说、说全：哪两版、怎么换到那一版。
+        if header.abi_version != sim::SIM_VERSION {
+            return Err(fmt2(
+                Msg::DevReplayAbi.get(lang),
+                &header.abi_version.to_string(),
+                &sim::SIM_VERSION.to_string(),
+            ));
+        }
         // 版本 3 的最末尾是"戴着什么"那一块：按头部说的长度切下来，再让块自己证明自己解得开。
         let mut worn = Vec::new();
         if header.format_ver == replay::FORMAT_WITH_WORN {
@@ -304,6 +314,29 @@ fn show(lang: Lang, path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use sim::{golden, hash};
+
+    /// 录像头部写的 `abi_version` 不是这个二进制编译时的 `SIM_VERSION`：开发窗口没有版本归档
+    /// （它直接 `use sim::*`，一个二进制只有一个版本），所以要说清楚是哪两版、怎么办 —— 而不是
+    /// 一个光秃秃的 `AbiVersion (0x3 / 0x2)`。
+    #[test]
+    fn an_old_recording_names_both_versions_and_the_way_out() {
+        let mut bytes = bytemuck::bytes_of(&golden::header()).to_vec();
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes()); // abi_version 的偏移（`ReplayHeader`：magic 4 + format 2 + pad 2）
+        bytes.extend(bytemuck::cast_slice(&golden::M0_SCRIPT));
+        let Err(err) = Recording::decode(&bytes, Lang::En) else {
+            panic!(
+                "a sim-2 recording must be refused by a sim-{} build",
+                sim::SIM_VERSION
+            );
+        };
+        assert!(err.contains("sim 2") && err.contains("sim 3"), "{err}");
+        assert!(err.contains("git checkout"), "{err}");
+        assert!(!err.contains("AbiVersion ("), "{err}");
+        let Err(zh) = Recording::decode(&bytes, Lang::Zh) else {
+            panic!("a sim-2 recording must be refused");
+        };
+        assert!(zh.contains("sim 2") && zh.contains("sim 3"), "{zh}");
+    }
 
     /// 版本 3：内容块之后还有一块"每个席位戴着什么"，从头部说的长度切下来、再验一遍。
     #[test]

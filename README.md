@@ -1948,7 +1948,12 @@ sim 的 `SIM_VERSION`。用新版物理跑旧版输入，播出来的不是当�
 是别的版本抛）。挑目录必须在进程里**第一次碰 `SimNative` 之前**：冒烟 `-play-replay X -archive DIR` 在 `Main` 里做；
 `BoomSquadRunner.replayArchive` 在 `Start()` 里做 —— 编辑器里 DLL 多半已经加载，所以**编辑器里只能放当前版本的录像**，
 归档那一支是给打包后的程序用的。存 DLL：`./scripts/unity-plugin.ps1 -Archive`（按 `SIM_VERSION` 存进
-`target/sim-archive-unity/v<N>/`，同样要在升版本之前跑）。闸：`TestCSharpLoadsTheSimFromTheArchiveDir`（exe 旁边不放 DLL、
+`target/sim-archive-unity/v<N>/`，同样要在升版本之前跑）。
+
+`sim-dev --replay` **没有归档可挑**：开发窗口直接 `use sim::*`，一个二进制只有一个版本的 sim。所以它把话说全：
+录像头部的版本不是这一版时，一句 `the recording was made by sim 2 and this sim-dev was built with sim 3; … build the
+sim-2 one (git checkout the commit before SIM_VERSION was bumped to 3) or play it with roomcli -replay -archive`（中文同义），
+退出码 2 —— 不是光秃秃的 `AbiVersion (0x3 / 0x2)`。闸：`TestCSharpLoadsTheSimFromTheArchiveDir`（exe 旁边不放 DLL、
 只放归档目录里：不设环境变量加载失败、设了打到收场并打 `client   simdir  <目录>`）；三条路用录好的那一局手工走过
 （归档目录放 → `replay-archive …3` + `simdir` + 哈希 OK；头部写 9 → `WireException` 指向缺的 `v9`）。
 

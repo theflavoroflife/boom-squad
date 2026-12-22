@@ -165,6 +165,7 @@ pub enum Msg {
     DevReplayHeader,
     DevReplayContent,
     DevReplayLength,
+    DevReplayAbi,
     DevReplayTitle,
     DevReplayKeys,
     DevReplayVerified,
@@ -480,6 +481,10 @@ impl Msg {
                 "replay has {0} input bytes, expected {1}",
                 "录像有 {0} 字节的输入，预期为 {1}",
             ],
+            Msg::DevReplayAbi => [
+                "the recording was made by sim {0} and this sim-dev was built with sim {1}; the dev window has one sim per binary, so build the sim-{0} one (git checkout the commit before SIM_VERSION was bumped to {1}) or play it with roomcli -replay -archive",
+                "录像由 sim {0} 录制，这个 sim-dev 编的是 sim {1}；开发窗口一个二进制只有一个版本的 sim —— 编 {0} 那一版（git checkout 到 SIM_VERSION 升到 {1} 之前的那个提交），或者用 roomcli -replay -archive 放",
+            ],
             Msg::DevReplayTitle => ["sim-dev replay", "sim-dev 录像回放"],
             Msg::DevReplayKeys => [
                 "P pause or resume   . step while paused   Left/Right jump 5s   1/2/4 speed   R restart   Esc quit",
@@ -641,6 +646,7 @@ mod tests {
             Msg::DevReplayHeader,
             Msg::DevReplayContent,
             Msg::DevReplayLength,
+            Msg::DevReplayAbi,
             Msg::DevReplayTitle,
             Msg::DevReplayKeys,
             Msg::DevReplayVerified,
