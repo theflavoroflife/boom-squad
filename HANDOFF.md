@@ -16,7 +16,9 @@
    `BoomSquadRunner` 的物体，`hotSeat` / `hotSeatOpponentBot` 勾着；编辑器里能用菜单 **Boom Squad → Make hot-seat
    scene** 重新生成一份。脚本绑定靠 `.cs.meta` 里的 guid（`8976cd10…`，这个文件进仓库）。新闸
    `TestHotSeatSceneIsPlayable`（`hosts/matchd/unity_scene_test.go`）：guid 对得上、`hotSeat` 开着、场景里每个
-   字段名都是 runner 上真的 `[SerializeField]`（打断 guid 试过，会红）。跳过：真编辑器里没打开过。
+   字段名都是那个脚本上真的 `[SerializeField]`、`terrain` / `worms` 指向的物体真的挂着对应组件（三条分支都试过，会红）。
+   第一版场景漏了画画的两个物体（runner 判了空，能 Play 但屏幕上空）—— 同日补上：`Terrain` / `Worms` 两个子物体 +
+   钉住的 `TerrainPainter.cs.meta` / `WormDrawer.cs.meta`，编辑器脚本 `Make()` 一起改。跳过：真编辑器里没打开过。
    CI 第 153 次（`0fca481`）红在 macOS 那一格（排了 15 分 02 秒被取消，同 §6 第 24 条；其余 6 格全绿，没重跑）；
    第 154 次（`a92c07a`）/ 第 155 次（`a463807`）/ 第 156 次（`2d08b86`）全绿。
    再前面是 **`driver::reach` 的变异验证**（`d03e6aa`，`scripts/bot-mutations.sh` M38–M40，三条全红）。CI 第 147 次
@@ -2207,7 +2209,7 @@ inner 的构造）；死在 Bye 之后 → 正常收场。`RunToEnd` 删掉了�
 Bye 之前断，这条路径没有健康的办法验）。**顺带发现**：`no-presend`（`Ready` 前不预发）那条原来红的变异在按帧
 `Pump` 之后变绿了 —— 第一帧的 `SendDue` 离 `Ready` 只有 16 ms，bot 说 Ready 比这慢时意图赶在服务端第一个窗口之前；
 这条变异从此是时序的，`Ready` 里那次预发仍然是保证。本机：csc `/warnaserror+`、`go vet ./hosts/matchd`、桥的冒烟
-不受影响（它不编 `RoomClient.cs`）。跳过的：~~Unity 编辑器里没有 MonoBehaviour~~（壳同日写好了，见「Unity 场景里的壳」；场景文件 / UI 还没有，而且没在编辑器里跑过）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
+不受影响（它不编 `RoomClient.cs`）。跳过的：~~Unity 编辑器里没有 MonoBehaviour~~（壳同日写好了，见「Unity 场景里的壳」；场景文件 2026-12-22 有了（`Scenes/HotSeat.unity`），而且没在编辑器里跑过）；没有验"服务端中途断开"（要杀进程）；`-frame-ms` 只试过 16；
 ~~两个 C# 客户端对打没做~~（✅ 同日，见下一段）。**下一步**：~~C# 重连那一半（Snapshot → `LoadState`）~~（✅ 同日，见下一段）；~~MonoBehaviour 壳~~（✅ 同日，见「Unity 场景里的壳」—— 写好了、替身编过，**编辑器里没跑过**，接手的人第一件事就是在 Unity 里把场景搭起来按一次 Play）；~~两个 C# 客户端对打~~（✅ 同日）；
 Steam 票（要老板的 App ID 和密钥）；~~`Begin()` 挪出主线程~~（✅ 同日，`BeginAsync`，见「Unity 场景里的壳」）。
 
@@ -2239,7 +2241,7 @@ step 之前处理完）；**三条是时序的**：不装快照（`resume-no-loa
 跳过的：`hosts/matchd` 整包没重跑（只跑了 `TestCSharpClient*` 两条）；`SeatTaken` 重试那条路没走到（认票的
 房间直接顶掉旧连接）；不认票的房间里的重连没试；重连只在"服务端好好地在跑"时验过；`Reconnect` 里的
 `Thread.Sleep(150)` 在 Unity 主线程上会卡一帧（只在重试时发生，真要避免得把重连也挪到后台线程 —— 没做）；
-~~两个 C# 客户端对打没做~~（✅ 同日，见下面）；~~Unity 编辑器里没有 MonoBehaviour~~（壳同日写好了，见下面「Unity 场景里的壳」；场景文件 / UI 还没有，没在编辑器里跑过）。
+~~两个 C# 客户端对打没做~~（✅ 同日，见下面）；~~Unity 编辑器里没有 MonoBehaviour~~（壳同日写好了，见下面「Unity 场景里的壳」；场景文件 2026-12-22 有了（`Scenes/HotSeat.unity`），没在编辑器里跑过）。
 
 **两个 C# 客户端对打 golden + `Bye` 之后的自报**（2026-12-21，`hosts/matchd/csharp_test.go`、`core/host.go`、
 `worms/room.go`、`worms/room_test.go`）：`TestTwoCSharpClientsPlayGoldenOnBattled` 起一条 `-ticks 1000`、
@@ -3921,7 +3923,7 @@ debug 和 release 两遍测试都是绿的，没有逐条去看。
 
 **更大的几块**（§5「还没开发的」）：Unity 客户端（C# 那一半 —— 登录 / 排队 / 握手 / 锁步 / 自报哈希 ——
 2026-12-21 有了，见 §5「Unity 客户端联机（第一版）」；每帧 `Pump` 的主循环形状同日也有了，见 §5「Unity 主循环接法」；重连那一半同日也有了，见 §5「C# 重连」；MonoBehaviour 的壳同日写好了，见 §5「Unity 场景里的壳」，看录像的入口（`replayFile`）同日也有了，热座（本地一局用键盘打，`hotSeat`；对手的回合自动结束；对手默认是原生库里的 bot，2026-12-21 稍晚）也有了 —— 但都没在编辑器里跑过；
-还差在 Unity 里搭场景按一次 Play、场景文件 / UI）、
+场景文件 2026-12-22 有了（`Scenes/HotSeat.unity`，见 §5），还差在编辑器里真的按一次 Play）、
 Steam 客户端拿票、服务端剩下的几处简化版换成
 正式版（多房间 battle 2026-12-18 / 20、bot 走 Redis Stream 和撮合队列放进 Redis 2026-12-20、`StartBattle` 的 gRPC
 2026-12-21 有了；几个 battle 进程到了地址表 + 按负载挑，2026-12-21 起也看整机的 CPU（Windows / Linux；gRPC 的 `ListRooms` 同日稍后也带了 `load`）；battled 的优雅收场 2026-12-21 有了）。
