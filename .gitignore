@@ -29,3 +29,6 @@ desktop.ini
 # 注意 **不要** 忽略的东西：
 #   crates/sim/src/trig_table.rs  —— @generated 但必须签进仓库（§3.7）
 #   Cargo.lock                     —— sim 的依赖集必须可复现
+
+# Unity 原生插件是编出来的（scripts/unity-plugin.ps1），不进仓库
+/unity/Assets/Plugins/

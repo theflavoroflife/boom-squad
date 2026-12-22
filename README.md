@@ -351,6 +351,30 @@ M2 之后 `sim-dev` 里每一个 sim 调用都有一个 FFI 对侧：炮口位�
 更新后的地形与整张地形。C# 绑定是手写的，加载时会检查模拟版本和结构大小。Unity 编辑器
 内的插件导入、场景和纹理上传仍待接入。
 
+### 第一次打开 Unity（2026-12-22 起有了准备脚本）
+
+**仓库里没有锁 Unity 版本**（`unity/ProjectSettings/` 不进仓库，等编辑器第一次打开时生成）。
+推荐 **2022.3 LTS 或更新的 LTS**，内置管线（Built-in）的模板 —— `TerrainPainter` / `WormDrawer`
+找的是 `Unlit/Texture` / `Unlit/Color`，内置管线自带；2019.4 LTS 也能用（用到的 API 十年没变，
+`Task.Run` / `Thread` 在 2019 自带的 C# 7.3 里都有）。URP 模板不要选。
+
+1. **先放插件**（改过 `crates/sim-ffi` 之后每次都要重跑 —— 编辑器不会自己编 Rust）：
+
+   ```powershell
+   ./scripts/unity-plugin.ps1
+   ```
+
+   编 release 的 `sim_ffi.dll`，放到 `unity/Assets/Plugins/x86_64/`（Windows x64 专用插件，
+   `DllImport("sim_ffi")` 按这个名字找；这个目录不进仓库）。Rust 不在 PATH 上时脚本按
+   `C:\Rust` 找。
+2. **建工程**：Unity Hub → New Project → 位置选 `G:\Game`、名字 `unity`（`Assets/BoomSquad/` 已经
+   在里面，Unity 会编译那 18 个脚本）。**第一次编译大概率有红字** —— 这些脚本只用 Roslyn
+   `csc` 加一个手写的 `UnityEngine` 替身编过，没在真编辑器里编过；把 Console 里的红字贴出来。
+3. **建场景**：新建场景，建一个空物体挂 `BoomSquadRunner`，勾上 `hotSeat`，按 Play。默认对手是原生库里的
+   bot（`hotSeatOpponentBot` 勾着；两个人打就改勾 `hotSeatTwoHumans`）。键位：← → 走、↑ ↓ 瞄准（Shift ×8）、
+   X / Z 力度、1–9 选武器、J 跳、B 后空翻、空格开火 / 甩绳 / 松手、Enter 结束回合，Tab 商店、P 个人页。
+   联机那几项（`GatePanel` / `OnlineSession`）要先有跑着的 `apid` / `matchd`。
+
 ### Unity 客户端联机：`RoomClient`（2026-12-21 起）
 
 `unity/Assets/BoomSquad/` 下多了一族文件，把 `hosts/roomcli` 那条客户端路径搬到了 C#，
