@@ -18,7 +18,7 @@
    `TestHotSeatSceneIsPlayable`（`hosts/matchd/unity_scene_test.go`）：guid 对得上、`hotSeat` 开着、场景里每个
    字段名都是 runner 上真的 `[SerializeField]`（打断 guid 试过，会红）。跳过：真编辑器里没打开过。
    CI 第 153 次（`0fca481`）红在 macOS 那一格（排了 15 分 02 秒被取消，同 §6 第 24 条；其余 6 格全绿，没重跑）；
-   第 154 次（`a92c07a`）/ 第 155 次（`a463807`）全绿。
+   第 154 次（`a92c07a`）/ 第 155 次（`a463807`）/ 第 156 次（`2d08b86`）全绿。
    再前面是 **`driver::reach` 的变异验证**（`d03e6aa`，`scripts/bot-mutations.sh` M38–M40，三条全红）。CI 第 147 次
    （`d03e6aa`）/ 第 148 次（`e482145`）**全绿**，第 149 次（`292131b`）/ 第 150 次（`787c90a`，范围重申）/
    第 151 次（`b8f3837`，Unity 插件脚本）/ 第 152 次（`17c8b3c`，录像按版本选模拟器）**全绿**。再前面是（**风力**（`b9570f6`）：HUD 的第四块 —— 风本来就每回合存在 `State` 里
