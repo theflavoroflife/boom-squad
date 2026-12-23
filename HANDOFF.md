@@ -17,8 +17,11 @@
    两份 `libsim_ffi.so`；`check` 在本机 Android 模拟器（`Medium_Phone_API_37.0`，x86_64）上推 `sim-check` 跑 golden，
    三种预填 + m0 都是 `0xfafc2545691994d2`、`RESULT PASS` —— 第 5 个目标，和其余四列同一个哈希。
    要的：Rust 目标 `aarch64-linux-android` / `x86_64-linux-android`、`D:\Android\Sdk` 的 NDK 28。
-   没有的：本机没有 Unity 编辑器；CI 没有这一列；arm64 只编了没跑；触屏操作 / uGUI HUD / C# 按平台的绑定
+   没有的：本机没有 Unity 编辑器；arm64 只编了没跑；触屏操作 / uGUI HUD / C# 按平台的绑定
    （Android `libsim_ffi.so`、iOS `__Internal`）都还没开始。
+   **CI 加了 `android` 一列**（2026-12-23）：`.github/workflows/ci.yml` 的 `android` job 交叉编两份 `.so`，再在
+   runner 的 x86_64 模拟器上跑 `scripts/android.sh check`；矩阵 job 改成 15 格、`needs` 带上它。
+   第一次跑的结果见 §3（本机没有 Linux / KVM，这一列只能到 CI 上才知道成不成）。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

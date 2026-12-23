@@ -8,7 +8,7 @@
 #
 # ## 矩阵是什么
 #
-# 4 个目标 × 3 种 `scratch` 预填 = 12 次跑同一份 golden 录像，哈希全等。
+# 5 个目标 × 3 种 `scratch` 预填 = 15 次跑同一份 golden 录像，哈希全等。
 #
 # | 列 | 目标 | runner | 怎么跑 |
 # |---|---|---|---|
@@ -16,6 +16,7 @@
 # | 2 | `x86_64-pc-windows-msvc`    | windows-latest | `sim-check` 原生 |
 # | 3 | `aarch64-apple-darwin`      | macos-latest（arm64） | `sim-check` 原生 |
 # | 4 | `wasm32-wasip1`               | ubuntu-latest | `sim-check` 在 wazero 里 |
+# | 5 | `x86_64-linux-android`         | ubuntu-latest | `sim-check` 在 Android 模拟器里（2026-12-23；arm64 只交叉编不跑） |
 #
 # 三种预填那一维在 `sim-check` **内部**，不在这个 yml 里 —— 见
 # `sim::golden::PREFILLS`。宿主各写一遍预填的话，漏填某个字段的那个宿主
@@ -24,10 +25,10 @@
 # ## 矩阵之外还有一列
 #
 # `hosts/wazero-ffi` 用的是同一份 sim，但走 `sim-ffi` 的指针接口
-# （`wasm32-unknown-unknown`，没有 WASI、没有 stdout）。它**不是第 13 格**：
-# 12 格问的是「哪个目标算出了不同的哈希」，这一列问的是「宿主把 sim
+# （`wasm32-unknown-unknown`，没有 WASI、没有 stdout）。它**不是第 16 格**：
+# 15 格问的是「哪个目标算出了不同的哈希」，这一列问的是「宿主把 sim
 # 接进来的那条线对不对」—— 输入是宿主自己填的，地形是宿主自己读的，
-# 两者错了上面 12 格照样全绿。见那个文件的头注释。
+# 两者错了上面 15 格照样全绿。见那个文件的头注释。
 #
 # ## 为什么不需要把哈希作为 artifact 传来传去比对
 #
@@ -35,9 +36,10 @@
 # 于是每一列都能自己判断对不对，`RESULT PASS` 就蕴含"等于 M0_HASH"，
 # 而"全都等于同一个常量"蕴含"彼此相等"。少一条可能出错的信道。
 #
-# arm64 那一列是唯一的例外用途：它不止验哈希，还验**这份代码能在
-# 另一种指令集上编译并跑出同样的结果** —— §0.5 砍掉了手机，但没砍掉
-# Apple Silicon 开发机。
+# arm64 那一列不止验哈希，还验**这份代码能在另一种指令集上编译并跑出
+# 同样的结果**。Android 那一列（`android` job）问的是同一个问题的手机版：
+# `libsim_ffi.so` 在 arm64-v8a 上编得出来，x86_64 上跑出 golden —— 手机是
+# 接下来的重点（OVERVIEW §0.5，2026-12-23），但 arm64 跑要真机，这里还验不到。
 #
 # 那一列其实是两件捆在一起的事：(a) 换指令集哈希还相不相等，
 # (b) darwin 的 ABI 上编不编得出来。这里用 `macos-latest`（arm64）两件一起办了。
@@ -96,7 +98,7 @@ jobs:
             target: x86_64-pc-windows-msvc
           # `macos-latest`，不钉版本：`macos-14` 被 GitHub 下线之后，这一格在每一次
           # 运行里都是开跑 1 秒就被取消（"The configuration 'macos-14-arm64-us-default'
-          # is not supported"）—— 于是依赖它的 12 格矩阵永远是 skipped，而 skipped
+          # is not supported"）—— 于是依赖它的 15 格矩阵永远是 skipped，而 skipped
           # 在 Actions 的列表里不是红的。钉一个版本号的代价就是这个。`macos-latest`
           # 是 Apple Silicon，所以这一格仍然是 `aarch64-apple-darwin`。
           - os: macos-latest
@@ -190,7 +192,7 @@ jobs:
       # 宿主自己填 `InputFrame`、自己拿事件、自己按 `sim_carved_rect` 给的
       # 矩形读地形。填错一个字段或读错一个 stride，上面那一列照样全绿。
       #
-      # 这一列的 3 格**不计入那 12 格**：它换的不是目标，是宿主抵达 sim 的
+      # 这一列的 3 格**不计入那 15 格**：它换的不是目标，是宿主抵达 sim 的
       # 方式，以及预填的粒度（整个 arena 的字节 vs `scratch` 的字段）。
       - run: cargo build --release -p sim-ffi --target wasm32-unknown-unknown
       - name: ffi pointer path, golden ticks
@@ -206,6 +208,32 @@ jobs:
           go run ./hosts/wazero-ffi -ticks 10000 -expect "$h"
 
       - run: go vet ./...
+
+  # ── Android：第 5 个目标（2026-12-23，移动端是接下来的重点）──────────────────
+  # `sim-ffi` 交叉编成 arm64-v8a / x86_64 两份 `libsim_ffi.so`（Unity 在手机上的原生插件），
+  # 再在无头的 Android 模拟器（x86_64）上跑 `sim-check`。arm64 那份这里只验"编得出来"，
+  # 跑要真机。不用第三方的 emulator-runner：runner 自带 sdkmanager / avdmanager / emulator 和 KVM。
+  android:
+    name: android (arm64-v8a + x86_64 .so, golden on the x86_64 emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - name: cross-compile both ABIs
+        run: bash scripts/android.sh build
+      - name: golden on the x86_64 emulator
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "system-images;android-34;default;x86_64" >/dev/null 2>&1
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo no | avdmanager create avd -n ci -k "system-images;android-34;default;x86_64" --force >/dev/null
+          bash scripts/android.sh check
 
   # ── M4：房间 + 锁步 + 两人联机 ───────────────────────────────────
   #
@@ -300,12 +328,12 @@ jobs:
         run: bash scripts/roomd-gates.sh
 
   matrix:
-    name: determinism matrix (12 cells)
-    needs: [lint, native, wasm]
+    name: determinism matrix (15 cells)
+    needs: [lint, native, wasm, android]
     runs-on: ubuntu-latest
     # 不加 `if: always()`：任何一列失败，这个 job 就不该变绿。
     steps:
-      - name: all four columns agree
+      - name: all five columns agree
         run: |
-          echo "4 targets x 3 scratch prefills = 12 cells, all equal to sim::golden::M0_HASH"
+          echo "5 targets x 3 scratch prefills = 15 cells, all equal to sim::golden::M0_HASH"
           echo "plus: the same sim driven through sim-ffi pointers (hosts/wazero-ffi)"

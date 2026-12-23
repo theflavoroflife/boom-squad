@@ -2001,7 +2001,7 @@ M0 的验收标准（风险全部前置）。权威版本见 OVERVIEW §14 的�
 ✅ cargo build --target wasm32-unknown-unknown 通过
 ✅ sim-dev（Rust + SDL3）窗口画出轨迹 + 挖出一个抗锯齿边缘的洞，cargo run 两秒一轮
 ✅ wazero 加载 sim.wasm 步进 10,000 tick，hash 与原生一致
-✅ 4 个目标 × 3 种 scratch 预填（0x00 / 0xFF / PRNG）= 12 次运行，hash 全等
+✅ 5 个目标 × 3 种 scratch 预填（0x00 / 0xFF / PRNG）= 15 次运行，hash 全等（第 5 个是 x86_64 Android 模拟器，2026-12-23）
    └─ 两个维度捉两类 bug：目标捉平台差异，预填捉未初始化读取
 ✅ Unity 空工程通过 DllImport 调到 sim_step，画出同一条轨迹和同一个洞
 ✅ csbindgen 生成 C# 绑定 + CI diff 检查通过（§9.3.4）
