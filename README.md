@@ -100,6 +100,16 @@ Linux 同一个哈希。这是第 5 个目标；GitHub 的 CI 里也有这一列
 按键也画到屏幕上了（`BoomSquadRunner.DrawTouch`：有手指碰过屏幕才画，照同一张表画半透明方块，按着的加方括号）。
 还没有的：桌面上那套按像素写死的 HUD（状态框 / 回放条 / 商城）在手机上重排、在真手上试过手感。
 
+**打 APK 的步骤**（要有 Unity 编辑器 + Android Build Support；这台开发机上没有，所以下面这几步一次都没跑过）：
+
+1. `bash scripts/android.sh build` —— 编出两份 `libsim_ffi.so`（上面那行，不需要 Unity）。
+2. Unity 打开 `unity/` 这个工程（Built-in 管线），菜单 **Boom Squad → Install mobile sim plugin** —— 把两份 `.so` 装进 `Assets/Plugins/Android/<ABI>/`。
+3. File → Build Settings → Android：Scripting Backend **IL2CPP**，Target Architectures 勾 **ARM64**（模拟器再加 x86_64），
+   Other Settings 里 Internet Access 设 **Require**（联机要连 gated / matchd）。
+4. Build 出 APK，`adb install` 到真机或模拟器；第一次先确认热座能 Play（触屏那 19 个键在屏幕上）。
+5. iOS 要 Mac + Apple Developer：先 `cargo rustc --release -p sim-ffi --target aarch64-apple-ios --crate-type staticlib`，
+   再点同一个菜单（装 `libsim_ffi.a`），Xcode 出 IPA。
+
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（镜像到 GitHub 时用）。
