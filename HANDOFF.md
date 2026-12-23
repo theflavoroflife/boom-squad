@@ -70,6 +70,12 @@
    根本不存在（avdmanager 没写）。第 183 次（`e6d5732`）**Android 绿**（交叉编 arm64 591 KB / x86_64 572 KB，模拟器上 golden
    `0xfafc2545691994d2`），其余 5 格绿，macOS 排队取消（最近 15 次里第 9 次），15 格矩阵跟着 skipped。
    这 8 次里 GitHub 的队列很慢：每次推送后排 7–15 分钟才开跑。
+   **打 APK 的 workflow 写好了，还没跑过**（2026-12-23，`.github/workflows/apk.yml`，手动触发）：game-ci/unity-builder
+   2022.3.62f1 + `buildMethod: BoomSquad.MobileBuild.BuildApk`（`Editor/MobileBuild.cs`：写包名 / IL2CPP / ARM64+x86_64 / 裁剪最低，
+   `MobilePlugins.Install()` 装两份 `.so`，Build 热座场景，产物 `build/Android/boom-squad.apk` 当 artifact）。
+   要用户加三个 secret：`UNITY_EMAIL` / `UNITY_PASSWORD` / `UNITY_SERIAL`（Unity Personal 免费序列号）。工程里没有
+   ProjectSettings/，第一次打开时 Unity 自己生成；这也是整个工程第一次用真的 Unity 编译，C# 那边大概率有要改的
+   （替身是手抄的签名）。替身多了 BuildPipeline / PlayerSettings / BuildReport；`TestUnityEditorScriptsCompile` 编两个 Editor 文件。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到

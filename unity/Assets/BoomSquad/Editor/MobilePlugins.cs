@@ -32,12 +32,12 @@ namespace BoomSquad
             string repo = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
             string target = Path.Combine(repo, "target");
 
-            InstallAndroid(Application.dataPath, Path.Combine(target, "aarch64-linux-android", "release", "libsim_ffi.so"), "arm64-v8a", "ARM64");
+            InstallAndroid(Application.dataPath, Path.Combine(target, "aarch64-linux-android", "release", "libsim_ffi.so"), "ARM64", "ARM64");
             InstallAndroid(Application.dataPath, Path.Combine(target, "x86_64-linux-android", "release", "libsim_ffi.so"), "x86_64", "X86_64");
             InstallIos(Application.dataPath, Path.Combine(target, "aarch64-apple-ios", "release", "libsim_ffi.a"));
         }
 
-        // 每一个 ABI 一个目录（Unity 按目录名分 ABI），CPU 那一栏写同一个名字。
+        // 每一个 ABI 一个目录（Unity 按目录名分 ABI：ARM64 / x86_64），CPU 那一栏写同一个名字。
         private static void InstallAndroid(string assets, string source, string abi, string cpu)
         {
             if (!File.Exists(source))

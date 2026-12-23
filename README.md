@@ -100,7 +100,12 @@ Linux 同一个哈希。这是第 5 个目标；GitHub 的 CI 里也有这一列
 按键也画到屏幕上了（`BoomSquadRunner.DrawTouch`：有手指碰过屏幕才画，照同一张表画半透明方块，按着的加方括号）。
 还没有的：桌面上那套按像素写死的 HUD（状态框 / 回放条 / 商城）在手机上重排、在真手上试过手感。
 
-**打 APK 的步骤**（要有 Unity 编辑器 + Android Build Support；这台开发机上没有，所以下面这几步一次都没跑过）：
+**打 APK 有两条路。** 一是不用本机的 Unity：GitHub 仓库 Actions → **apk** → Run workflow（`.github/workflows/apk.yml`，
+2026-12-23 加），在 GitHub 的机器上装编辑器、打出来挂在运行页面的 artifacts 里。要先在仓库 Settings → Secrets 里加三个值：
+`UNITY_EMAIL` / `UNITY_PASSWORD` / `UNITY_SERIAL`（Unity 账号，Personal 个人版免费，序列号在 id.unity.com 的 Licenses 页）——
+没有许可证编辑器不启动。这条路一次都还没跑过（还没有 secret）。
+
+二是在本机用 Unity 编辑器（要有 Unity + Android Build Support；这台开发机上没有，所以下面这几步一次都没跑过）：
 
 1. `bash scripts/android.sh build` —— 编出两份 `libsim_ffi.so`（上面那行，不需要 Unity）。
 2. Unity 打开 `unity/` 这个工程（Built-in 管线），菜单 **Boom Squad → Install mobile sim plugin** —— 把两份 `.so` 装进 `Assets/Plugins/Android/<ABI>/`。

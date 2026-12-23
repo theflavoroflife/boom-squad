@@ -1,0 +1,61 @@
+# 在 GitHub 的机器上打 APK（2026-12-23）。本机没有 Unity 编辑器，这里是第一次用真的 Unity 编译这个工程。
+#
+# 手动触发（页面上 Actions → apk → Run workflow），不跟着推送跑：一次 15–30 分钟，而且要许可证。
+# 要三个 secret（Settings → Secrets and variables → Actions）：UNITY_EMAIL / UNITY_PASSWORD / UNITY_SERIAL ——
+# Unity 账号的邮箱、密码、许可证序列号（Personal 个人版免费，序列号在 id.unity.com 的 Licenses 页）。
+# 编辑器是 GameCI 的 docker 镜像（unityci/editor），许可证在 job 里激活、跑完归还。
+#
+# 流程：交叉编两份 libsim_ffi.so → unity-builder 打开 unity/ 工程，执行 BoomSquad.MobileBuild.BuildApk：
+# 写 Android 设置（IL2CPP、ARM64、包名）、把 .so 装进 Plugins/Android/、Build 出 APK → APK 当 artifact 上传。
+name: apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      unity_version:
+        description: "Unity 版本（GameCI 镜像 tag 里的那一个，例 2022.3.62f1）"
+        required: false
+        default: "2022.3.62f1"
+
+jobs:
+  build:
+    name: Unity → APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: license secrets present?
+        run: |
+          missing=0
+          [ -n "${{ secrets.UNITY_EMAIL }}" ] || { echo "::error::secret UNITY_EMAIL is missing (Unity account e-mail)"; missing=1; }
+          [ -n "${{ secrets.UNITY_PASSWORD }}" ] || { echo "::error::secret UNITY_PASSWORD is missing (Unity account password)"; missing=1; }
+          [ -n "${{ secrets.UNITY_SERIAL }}" ] || { echo "::error::secret UNITY_SERIAL is missing (free Personal serial from id.unity.com → Licenses)"; missing=1; }
+          exit $missing
+
+      - uses: ./.github/actions/rust
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - run: bash scripts/android.sh build
+
+      - uses: actions/cache@v4
+        with:
+          path: unity/Library
+          key: Library-Android-${{ inputs.unity_version }}-${{ hashFiles('unity/Assets/**/*.cs', 'unity/Assets/**/*.unity') }}
+          restore-keys: Library-Android-${{ inputs.unity_version }}-
+
+      - uses: game-ci/unity-builder@v4
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          projectPath: unity
+          unityVersion: ${{ inputs.unity_version }}
+          targetPlatform: Android
+          buildMethod: BoomSquad.MobileBuild.BuildApk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boom-squad-apk
+          path: build/Android/
+          if-no-files-found: error

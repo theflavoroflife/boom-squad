@@ -1652,8 +1652,9 @@ func TestUnityEditorScriptsCompile(t *testing.T) {
 	}
 	stubs := filepath.Join(dir, "UnityStubs.dll")
 	run(stubs, "/target:library", "unity/Tests/UnityEngineStub.cs", "unity/Tests/UnityEditorStub.cs")
-	// HotSeatScene.cs 用了 UnityEditorSceneManager / NewSceneSetup 这些替身里没有的，只编移动端这一个。
-	run(filepath.Join(dir, "Editor.dll"), "/target:library", "/define:UNITY_EDITOR", "/r:"+stubs, "unity/Assets/BoomSquad/Editor/MobilePlugins.cs")
+	// HotSeatScene.cs 用了 UnityEditorSceneManager / NewSceneSetup 这些替身里没有的，只编移动端这两个。
+	run(filepath.Join(dir, "Editor.dll"), "/target:library", "/define:UNITY_EDITOR", "/r:"+stubs,
+		"unity/Assets/BoomSquad/Editor/MobilePlugins.cs", "unity/Assets/BoomSquad/Editor/MobileBuild.cs")
 }
 
 // 触屏（移动端第 4 步）：手机上没有键盘，屏幕上摆一组虚拟按键（归一化坐标，原点左上），`TouchButtons.Poll` 把这一帧的
