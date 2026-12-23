@@ -236,7 +236,8 @@ jobs:
           sdkmanager "system-images;android-34;default;x86_64" >/dev/null
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          echo no | avdmanager create avd -n ci -k "system-images;android-34;default;x86_64" --force
+          # 不用 avdmanager：CI 2026-12-23 它答完"要不要自定义硬件"就什么都没写。脚本自己写那两个 ini。
+          bash scripts/android.sh avd ci
           ls -la "$HOME/.android/avd"
           bash scripts/android.sh check
 

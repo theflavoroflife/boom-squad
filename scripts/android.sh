@@ -3,8 +3,8 @@
 # android.sh —— 把 sim 编成 Android 的原生库，并在模拟器上跑一遍确定性检查。
 #
 #   scripts/android.sh build            arm64-v8a + x86_64 两份 libsim_ffi.so（release）
+#   scripts/android.sh avd [name]       写一份最小的 x86_64 AVD（~/.android/avd/<name>.avd，API 由 ANDROID_API 定，默认 34）
 #   scripts/android.sh check [hash]     起/用一个已经开着的模拟器，推 x86_64 的 sim-check 上去跑 golden，
-#                                       哈希要等于 hash（默认 0xfafc2545691994d2）；连不上模拟器就退 3
 #
 # 要 Rust 的 aarch64-linux-android / x86_64-linux-android 两个目标和 Android NDK：
 #   rustup target add aarch64-linux-android x86_64-linux-android
@@ -52,6 +52,43 @@ build() {
 		ls -la "target/$target/release/libsim_ffi.so" 2>/dev/null | awk '{print "android  " $5 " bytes  " $9}'
 	done
 	return $out
+}
+
+# 一份最小的 x86_64 AVD。不用 avdmanager：CI 的 runner 上它答完"要不要自定义硬件"就什么都没写（2026-12-23），
+# 这里直接写它本来会生成的两个 ini —— 字段是照 `avdmanager create avd` 的输出抄的，够无头启动一个系统镜像。
+avd() {
+	local name=${1:-ci} dir="$HOME/.android/avd" api=${ANDROID_API:-34}
+	mkdir -p "$dir/$name.avd"
+	cat >"$dir/$name.ini" <<EOF
+avd.ini.encoding=UTF-8
+path=$dir/$name.avd
+path.rel=avd/$name.avd
+target=android-$api
+EOF
+	cat >"$dir/$name.avd/config.ini" <<EOF
+AvdId=$name
+avd.ini.displayname=$name
+avd.ini.encoding=UTF-8
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=4
+hw.ramSize=2048
+hw.lcd.width=1280
+hw.lcd.height=720
+hw.lcd.density=160
+hw.keyboard=yes
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader_indirect
+hw.audioInput=no
+hw.camera.back=none
+hw.camera.front=none
+hw.sdCard=no
+disk.dataPartition.size=4G
+image.sysdir.1=system-images/android-$api/default/x86_64/
+tag.id=default
+tag.display=Default Android System Image
+EOF
+	echo "android  avd $name -> $dir/$name.avd (android-$api default x86_64)"
 }
 
 check() {
@@ -102,9 +139,10 @@ check() {
 
 case "${1:-build}" in
 build) build ;;
+avd) avd "${2:-}" ;;
 check) check "${2:-}" ;;
 *)
-	echo "usage: scripts/android.sh build | check [hash]" >&2
+	echo "usage: scripts/android.sh build | avd [name] | check [hash]" >&2
 	exit 2
 	;;
 esac
