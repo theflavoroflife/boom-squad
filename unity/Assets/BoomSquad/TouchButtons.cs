@@ -1,0 +1,113 @@
+using System.Collections.Generic;
+
+namespace BoomSquad
+{
+    // 触屏上的一个虚拟按键：屏幕归一化坐标（0..1，原点左上，x 向右、y 向下），`Key` 是按着它等于按住的那个热座键。
+    public struct TouchButton
+    {
+        public HotKey Key;
+        public float X, Y, W, H;
+
+        public TouchButton(HotKey key, float x, float y, float w, float h)
+        {
+            Key = key;
+            X = x;
+            Y = y;
+            W = w;
+            H = h;
+        }
+
+        public bool Contains(float x, float y)
+        {
+            return x >= X && x < X + W && y >= Y && y < Y + H;
+        }
+    }
+
+    // 这一帧的一根手指。`Ended` 是抬手（Unity 的 `TouchPhase.Ended` / `Canceled`），坐标仍然带着；
+    // `Id` 是 Unity 的 `fingerId` —— 同一根手指从按下到抬起用同一个号，中途位置会变。
+    public struct TouchPoint
+    {
+        public int Id;
+        public float X, Y;
+        public bool Ended;
+
+        public TouchPoint(int id, float x, float y, bool ended)
+        {
+            Id = id;
+            X = x;
+            Y = y;
+            Ended = ended;
+        }
+    }
+
+    // 触屏 → 热座那份 `Keys`（移动端第 4 步）。`HotSeat.Poll` 只认 `Keys`，不问键从哪来，所以这一层只做一件事：
+    // 把这一帧的手指变成"哪些键按着、哪些键这一帧刚按下"。没有 Unity 的类型，冒烟 `-touch` 直接喂坐标。
+    //
+    //   按下去时落在哪个键里，这根手指就一直是那个键的 —— 滑出矩形也不松（大拇指按着会漂），抬手才松。
+    //   落在空处（或者按在两个键的缝上）的手指不算任何键，之后滑进一个键里也不算。
+    //   `Pressed` 只在按下去的那一帧有（和 `GetKeyDown` 一样）；两根手指按同一个键，一根抬了另一根还按着就还按着。
+    //   Shift（瞄准 / 力度走大步）在手机上没有 —— 中间那一块的上左 / 上右 / 下左 / 下右就是抬高 / 压低 / 加力 / 减力，按住不放。
+    public sealed class TouchButtons
+    {
+        readonly TouchButton[] buttons;
+        // fingerId → 按键的下标（-1 = 落在空处）。
+        readonly Dictionary<int, int> finger = new Dictionary<int, int>();
+        HotKey previous;
+
+        public TouchButtons(TouchButton[] buttons)
+        {
+            this.buttons = buttons;
+        }
+
+        // 手机横屏的默认布局（19 个键）：顶上一排 1–9 选武器（0.19..1.00，给左上角留状态条）；左下 ← →；
+        // 右下 跳 / 后空翻 / 开火（最角上、最大），开火上面是结束回合；中间一块 瞄准（上左抬、上右压）/ 力度（下左加、下右减）。
+        // 冒烟 `-touch` 核对过：全在屏幕里、两两不重叠。HUD 照同一张表画。
+        public static TouchButton[] Phone()
+        {
+            var list = new List<TouchButton>();
+            for (int i = 0; i < 9; i++)
+                list.Add(new TouchButton((HotKey)(1 << (11 + i)), 0.19f + i * 0.089f, 0.02f, 0.089f, 0.08f));
+            list.Add(new TouchButton(HotKey.Left, 0.02f, 0.72f, 0.14f, 0.26f));
+            list.Add(new TouchButton(HotKey.Right, 0.18f, 0.72f, 0.14f, 0.26f));
+            list.Add(new TouchButton(HotKey.Up, 0.38f, 0.14f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Down, 0.50f, 0.14f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.X, 0.38f, 0.44f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Z, 0.50f, 0.44f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Enter, 0.88f, 0.44f, 0.12f, 0.26f));
+            list.Add(new TouchButton(HotKey.J, 0.64f, 0.72f, 0.11f, 0.26f));
+            list.Add(new TouchButton(HotKey.B, 0.76f, 0.72f, 0.11f, 0.26f));
+            list.Add(new TouchButton(HotKey.Space, 0.88f, 0.72f, 0.12f, 0.26f));
+            return list.ToArray();
+        }
+
+        // 喂这一帧的 `count` 根手指，返回交给 `HotSeat.Poll` 的 `Keys`。
+        public Keys Poll(TouchPoint[] touches, int count)
+        {
+            // 先收抬手的，再认新按下的（同一帧一根抬了、另一根落在同一个键上要算按着）。
+            for (int i = 0; i < count; i++)
+                if (touches[i].Ended)
+                    finger.Remove(touches[i].Id);
+            for (int i = 0; i < count; i++)
+            {
+                TouchPoint t = touches[i];
+                if (t.Ended || finger.ContainsKey(t.Id))
+                    continue;
+                int hit = -1;
+                for (int b = 0; b < buttons.Length; b++)
+                    if (buttons[b].Contains(t.X, t.Y))
+                    {
+                        hit = b;
+                        break;
+                    }
+                finger[t.Id] = hit;
+            }
+            HotKey held = HotKey.None;
+            foreach (int b in finger.Values)
+                if (b >= 0)
+                    held |= buttons[b].Key;
+            Keys keys = new Keys(held, held & ~previous);
+            previous = held;
+            return keys;
+        }
+    }
+}

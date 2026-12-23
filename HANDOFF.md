@@ -17,7 +17,7 @@
    两份 `libsim_ffi.so`；`check` 在本机 Android 模拟器（`Medium_Phone_API_37.0`，x86_64）上推 `sim-check` 跑 golden，
    三种预填 + m0 都是 `0xfafc2545691994d2`、`RESULT PASS` —— 第 5 个目标，和其余四列同一个哈希。
    要的：Rust 目标 `aarch64-linux-android` / `x86_64-linux-android`、`D:\Android\Sdk` 的 NDK 28。
-   没有的：本机没有 Unity 编辑器；arm64 只编了没跑；触屏操作 / uGUI HUD 还没开始（C# 按平台的绑定见下一条）。
+   没有的：本机没有 Unity 编辑器；arm64 只编了没跑；uGUI HUD 还没开始（C# 按平台的绑定、触屏按键见下面两条）。
    **CI 加了 `android` 一列**（2026-12-23）：`.github/workflows/ci.yml` 的 `android` job 交叉编两份 `.so`，再在
    runner 的 x86_64 模拟器上跑 `scripts/android.sh check`；矩阵 job 改成 15 格、`needs` 带上它。
    第一次跑的结果见 §3（本机没有 Linux / KVM，这一列只能到 CI 上才知道成不成）。
@@ -28,6 +28,12 @@
    `TestUnityEditorScriptsCompile`（拿 `unity/Tests/UnityEditorStub.cs` 把 Editor 脚本编一遍）。
    没验的：真机 / Unity 编辑器里加载；iOS 的 `.a` 要 Mac 才编得出来（`cargo rustc --crate-type staticlib`，不能写进
    Cargo.toml —— wasm 目标不认 staticlib，本机试过，编不过）。
+   **触屏操作有了**（2026-12-23）：`TouchButtons.cs` —— 19 个虚拟按键（`TouchButtons.Phone()`，归一化坐标原点左上），
+   `Poll(touches, n)` → `Keys`，手指按下去落在哪个键里就算哪个的、滑出不松、抬手才松、落在空处不算。`BoomSquadRunner.ReadTouches`
+   把 `Input.touches` 的像素坐标换算进去并和键盘"或"。闸：`TestCSharpTouchButtonsMapFingers`（冒烟 `-touch`，八帧逐行 +
+   布局不越界 / 不重叠；去掉"滑出不松"那半句 → 第 2 帧红）。替身多了 `Input.touches` / `Screen` / `Touch` 和 `UnityEditorStub.cs`。
+   没有的：按键还没画到屏幕上（下一步 uGUI HUD，照 `Phone()` 那张表画）；HUD 自己的按钮（商城 / 个人页）和虚拟按键会抢手指，要一起排；
+   手感没人试过。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

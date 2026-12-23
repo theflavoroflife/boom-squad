@@ -125,6 +125,30 @@ namespace UnityEngine
     {
         public static bool GetKey(KeyCode key) { return false; }
         public static bool GetKeyDown(KeyCode key) { return false; }
+
+        // 触屏（`BoomSquadRunner.ReadTouches`）：这一帧按着的手指，像素坐标、原点左下。
+        public static int touchCount { get { return 0; } }
+        public static Touch[] touches { get { return new Touch[0]; } }
+    }
+
+    public struct Vector2
+    {
+        public float x, y;
+    }
+
+    public enum TouchPhase { Began, Moved, Stationary, Ended, Canceled }
+
+    public struct Touch
+    {
+        public int fingerId;
+        public Vector2 position;
+        public TouchPhase phase;
+    }
+
+    public static class Screen
+    {
+        public static int width { get { return 1; } }
+        public static int height { get { return 1; } }
     }
 
     public struct Rect

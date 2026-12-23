@@ -285,6 +285,14 @@ namespace BoomSquad
                     carry -= steps;
                 // 按住的每个 tick 都算；"刚按下"只算这一帧的第一个 tick —— 一次性动作（跳、开火、结束回合）一次按键只发一次。
                 HotKey held = ReadKeys(Input.GetKey), pressed = ReadKeys(Input.GetKeyDown);
+                // 手机上没有键盘：有手指按着就把虚拟按键的那份并进来（`TouchButtons`，坐标在这里从像素换算成 0..1、原点换到左上）。
+                // 和键盘是"或"：桌面上有触屏的话两种都能用。
+                if (Input.touchCount > 0)
+                {
+                    Keys touch = ReadTouches();
+                    held |= touch.Held;
+                    pressed |= touch.Pressed;
+                }
                 carvedThisFrame.Clear();
                 // 对手的 bot 在线程上想着（上一帧交出去的）：每帧先收一次；没收回来这一帧 sim 不走（停着的这一局就是它看到的局面），
                 // 只刷画面 —— 画面、UI 不卡在它那 0.2–0.3 秒上。
@@ -354,6 +362,25 @@ namespace BoomSquad
         }
 
         // Unity 的按键 → 热座的那几位（映射本身在 `HotSeat`，这里是键名）。
+        // 触屏 → 热座按键。`TouchButtons` 只认归一化坐标，这里把 Unity 的 `Input.touches`（像素、原点左下）换过去：
+        // x 除以宽、y 用 1 减去"除以高"。抬手（Ended / Canceled）那一帧 Unity 还把它列在里面，照原样递过去。
+        TouchButtons touchButtons;
+        readonly TouchPoint[] touchPoints = new TouchPoint[10];
+
+        Keys ReadTouches()
+        {
+            if (touchButtons == null)
+                touchButtons = new TouchButtons(TouchButtons.Phone());
+            int n = 0;
+            for (int i = 0; i < Input.touchCount && n < touchPoints.Length; i++)
+            {
+                Touch t = Input.touches[i];
+                touchPoints[n++] = new TouchPoint(t.fingerId, t.position.x / Screen.width, 1f - t.position.y / Screen.height,
+                    t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled);
+            }
+            return touchButtons.Poll(touchPoints, n);
+        }
+
         static HotKey ReadKeys(Func<KeyCode, bool> down)
         {
             HotKey k = HotKey.None;

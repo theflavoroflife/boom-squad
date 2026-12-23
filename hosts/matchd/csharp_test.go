@@ -1396,6 +1396,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/OnlineSession.cs",
 	"unity/Assets/BoomSquad/Hats.cs",
 	"unity/Assets/BoomSquad/HotSeat.cs",
+	"unity/Assets/BoomSquad/TouchButtons.cs",
 	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Assets/BoomSquad/GatePanel.cs",
@@ -1653,4 +1654,36 @@ func TestUnityEditorScriptsCompile(t *testing.T) {
 	run(stubs, "/target:library", "unity/Tests/UnityEngineStub.cs", "unity/Tests/UnityEditorStub.cs")
 	// HotSeatScene.cs 用了 UnityEditorSceneManager / NewSceneSetup 这些替身里没有的，只编移动端这一个。
 	run(filepath.Join(dir, "Editor.dll"), "/target:library", "/define:UNITY_EDITOR", "/r:"+stubs, "unity/Assets/BoomSquad/Editor/MobilePlugins.cs")
+}
+
+// 触屏（移动端第 4 步）：手机上没有键盘，屏幕上摆一组虚拟按键（归一化坐标，原点左上），`TouchButtons.Poll` 把这一帧的
+// 手指变成热座那份 `Keys`（`HotSeat.Poll` 原样吃）。三条规则冒烟 `-touch` 各打一行、这里逐行核对：按下去落在哪个键里
+// 就算哪个键，滑出矩形也不松（大拇指按着会漂）、抬手才松；`Pressed` 只在按下去的那一帧有；落在空处不算。
+// 布局本身也查一遍：19 个键全在屏幕里、两两不重叠（重叠的手指按下去算哪个说不清）。
+func TestCSharpTouchButtonsMapFingers(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-touch", "1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -touch: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		// 左下 ← 和右下开火同时按下；← 那根手指滑出矩形还按着；← 抬手；开火抬手、同时按下武器 4；落在空处；全部抬起。
+		"client   touch  1  held=0x201 pressed=0x201",
+		"client   touch  2  held=0x201 pressed=0x0",
+		"client   touch  3  held=0x200 pressed=0x0",
+		"client   touch  4  held=0x4000 pressed=0x4000",
+		"client   touch  5  held=0x4000 pressed=0x0",
+		"client   touch  6  held=0x0 pressed=0x0",
+		// 中间那块瞄准 / 力度：上左抬高、下右减力度。
+		"client   touch  7  held=0x4 pressed=0x4",
+		"client   touch  8  held=0x40 pressed=0x40",
+		"client   touch  layout 19 buttons, all inside the screen, no two overlapping",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the touch smoke did not print %q:\n%s", want, out)
+		}
+	}
 }

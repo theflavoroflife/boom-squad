@@ -47,7 +47,7 @@ internal static class NetBridgeSmoke
 {
     static int Main(string[] args)
     {
-        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, autoPass = null, archive = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null, profile = null;
+        string gate = null, match = null, name = null, api = null, playReplay = null, seekCheck = null, hats = null, hotSeat = null, touch = null, autoPass = null, archive = null, hotSeatBot = null, opponent = null, threaded = null, twoHumans = null, shop = null, profile = null;
         int frameMs = 16;
         uint rejoinAt = 0;
         bool asyncBegin = false;
@@ -64,6 +64,7 @@ internal static class NetBridgeSmoke
                 case "-seek-check": seekCheck = args[i + 1]; break;
                 case "-hats": hats = args[i + 1]; break;
                 case "-hotseat": hotSeat = args[i + 1]; break;
+                case "-touch": touch = args[i + 1]; break;
                 case "-autopass": autoPass = args[i + 1]; break;
                 case "-hotseat-bot": hotSeatBot = args[i + 1]; break;
                 case "-opponent": opponent = args[i + 1]; break;
@@ -160,6 +161,8 @@ internal static class NetBridgeSmoke
             }
             return BotSeatRun(seed, threaded == "1");
         }
+        if (touch != null)
+            return TouchRun();
         if (hotSeat != null)
         {
             ulong seed;
@@ -585,6 +588,70 @@ internal static class NetBridgeSmoke
                     throw;
             }
         }
+    }
+
+    // `-touch`：不联机、不碰 sim。把 `TouchButtons` 的默认布局摆出来，喂八帧写死的手指，每帧一行 held / pressed，
+    // 最后核对布局（全在屏幕里、两两不重叠）。hosts/matchd 的 `TestCSharpTouchButtonsMapFingers` 逐行核对。
+    // 坐标是归一化的（0..1，原点左上），和 Unity 的 `Input.touches` 的像素坐标（原点左下）不一样 —— 换算在 `BoomSquadRunner`。
+    static int TouchRun()
+    {
+        TouchButtons buttons = new TouchButtons(TouchButtons.Phone());
+        TouchPoint[] f = new TouchPoint[4];
+        int Touch(int i, int id, float x, float y, bool ended)
+        {
+            f[i] = new TouchPoint(id, x, y, ended);
+            return i + 1;
+        }
+        // 两个手指同时按在 ← 和开火上；第二帧 ← 那根滑到 0.30（早出了 0.02..0.16 那个矩形）。
+        Keys k = buttons.Poll(f, Touch(Touch(0, 1, 0.08f, 0.85f, false), 2, 0.92f, 0.85f, false));
+        Console.WriteLine("client   touch  1  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        k = buttons.Poll(f, Touch(Touch(0, 1, 0.30f, 0.85f, false), 2, 0.92f, 0.85f, false));
+        Console.WriteLine("client   touch  2  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        // ← 抬手（这一帧还带着它，Ended）。
+        k = buttons.Poll(f, Touch(Touch(0, 1, 0.30f, 0.85f, true), 2, 0.92f, 0.85f, false));
+        Console.WriteLine("client   touch  3  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        // 开火抬手，同一帧第三根手指按在武器 4 上（顶上那一排的第 4 格：0.19 + 3×0.09 .. +0.09）。
+        k = buttons.Poll(f, Touch(Touch(0, 2, 0.92f, 0.85f, true), 3, 0.47f, 0.06f, false));
+        Console.WriteLine("client   touch  4  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        // 第四根手指落在空处：不算任何键。
+        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.06f, false), 4, 0.10f, 0.50f, false));
+        Console.WriteLine("client   touch  5  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.06f, true), 4, 0.10f, 0.50f, true));
+        Console.WriteLine("client   touch  6  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        // 中间那一块：上左 = 抬高炮口，下右 = 减力度。
+        k = buttons.Poll(f, Touch(0, 5, 0.45f, 0.30f, false));
+        Console.WriteLine("client   touch  7  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 5, 0.45f, 0.30f, true));
+        k = buttons.Poll(f, Touch(0, 6, 0.55f, 0.70f, false));
+        Console.WriteLine("client   touch  8  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 6, 0.55f, 0.70f, true));
+
+        TouchButton[] layout = TouchButtons.Phone();
+        string bad = null;
+        foreach (TouchButton b in layout)
+        {
+            if (b.X < 0f || b.Y < 0f || b.W <= 0f || b.H <= 0f || b.X + b.W > 1f || b.Y + b.H > 1f)
+                bad = b.Key + " is not inside the screen";
+        }
+        for (int i = 0; i < layout.Length && bad == null; i++)
+            for (int j = i + 1; j < layout.Length; j++)
+            {
+                TouchButton a = layout[i], c = layout[j];
+                if (a.X < c.X + c.W && c.X < a.X + a.W && a.Y < c.Y + c.H && c.Y < a.Y + a.H)
+                    bad = a.Key + " overlaps " + c.Key;
+            }
+        if (bad != null)
+        {
+            Console.Error.WriteLine("netsmoke: touch layout: " + bad);
+            return 2;
+        }
+        Console.WriteLine("client   touch  layout " + layout.Length + " buttons, all inside the screen, no two overlapping");
+        return 0;
+    }
+
+    static string Hex(HotKey k)
+    {
+        return "0x" + ((uint)k).ToString("x");
     }
 
     // `-hotseat <seed>`：不联机，本地开一局（`SimMatch.LocalSpec`），`HotSeat.Poll` 按下面这份写死的按键表把键盘变成帧，
