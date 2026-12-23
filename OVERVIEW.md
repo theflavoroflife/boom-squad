@@ -41,7 +41,13 @@
 > **2026-12-22 用户重申：推迟可以接受，但手机端不是"永远不做"。** 范围表里"推迟"的意思是"PC / Steam
 > 跑通之后再做"，不是砍掉。重开时按 ARCHITECTURE §2.5 留好的路走：sim 编成 iOS staticlib / Android `.so`
 > 当 Unity 原生插件，要补的是触屏操作（§14 第 6 条：重新设计，不是移植）、IL2CPP AOT 校验、APK / IPA
-> 构建管线（iOS 要 Mac + Apple Developer）。在那之前不花时间在移动端上。
+> 构建管线（iOS 要 Mac + Apple Developer）。
+>
+> **2026-12-23 用户定：移动端是接下来的重点。** 上面"在那之前不花时间在移动端上"作废。路还是 §2.5 那一条，
+> 顺序是：先把 sim 编成 Android `.so` 并在 Android 上跑过确定性测试（本机有 Android SDK / NDK 28 和模拟器，
+> 没有 Unity 编辑器）→ C# 绑定按平台走（Android 加载 `libsim_ffi.so`，iOS 是 `__Internal` 静态链接）→ 触屏操作和
+> uGUI 的 HUD → APK（Windows 上能编）/ IPA（要 Mac）。**PC 那一侧 Unity 客户端还没在编辑器里跑过**，这一条没有变，
+> 移动端会让它更难查 —— 桌面上先跑通一次仍是第一步。
 
 ---
 
