@@ -158,6 +158,7 @@ namespace UnityEngine
 
     public static class GUI
     {
+        public static Color color { get; set; }
         public static void Label(Rect position, string text) { }
         public static void Box(Rect position, string text) { }
         // 放录像的进度条和两个按钮。

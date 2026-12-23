@@ -96,8 +96,9 @@ Linux 同一个哈希。这是第 5 个目标；GitHub 的 CI 里也有这一列
 **触屏操作**（2026-12-23）：`TouchButtons.cs` 是手机横屏的 19 个虚拟按键（顶上 1–9 选武器，左下 ← →，右下 跳 / 后空翻 / 开火，
 开火上面结束回合，中间一块 瞄准 ↑↓ / 力度 +−），把这一帧的手指变成热座那份 `Keys` —— `HotSeat.Poll` 原样吃。手指按下去落在
 哪个键里就一直是那个键的，滑出不松、抬手才松。`BoomSquadRunner.ReadTouches` 把 Unity 的像素坐标换算进去，和键盘"或"在一起。
-闸：`TestCSharpTouchButtonsMapFingers`（八帧写死的手指逐行核对 + 布局不越界不重叠；去掉"滑出不松"会红）。
-还没有的：按键画到屏幕上（uGUI HUD，下一步）、在真手上试过手感。
+闸：`TestCSharpTouchButtonsMapFingers`（八帧写死的手指逐行核对 + 布局不越界不重叠 + 每个键有字且不重；去掉"滑出不松"会红）。
+按键也画到屏幕上了（`BoomSquadRunner.DrawTouch`：有手指碰过屏幕才画，照同一张表画半透明方块，按着的加方括号）。
+还没有的：桌面上那套按像素写死的 HUD（状态框 / 回放条 / 商城）在手机上重排、在真手上试过手感。
 
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和

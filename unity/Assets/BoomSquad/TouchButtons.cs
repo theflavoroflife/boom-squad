@@ -80,6 +80,40 @@ namespace BoomSquad
             return list.ToArray();
         }
 
+        // 上一次 `Poll` 之后按着的键（画按键时给按着的那个换个样子）。
+        public HotKey Held
+        {
+            get { return previous; }
+        }
+
+        // 画在按键上的字。键和字一一对应（冒烟 `-touch` 核对过）。
+        public static string Label(HotKey key)
+        {
+            switch (key)
+            {
+                case HotKey.Left: return "<";
+                case HotKey.Right: return ">";
+                case HotKey.Up: return "aim ^";
+                case HotKey.Down: return "aim v";
+                case HotKey.X: return "pow +";
+                case HotKey.Z: return "pow -";
+                case HotKey.J: return "jump";
+                case HotKey.B: return "flip";
+                case HotKey.Space: return "FIRE";
+                case HotKey.Enter: return "end";
+                case HotKey.Key1: return "1";
+                case HotKey.Key2: return "2";
+                case HotKey.Key3: return "3";
+                case HotKey.Key4: return "4";
+                case HotKey.Key5: return "5";
+                case HotKey.Key6: return "6";
+                case HotKey.Key7: return "7";
+                case HotKey.Key8: return "8";
+                case HotKey.Key9: return "9";
+                default: return "";
+            }
+        }
+
         // 喂这一帧的 `count` 根手指，返回交给 `HotSeat.Poll` 的 `Keys`。
         public Keys Poll(TouchPoint[] touches, int count)
         {

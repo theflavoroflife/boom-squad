@@ -1659,7 +1659,7 @@ func TestUnityEditorScriptsCompile(t *testing.T) {
 // 触屏（移动端第 4 步）：手机上没有键盘，屏幕上摆一组虚拟按键（归一化坐标，原点左上），`TouchButtons.Poll` 把这一帧的
 // 手指变成热座那份 `Keys`（`HotSeat.Poll` 原样吃）。三条规则冒烟 `-touch` 各打一行、这里逐行核对：按下去落在哪个键里
 // 就算哪个键，滑出矩形也不松（大拇指按着会漂）、抬手才松；`Pressed` 只在按下去的那一帧有；落在空处不算。
-// 布局本身也查一遍：19 个键全在屏幕里、两两不重叠（重叠的手指按下去算哪个说不清）。
+// 布局本身也查一遍：19 个键全在屏幕里、两两不重叠（重叠的手指按下去算哪个说不清），每个键都有字、字不重。
 func TestCSharpTouchButtonsMapFingers(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("the Unity side is a Windows DLL; this smoke runs only on Windows")
@@ -1681,6 +1681,7 @@ func TestCSharpTouchButtonsMapFingers(t *testing.T) {
 		"client   touch  7  held=0x4 pressed=0x4",
 		"client   touch  8  held=0x40 pressed=0x40",
 		"client   touch  layout 19 buttons, all inside the screen, no two overlapping",
+		"client   touch  labels 19 buttons, every one named, no two alike",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

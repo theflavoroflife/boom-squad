@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using BoomSquad;
 
@@ -646,6 +647,25 @@ internal static class NetBridgeSmoke
             return 2;
         }
         Console.WriteLine("client   touch  layout " + layout.Length + " buttons, all inside the screen, no two overlapping");
+        // 每个键都有一个画在屏幕上的字，而且两两不同（画出来才知道手指按的是什么）。
+        var seen = new Dictionary<string, HotKey>();
+        for (int i = 0; i < layout.Length && bad == null; i++)
+        {
+            string label = TouchButtons.Label(layout[i].Key);
+            HotKey other;
+            if (label == null || label == "")
+                bad = layout[i].Key + " has no label";
+            else if (seen.TryGetValue(label, out other))
+                bad = layout[i].Key + " and " + other + " share the label " + label;
+            else
+                seen.Add(label, layout[i].Key);
+        }
+        if (bad != null)
+        {
+            Console.Error.WriteLine("netsmoke: touch labels: " + bad);
+            return 2;
+        }
+        Console.WriteLine("client   touch  labels " + seen.Count + " buttons, every one named, no two alike");
         return 0;
     }
 

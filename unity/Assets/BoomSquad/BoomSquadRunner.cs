@@ -505,6 +505,28 @@ namespace BoomSquad
                 DrawShop();
             if (page != null)
                 DrawProfile();
+            // 触屏的虚拟按键：这台机器上有手指碰过屏幕才画（`touchButtons` 第一次 `ReadTouches` 时建），桌面上一成不变。
+            if (touchButtons != null)
+                DrawTouch();
+        }
+
+        // 照 `TouchButtons.Phone()` 那张表把每个键画成一块半透明的方块加一个字（`TouchButtons.Label`），按着的那个加方括号。
+        // 坐标是归一化的，乘上屏幕宽高；上面 `GUI.Box(new Rect(10, 10, 1100, 90), …)` 那套是按桌面窗口写死的，手机上要重排 —— 那是另一件事。
+        void DrawTouch()
+        {
+            TouchButton[] layout = TouchButtons.Phone();
+            Color fill = GUI.color;
+            fill.a = 0.45f;
+            GUI.color = fill;
+            HotKey held = touchButtons.Held;
+            for (int i = 0; i < layout.Length; i++)
+            {
+                TouchButton b = layout[i];
+                var r = new Rect(b.X * Screen.width, b.Y * Screen.height, b.W * Screen.width, b.H * Screen.height);
+                string label = TouchButtons.Label(b.Key);
+                GUI.Box(r, (held & b.Key) != 0 ? "[" + label + "]" : label);
+            }
+            GUI.color = Color.white;
         }
 
         // 左边、状态框下面一块：个人页。战绩一行、一局一行（局号、状态、结果、看录像的按钮 —— 联机打着的时候不给点：放像和
