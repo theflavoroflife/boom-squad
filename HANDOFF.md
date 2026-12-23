@@ -20,7 +20,9 @@
    没有的：本机没有 Unity 编辑器；arm64 只编了没跑；uGUI HUD 还没开始（C# 按平台的绑定、触屏按键见下面两条）。
    **CI 加了 `android` 一列**（2026-12-23）：`.github/workflows/ci.yml` 的 `android` job 交叉编两份 `.so`，再在
    runner 的 x86_64 模拟器上跑 `scripts/android.sh check`；矩阵 job 改成 15 格、`needs` 带上它。
-   第一次跑的结果见 §3（本机没有 Linux / KVM，这一列只能到 CI 上才知道成不成）。
+   第一次跑的结果见 §3 —— 第 183 次（`e6d5732`）这一格绿了：模拟器上三种预填 + m0 都是 `0xfafc2545691994d2`。
+   中间红了三次（177 / 181 / 182），都不是 sim 的问题：runner 上 `sdkmanager` 不在 PATH；`emulator -list-avds` 列成空；
+   `avdmanager` 根本没把 AVD 写出来 —— 最后是 `scripts/android.sh avd` 自己写那两个 ini。
    **C# 绑定按平台走了**（2026-12-23）：`SimNative.Library` —— iOS（`UNITY_IOS && !UNITY_EDITOR`）是 `__Internal`，其余 `sim_ffi`；
    `kernel32` / 归档那条路只在"不是手机，或者是编辑器"时编进去。`Editor/MobilePlugins.cs`（菜单 Boom Squad → Install
    mobile sim plugin）把 `target/*-linux-android/release/libsim_ffi.so` 装进 `Plugins/Android/<ABI>/`、iOS 的 `.a` 装进
@@ -62,6 +64,12 @@
    第 168 次（`52014d8`，`-at`）全绿，macOS 这一列也跑了；第 169 次（`9180b42`）/ 第 171 次（`5c3de76`，
    R6 的闸）又都是 6 格绿、macOS 排队取消（第七、八次），第 170 次（`a1934dc`）全绿。macOS 那一列
    最近 12 次（160–171）里 7 次排队取消 —— 要么给它更长的排队时间，要么这一列只在手动触发时跑，是用户的决定。
+   **CI 加 Android 列（2026-12-23）**：第 176 次（`2235947`）6 格绿、macOS 排队取消；第 177 次（`5961d62`，`android` job 第一次）
+   Android 红在 `sdkmanager` 不在 PATH（退出码 127）、交叉编那一步是过的；第 178 次（`552434a`）macOS 排到了并绿、Android 同上；
+   第 179 / 180 次同 177。第 181 次（`d334739`）Android 红在 `emulator -list-avds` 为空；第 182 次（`f8c967f`）查出 `~/.android/avd`
+   根本不存在（avdmanager 没写）。第 183 次（`e6d5732`）**Android 绿**（交叉编 arm64 591 KB / x86_64 572 KB，模拟器上 golden
+   `0xfafc2545691994d2`），其余 5 格绿，macOS 排队取消（最近 15 次里第 9 次），15 格矩阵跟着 skipped。
+   这 8 次里 GitHub 的队列很慢：每次推送后排 7–15 分钟才开跑。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到
