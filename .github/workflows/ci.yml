@@ -226,13 +226,17 @@ jobs:
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: cross-compile both ABIs
         run: bash scripts/android.sh build
+      # runner 自带 SDK / NDK / emulator，但 `sdkmanager` / `avdmanager` 不在 PATH 上（第一次跑：退出码 127）。
+      # 系统镜像那一步的输出要留着：它是最慢、最容易断的一步。
       - name: golden on the x86_64 emulator
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "system-images;android-34;default;x86_64" >/dev/null 2>&1
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "system-images;android-34;default;x86_64" >/dev/null
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          echo no | avdmanager create avd -n ci -k "system-images;android-34;default;x86_64" --force >/dev/null
+          echo no | avdmanager create avd -n ci -k "system-images;android-34;default;x86_64" --force
           bash scripts/android.sh check
 
   # ── M4：房间 + 锁步 + 两人联机 ───────────────────────────────────
