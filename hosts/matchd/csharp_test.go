@@ -1445,6 +1445,54 @@ func TestUnityShellCompiles(t *testing.T) {
 		append(append([]string{}, csharpSources...), shellSources...)...)...)
 }
 
+// 移动端第 3 步：C# 这一侧的库名按平台走。Unity 的平台是编译符号（`UNITY_ANDROID` / `UNITY_IOS`，编辑器里是 `UNITY_EDITOR_*`），
+// 这里把那几组符号喂给 csc，各编一个只打 `SimNative.Library` 的小程序。iOS 那边 `sim` 是静态链接进可执行文件的，
+// P/Invoke 的库名必须是 `__Internal`；Android 和桌面一样写 `sim_ffi`（Android 的运行时自己补成 `libsim_ffi.so`）。
+// 真机上加载得到加载不到，这里验不了 —— 没有 Unity，也没有 arm64 的机器；验的是"编译符号给对了，名字就换"。
+func TestSimNativeLibraryNameFollowsThePlatform(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; the Unity shell check runs only on Windows")
+	}
+	csc := findCsc(t)
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "LibraryProbe.cs")
+	// 不碰任何一个 P/Invoke：静态构造函数读环境变量、按平台调 kernel32，在这台 Windows 上两条路都走得到，但这里只问常量。
+	src := "class LibraryProbe { static void Main() { System.Console.WriteLine(BoomSquad.SimNative.Library); } }\n"
+	if err := os.WriteFile(probe, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct{ defines, want string }{
+		{"", "sim_ffi"},
+		{"UNITY_ANDROID;UNITY_ANDROID_64", "sim_ffi"},
+		{"UNITY_IOS", "__Internal"},
+		{"UNITY_IOS;UNITY_EDITOR;UNITY_EDITOR_OSX", "sim_ffi"}, // 编辑器里哪怕是 iOS 平台，也是宿主上的动态库
+	} {
+		exe := filepath.Join(dir, "probe"+strconv.Itoa(i)+".exe")
+		args := []string{"/nologo", "/platform:x64", "/warnaserror+", "/out:" + exe, "/main:LibraryProbe"}
+		if c.defines != "" {
+			args = append(args, "/define:"+c.defines)
+		}
+		for _, s := range csharpSources {
+			if s == "unity/Tests/NetBridgeSmoke.cs" {
+				continue // 它有自己的 Main
+			}
+			args = append(args, filepath.Join(root, filepath.FromSlash(s)))
+		}
+		args = append(args, probe)
+		if msg, err := exec.Command(csc, args...).CombinedOutput(); err != nil {
+			t.Fatalf("csc (%s): %v\n%s", c.defines, err, msg)
+		}
+		out, err := exec.Command(exe).CombinedOutput()
+		if err != nil {
+			t.Fatalf("probe (%s): %v\n%s", c.defines, err, out)
+		}
+		if got := strings.TrimSpace(string(out)); got != c.want {
+			t.Errorf("defines %q: SimNative.Library = %q, want %q", c.defines, got, c.want)
+		}
+	}
+}
+
 // buildCSharp 把冒烟程序编成 `<chain 目录>/NetBridgeSmoke.exe`，原生 `sim_ffi.dll` 放在它旁边。
 func buildCSharp(t *testing.T, c *chain) string {
 	t.Helper()
@@ -1576,4 +1624,33 @@ func TestCSharpLoadsTheSimFromTheArchiveDir(t *testing.T) {
 	if !strings.Contains(string(out), "client   simdir  "+archive) {
 		t.Fatalf("the smoke did not say which directory it took the sim from:\n%s", out)
 	}
+}
+
+// Editor/ 下的脚本只有 Unity 编辑器编得了；这里拿手写的 UnityEditor 替身（`unity/Tests/UnityEditorStub.cs`）
+// 把它们编一遍（`UNITY_EDITOR` 是编辑器里一定有的符号）。MobilePlugins.cs 是移动端第 3 步的那一半：
+// 把交叉编好的 `libsim_ffi.so` / `libsim_ffi.a` 装进 Plugins/ 并按平台、按 ABI 设好导入设置。
+func TestUnityEditorScriptsCompile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; the Unity shell check runs only on Windows")
+	}
+	csc := findCsc(t)
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	run := func(out string, args ...string) {
+		t.Helper()
+		argv := []string{"/nologo", "/warnaserror+", "/out:" + out}
+		argv = append(argv, args...)
+		for i, a := range argv {
+			if strings.HasSuffix(a, ".cs") {
+				argv[i] = filepath.Join(root, filepath.FromSlash(a))
+			}
+		}
+		if msg, err := exec.Command(csc, argv...).CombinedOutput(); err != nil {
+			t.Fatalf("csc %s: %v\n%s", filepath.Base(out), err, msg)
+		}
+	}
+	stubs := filepath.Join(dir, "UnityStubs.dll")
+	run(stubs, "/target:library", "unity/Tests/UnityEngineStub.cs", "unity/Tests/UnityEditorStub.cs")
+	// HotSeatScene.cs 用了 UnityEditorSceneManager / NewSceneSetup 这些替身里没有的，只编移动端这一个。
+	run(filepath.Join(dir, "Editor.dll"), "/target:library", "/define:UNITY_EDITOR", "/r:"+stubs, "unity/Assets/BoomSquad/Editor/MobilePlugins.cs")
 }

@@ -104,15 +104,29 @@ namespace BoomSquad
 
     internal static class SimNative
     {
+        // 库名按平台走（移动端，OVERVIEW §0.5）。Unity 的平台是编译符号：
+        //   iOS 真机 / 模拟器   `__Internal` —— sim 是静态链接进可执行文件的（`sim-ffi` 的 staticlib），
+        //                       iOS 不许下载代码、也不带 app 自己的 .dylib，P/Invoke 只能指向自己；
+        //   Android             `sim_ffi` —— 和桌面同名，Android 的运行时自己补成 `libsim_ffi.so`
+        //                       （`Assets/Plugins/Android/<ABI>/`，Editor/AndroidPlugins.cs 装进去）；
+        //   编辑器              永远是宿主上的那份（Windows 上是 `sim_ffi.dll`），和当前切到哪个平台无关。
+        // `DllImport` 的参数必须是常量，所以只能用 `#if` 换这个常量，下面 46 条导入不用动。
+#if UNITY_IOS && !UNITY_EDITOR
+        internal const string Library = "__Internal";
+#else
         internal const string Library = "sim_ffi";
+#endif
         internal const CallingConvention Convention = CallingConvention.Cdecl;
 
         // 版本归档（OVERVIEW §16.1）在 Unity 这一侧：`DllImport("sim_ffi")` 是编译期绑死的名字，运行时换不了，
         // 但 Windows 找 DLL 的目录可以换。环境变量 `BOOM_SQUAD_SIM_DIR` 指向一个"一个版本一个目录"的归档里的
         // 某一版（`<归档>/v<N>/sim_ffi.dll`），设了就先把搜索路径带过去，之后 46 个 P/Invoke 都从那里加载。
         // 没设就是原样：exe 旁边（编辑器里是 `Assets/Plugins/x86_64/`）。`Replay.AbiVersion` 挑目录。
+        // 只有 Windows 有这件事（`kernel32`）；归档是给桌面上的独立程序的，手机上只有当前这一版。
+        // 编辑器里切到 Android / iOS 平台时 `UNITY_ANDROID` / `UNITY_IOS` 也在，但跑的仍是 Windows 上的编辑器进程。
         internal const string SimDirVariable = "BOOM_SQUAD_SIM_DIR";
 
+#if !(UNITY_ANDROID || UNITY_IOS) || UNITY_EDITOR
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string path);
 
@@ -122,6 +136,7 @@ namespace BoomSquad
             if (!string.IsNullOrEmpty(dir) && SetDllDirectory(dir))
                 Console.WriteLine("client   simdir  " + dir);
         }
+#endif
 
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_version();
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint sim_state_size();

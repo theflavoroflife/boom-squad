@@ -87,6 +87,12 @@ bash scripts/android.sh check         # Android 那一列（x86_64 模拟器上�
 Linux 同一个哈希。这是第 5 个目标；GitHub 的 CI 里也有这一列了（`android` job：交叉编两份 `.so`，
 再在 runner 的 x86_64 模拟器上跑 `check`，2026-12-23 加），arm64 真机上还没跑过。
 
+**C# 绑定按平台走**（2026-12-23）：`SimNative.Library` 在 iOS 上是 `__Internal`（静态链接），其余平台都是 `sim_ffi`
+（Android 的运行时自己补成 `libsim_ffi.so`）；两个名字各有 csc 编出来的检查（`TestSimNativeLibraryNameFollowsThePlatform`）。
+把编好的库装进 Unity 工程：菜单 **Boom Squad → Install mobile sim plugin**（`Editor/MobilePlugins.cs`，把两份 `.so` 放进
+`Assets/Plugins/Android/<ABI>/`、`libsim_ffi.a` 放进 `Assets/Plugins/iOS/`，并设好"只给这个平台、这个 ABI"）。
+这一步只验到"编得过"；真机上加载得到加载不到要等 Unity + 真机。
+
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（镜像到 GitHub 时用）。

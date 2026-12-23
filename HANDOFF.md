@@ -17,11 +17,17 @@
    两份 `libsim_ffi.so`；`check` 在本机 Android 模拟器（`Medium_Phone_API_37.0`，x86_64）上推 `sim-check` 跑 golden，
    三种预填 + m0 都是 `0xfafc2545691994d2`、`RESULT PASS` —— 第 5 个目标，和其余四列同一个哈希。
    要的：Rust 目标 `aarch64-linux-android` / `x86_64-linux-android`、`D:\Android\Sdk` 的 NDK 28。
-   没有的：本机没有 Unity 编辑器；arm64 只编了没跑；触屏操作 / uGUI HUD / C# 按平台的绑定
-   （Android `libsim_ffi.so`、iOS `__Internal`）都还没开始。
+   没有的：本机没有 Unity 编辑器；arm64 只编了没跑；触屏操作 / uGUI HUD 还没开始（C# 按平台的绑定见下一条）。
    **CI 加了 `android` 一列**（2026-12-23）：`.github/workflows/ci.yml` 的 `android` job 交叉编两份 `.so`，再在
    runner 的 x86_64 模拟器上跑 `scripts/android.sh check`；矩阵 job 改成 15 格、`needs` 带上它。
    第一次跑的结果见 §3（本机没有 Linux / KVM，这一列只能到 CI 上才知道成不成）。
+   **C# 绑定按平台走了**（2026-12-23）：`SimNative.Library` —— iOS（`UNITY_IOS && !UNITY_EDITOR`）是 `__Internal`，其余 `sim_ffi`；
+   `kernel32` / 归档那条路只在"不是手机，或者是编辑器"时编进去。`Editor/MobilePlugins.cs`（菜单 Boom Squad → Install
+   mobile sim plugin）把 `target/*-linux-android/release/libsim_ffi.so` 装进 `Plugins/Android/<ABI>/`、iOS 的 `.a` 装进
+   `Plugins/iOS/`。闸：`TestSimNativeLibraryNameFollowsThePlatform`（四组编译符号各编一个探针；改之前 iOS 那格红）、
+   `TestUnityEditorScriptsCompile`（拿 `unity/Tests/UnityEditorStub.cs` 把 Editor 脚本编一遍）。
+   没验的：真机 / Unity 编辑器里加载；iOS 的 `.a` 要 Mac 才编得出来（`cargo rustc --crate-type staticlib`，不能写进
+   Cargo.toml —— wasm 目标不认 staticlib，本机试过，编不过）。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，
