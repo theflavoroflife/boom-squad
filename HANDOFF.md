@@ -12,6 +12,13 @@
    径向分量那一句）全绿、没闸抓住~~（位置每 tick 被 `d > len` 拉回弧上，只有速度才看得见；2026-12-22 补了
    `a_swing_keeps_no_speed_that_stretches_the_rope`，量速度沿绳向外的分量：正常 334、变异 524,606，R1–R11 现在全红）；
    为 R2 / R3 补了 `a_swing_drops_the_pulling_speed_feels_gravity_and_keeps_the_rope_length`（先看它在变异下红）。
+   **移动端：sim 在 Android 上跑通了**（2026-12-23，用户定移动端是接下来的重点，`OVERVIEW.md` §0.5 已改）：
+   `scripts/android.sh build` 用 NDK 的 clang 交叉编 `sim-ffi` → `arm64-v8a`（590,872 字节）/ `x86_64`（571,816 字节）
+   两份 `libsim_ffi.so`；`check` 在本机 Android 模拟器（`Medium_Phone_API_37.0`，x86_64）上推 `sim-check` 跑 golden，
+   三种预填 + m0 都是 `0xfafc2545691994d2`、`RESULT PASS` —— 第 5 个目标，和其余四列同一个哈希。
+   要的：Rust 目标 `aarch64-linux-android` / `x86_64-linux-android`、`D:\Android\Sdk` 的 NDK 28。
+   没有的：本机没有 Unity 编辑器；CI 没有这一列；arm64 只编了没跑；触屏操作 / uGUI HUD / C# 按平台的绑定
+   （Android `libsim_ffi.so`、iOS `__Internal`）都还没开始。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

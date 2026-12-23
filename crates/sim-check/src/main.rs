@@ -3,7 +3,7 @@
 //! 一个目标 × 三种 `scratch` 预填，跑同一份 golden 场景，打印哈希。
 //!
 //! ```text
-//! sim-check 3 0xfafc2545691994d2  lang=en
+//! sim-check --lang en
 //! target   wasm32/wasi  endian=little
 //! cell     zero  0xfafc2545691994d2  OK
 //! cell     ones  0xfafc2545691994d2  OK

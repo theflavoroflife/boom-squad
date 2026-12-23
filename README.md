@@ -78,7 +78,13 @@ cargo build --release -p sim-check    # 下面那行比的原生二进制是 rel
 go run ./hosts/wazero-check -v        # wasm 那一列，并和原生逐格比
 go run ./hosts/wazero-check -ticks 10000
 go run ./hosts/wazero-ffi -v          # 同一个 sim，但经 FFI 指针驱动
+bash scripts/android.sh check         # Android 那一列（x86_64 模拟器上的 sim-check）
 ```
+
+**Android（2026-12-23）**：`scripts/android.sh build` 用 NDK 自带的 clang 把 `sim-ffi` 交叉编成
+`arm64-v8a` / `x86_64` 两份 `libsim_ffi.so`（给 Unity 当原生插件，ARCHITECTURE §2.5）；`check` 起（或用已经开着的）
+模拟器，把 x86_64 的 `sim-check` 推上去跑 golden：三种预填 + m0 都是 `0xfafc2545691994d2`，退出码 0 —— 和桌面、wasm、
+Linux 同一个哈希。这是第 5 个目标，**CI 还没有这一列**（Linux runner 上起模拟器没有配），arm64 真机上还没跑过。
 
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
