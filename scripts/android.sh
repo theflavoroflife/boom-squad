@@ -65,8 +65,18 @@ check() {
 	[ -f "$adb" ] || adb="$adb.exe"
 	# 模拟器没开就开一个（无窗口）；已经开着的直接用。
 	if ! "$adb" devices 2>/dev/null | grep -q -E '^emulator-[0-9]+\s+device'; then
-		local avd
-		avd=$("$ANDROID_HOME/emulator/emulator" -list-avds 2>/dev/null | head -1)
+		# `-list-avds` 在有的机器上一行都不给（CI 第一次：avdmanager 建好了，它却列成空，stderr 还被吞了）：
+		# 那一行原样打出来，空的话退回去数 ~/.android/avd/*.ini。
+		local avds avd
+		avds=$("$ANDROID_HOME/emulator/emulator" -list-avds 2>&1)
+		echo "android  avds: $avds" | head -3
+		avd=${avds%%$'\n'*}
+		case $avd in '' | *ERROR* | *error*)
+			avd=$(ls "$HOME"/.android/avd/*.ini 2>/dev/null | head -1)
+			avd=${avd##*/}
+			avd=${avd%.ini}
+			;;
+		esac
 		[ -n "$avd" ] || { echo "android.sh: no AVD" >&2; return 2; }
 		"$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect >/dev/null 2>&1 &
 		echo "android  emulator $avd booting"
