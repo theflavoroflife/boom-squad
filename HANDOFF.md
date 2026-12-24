@@ -94,6 +94,10 @@
    **面板的按钮按手指的尺寸画**（同日）：`PanelMetrics.For(touch)` —— 有触屏时一行 48、按钮 130×44，桌面一行 24、按钮 90×20，
    商城 / 个人页的高跟着行数走（60 + 行 × 行高 + 50）。`DrawProfile` / `DrawShop` 用它 —— 这两个是 MonoBehaviour，只验到编得过；
    数字由冒烟 `-touch` 的 `panel mouse|touch` 两行核对（`TestCSharpHudScaleIsUniform`），变异：触屏行高改 24 → 红。
+   **录像能关掉了，手机上也能控制**（2026-12-24）：`Esc` 关录像回局面（`CloseReplay`，地形整张重画：热座 `terrainDirty`、
+   联机 `Room.TerrainDirty`）；放录像时触屏换 `TouchButtons.Replay()` 那张表（play/pause、+1、-1、back = Profile 位），
+   表只在没有手指按着时换（换表会忘掉"这根手指是哪个键"），放录像时 Profile 位不再开 / 关个人页。冒烟 `replay 1–5` 帧；
+   变异：back 改成 Shop 位 → 红。接线在 MonoBehaviour 里，只验到编得过。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）

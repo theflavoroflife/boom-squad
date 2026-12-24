@@ -719,6 +719,10 @@ max=1966 wind=-22% bar=-17`；`TestCSharpHudShowsTheWind` 核：第 1 tick 的 `
   （版本 3 才有，老录像谁都不戴）；读不到 / 解析不了记一次异常、状态框里留着那一行，不去联机。**控制**（2026-12-21 起）：
   空格暂停 / 继续，`.` 前进一个 tick，`,` 退一个 tick（`ReplayPlayer.Seek`），框下面一条进度条可以拖（`OnGUI` 只记下拖到哪，
   `Update` 里才 `Seek`）、一个暂停 / 继续、一个单步的按钮；状态行暂停时是 `Replay  tick N / T  [paused] …`。
+  **关掉录像**（2026-12-24）：`Esc` 回到局面（以前放了就回不去）；关掉之后地形整张重画一遍（录像里挖的坑不属于真局面）。
+  手机上放录像换成另一张表（`TouchButtons.Replay`，右下角 4 个：play/pause、+1、-1、back）—— back 等于 `Esc`，
+  放录像时它不开 / 关个人页；表只在没有手指按着时才换。闸：`TestCSharpTouchButtonsMapFingers` 的 `replay 1–5` 帧
+  （back 按成别的键会红）；`BoomSquadRunner` 里接线的那一半只验到编得过。
   **热座的入口**（2026-12-21）：勾了 `hotSeat`（没填录像）也不联机 —— `Start` 本地开一局（`hotSeatSeed`，默认 7），`Update` 按
   真实时间攒 tick（`hotSeatTicksPerSecond`，默认 60 = 开发窗口的节奏），每个 tick `ReadKeys(Input.GetKey / GetKeyDown)` →
   `Seat.Poll(Local, 0, …)` → `Local.Step`，"刚按下"只算这一帧的第一个 tick（一次性动作一次按键只发一次）；每帧

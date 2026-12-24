@@ -129,6 +129,7 @@ public struct Vector3
         Period, Comma,   // 放录像：`.` 前进一个 tick，`,` 退一个 tick
         Tab,             // 商城面板开 / 关
         P,               // 个人页开 / 关
+        Escape,          // 放录像时关掉录像
     }
 
     public static class Input

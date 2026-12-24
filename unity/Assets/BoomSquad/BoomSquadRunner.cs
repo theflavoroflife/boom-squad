@@ -85,6 +85,8 @@ namespace BoomSquad
         // 放录像：空格暂停 / 继续；`.` 前进一个 tick、`,` 退一个 tick（`ReplayPlayer.Seek`）；进度条拖到哪（OnGUI 只记下来，
         // `Update` 里去 Seek —— OnGUI 一帧跑好几次，不在那里动 sim）。
         bool replayPaused, replayStep;
+        // 热座这一路的地形要整张重画（关掉录像之后一次）。
+        bool terrainDirty;
         int replayWant = -1;
         string replayError;
         bool errorLogged;
@@ -111,7 +113,7 @@ namespace BoomSquad
                 if (Player != null)
                 {
                     if (!Player.Done)
-                        return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks + (replayPaused ? "  [paused]  Space play   . +1 tick   , -1 tick" : "  Space pause");
+                        return "Replay  tick " + Player.Tick + " / " + Player.Replay.Ticks + (replayPaused ? "  [paused]  Space play   . +1 tick   , -1 tick   Esc close" : "  Space pause   Esc close");
                     return "Replay  tick " + Player.Replay.Ticks + "  winner " + Player.Winner +
                         (Player.Verified ? "  OK" : "  FAIL (end hash differs from the header)");
                 }
@@ -191,12 +193,19 @@ namespace BoomSquad
 
         void Update()
         {
-            // 手机上没有键盘：有手指按着就读一次虚拟按键（`ReadTouches`，一帧只能读一次 —— 它记着上一帧的手指），
-            // 商城 / 个人页那两个键在这里就用上，打局用的那几位留给下面热座那一段。
+            // 手机上没有键盘：有手指按着就读一次虚拟按键（`ReadTouches`，一帧只能读一次 —— 它记着上一帧的手指）。
+            // 放录像时换放录像那张表（`TouchButtons.Replay`：back 那一位在放录像时是"关掉录像"，不是开 / 关个人页）。
+            // 表只在没有手指按着时换：换表会把"这根手指按的是哪个键"忘掉，按着 back 的那根手指到了新表里就成了别的键。
+            bool replaying = Player != null;
+            if (touchReplay != replaying && (touchButtons == null || touchButtons.Held == HotKey.None))
+            {
+                touchButtons = null;
+                touchReplay = replaying;
+            }
             Keys touch = Input.touchCount > 0 ? ReadTouches() : default(Keys);
             if (Input.GetKeyDown(shopKey) || (touch.Pressed & HotKey.Shop) != 0)
                 ToggleShop();
-            if (Input.GetKeyDown(profileKey) || (touch.Pressed & HotKey.Profile) != 0)
+            if (Input.GetKeyDown(profileKey) || (!replaying && (touch.Pressed & HotKey.Profile) != 0))
                 ToggleProfile();
             if (page != null && page.Revision != pageSeen)
             {
@@ -221,7 +230,13 @@ namespace BoomSquad
             }
             if (Player != null)
             {
-                if (Input.GetKeyDown(KeyCode.Space))
+                // 手机上的 play/pause、+1、-1、back（`TouchButtons.Replay`）；桌面上多一个 Esc 关录像。
+                if (Input.GetKeyDown(KeyCode.Escape) || (touch.Pressed & HotKey.Profile) != 0)
+                {
+                    CloseReplay();
+                    return;
+                }
+                if (Input.GetKeyDown(KeyCode.Space) || (touch.Pressed & HotKey.Space) != 0)
                     replayPaused = !replayPaused;
                 // 进度条拖了（OnGUI 记下的）：拖到哪就从头重放到哪；`,` 退一个 tick（倒回去只有从头重放一条路）。两样都是 `Seek`，
                 // 它自己把 `CarvedThisFrame` 清空、再记下 0..to 挖过的每一块 —— 这一帧不再按时间走。
@@ -231,7 +246,7 @@ namespace BoomSquad
                     Player.Seek((uint)Math.Max(0, Math.Min(replayWant, (int)Player.Replay.Ticks)));
                     replayWant = -1;
                 }
-                bool back = Input.GetKeyDown(KeyCode.Comma) && Player.Tick > 0;
+                bool back = (Input.GetKeyDown(KeyCode.Comma) || (touch.Pressed & HotKey.Z) != 0) && Player.Tick > 0;
                 if (back)
                     Player.Seek(Player.Tick - 1);
                 scrubbed |= back;
@@ -255,7 +270,7 @@ namespace BoomSquad
                         carry -= steps;
                 }
                 // 单步：`.` 一个 tick（按钮和键都算）。
-                if (!scrubbed && (replayStep || Input.GetKeyDown(KeyCode.Period)))
+                if (!scrubbed && (replayStep || Input.GetKeyDown(KeyCode.Period) || (touch.Pressed & HotKey.X) != 0))
                 {
                     replayStep = false;
                     Player.Step();
@@ -338,7 +353,8 @@ namespace BoomSquad
                             carvedThisFrame.Add(Local.CarvedRect(e));
                 }
                 if (terrain != null)
-                    terrain.Sync(Local, carvedThisFrame, false);
+                    terrain.Sync(Local, carvedThisFrame, terrainDirty);
+                    terrainDirty = false;
                 if (worms != null)
                     worms.Sync(Local);
                 return;
@@ -369,12 +385,15 @@ namespace BoomSquad
         // 触屏 → 热座按键。`TouchButtons` 只认归一化坐标，这里把 Unity 的 `Input.touches`（像素、原点左下）换过去：
         // x 除以宽、y 用 1 减去"除以高"。抬手（Ended / Canceled）那一帧 Unity 还把它列在里面，照原样递过去。
         TouchButtons touchButtons;
+        // `touchButtons` 建的是哪张表：false 打局的（`Phone`），true 放录像的（`Replay`）。
+        bool touchReplay;
         readonly TouchPoint[] touchPoints = new TouchPoint[10];
 
         Keys ReadTouches()
         {
             if (touchButtons == null)
-                touchButtons = new TouchButtons(TouchButtons.Phone());
+                touchReplay = Player != null;
+                touchButtons = new TouchButtons(touchReplay ? TouchButtons.Replay() : TouchButtons.Phone());
             int n = 0;
             for (int i = 0; i < Input.touchCount && n < touchPoints.Length; i++)
             {
@@ -523,19 +542,35 @@ namespace BoomSquad
                 DrawTouch();
         }
 
+        // 关掉录像（Esc，或触屏的 back），回到局面：`Player` 放掉、`Update` 下一帧走热座 / 联机那一路。
+        // 放完的录像也停在这里，直到有人关它。地形要整张重画一遍：录像里挖过的坑不属于真局面（热座走 `terrainDirty`，
+        // 联机走 `RoomClient.TerrainDirty`，都是 `TerrainPainter.Sync` 的"整张脏"那一路）。
+        void CloseReplay()
+        {
+            Player.Dispose();
+            Player = null;
+            carry = 0f;
+            replayPaused = false;
+            replayStep = false;
+            replayWant = -1;
+            terrainDirty = true;
+            if (Session != null && Session.Room != null)
+                Session.Room.TerrainDirty = true;
+        }
+
         // 照 `TouchButtons.Phone()` 那张表把每个键画成一块半透明的方块加一个字（`TouchButtons.Label`），按着的那个加方括号。
         // 坐标是归一化的（手指落在哪就是哪）；`OnGUI` 开头设的 `GUI.matrix` 会把画出去的坐标乘上 scale，所以经 `HudScale.TouchRect`
         // 先除回去，方块才落在手指那块。字不跟着 matrix 缩（IMGUI 的字体如此），小屏上字比方块大一点，能看。
         void DrawTouch()
         {
-            TouchButton[] layout = TouchButtons.Phone();
+            TouchButton[] layout = touchButtons.Layout;
             Color fill = GUI.color;
             fill.a = 0.45f;
             GUI.color = fill;
             HotKey held = touchButtons.Held;
             float scale = HudScale.Uniform(Screen.width, Screen.height);
-            // 商城 / 个人页开着时只画那两个键（别的键这时候按了也不算，`Update`）。
-            bool panelOpen = shop != null || page != null;
+            // 商城 / 个人页开着时只画那两个键（别的键这时候按了也不算，`Update`）；放录像时面板管不着录像的四个键。
+            bool panelOpen = Player == null && (shop != null || page != null);
             for (int i = 0; i < layout.Length; i++)
             {
                 TouchButton b = layout[i];
@@ -544,7 +579,7 @@ namespace BoomSquad
                 float x, y, w, h;
                 HudScale.TouchRect(b, Screen.width, Screen.height, scale, out x, out y, out w, out h);
                 var r = new Rect(x, y, w, h);
-                string label = TouchButtons.Label(b.Key);
+                string label = TouchButtons.Label(b.Key, Player != null);
                 GUI.Box(r, (held & b.Key) != 0 ? "[" + label + "]" : label);
             }
             GUI.color = Color.white;

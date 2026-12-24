@@ -1745,7 +1745,15 @@ func TestCSharpTouchButtonsMapFingers(t *testing.T) {
 		"client   touch 11  held=0x0 pressed=0x0",
 		"client   touch 12  held=0x100000 pressed=0x100000",
 		"client   touch 13  held=0x100000 pressed=0x100000",
+		// 放录像那张表：play/pause（Space 0x200）、+1（X 0x20）、-1（Z 0x40）、back（Profile 0x200000）；打局表里的开火位置在这里是空处。
+		"client   touch  replay 1  held=0x200 pressed=0x200",
+		"client   touch  replay 2  held=0x20 pressed=0x20",
+		"client   touch  replay 3  held=0x40 pressed=0x40",
+		"client   touch  replay 4  held=0x200000 pressed=0x200000",
+		"client   touch  replay 5  held=0x0 pressed=0x0",
 		"client   touch  layout 21 buttons, all inside the screen, no two overlapping",
+		"client   touch  layout replay 4 buttons, all inside the screen, no two overlapping",
+		"client   touch  labels replay 4 buttons, every one named, no two alike",
 		"client   touch  labels 21 buttons, every one named, no two alike",
 	} {
 		if !strings.Contains(string(out), want) {

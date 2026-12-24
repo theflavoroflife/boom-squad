@@ -646,7 +646,10 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   touch 13  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         buttons.Poll(f, Touch(0, 10, 0.69f, 0.30f, true));
 
-        TouchButton[] layout = TouchButtons.Phone();
+        // 两张表各查一遍：打局的 21 个键，和放录像时的 4 个（play/pause = Space、+1 = X、-1 = Z、back = Profile）。
+        foreach (bool replay in new[] { false, true })
+        {
+        TouchButton[] layout = replay ? TouchButtons.Replay() : TouchButtons.Phone();
         string bad = null;
         foreach (TouchButton b in layout)
         {
@@ -665,12 +668,12 @@ internal static class NetBridgeSmoke
             Console.Error.WriteLine("netsmoke: touch layout: " + bad);
             return 2;
         }
-        Console.WriteLine("client   touch  layout " + layout.Length + " buttons, all inside the screen, no two overlapping");
+        Console.WriteLine("client   touch  layout " + (replay ? "replay " : "") + layout.Length + " buttons, all inside the screen, no two overlapping");
         // 每个键都有一个画在屏幕上的字，而且两两不同（画出来才知道手指按的是什么）。
         var seen = new Dictionary<string, HotKey>();
         for (int i = 0; i < layout.Length && bad == null; i++)
         {
-            string label = TouchButtons.Label(layout[i].Key);
+            string label = TouchButtons.Label(layout[i].Key, replay);
             HotKey other;
             if (label == null || label == "")
                 bad = layout[i].Key + " has no label";
@@ -684,15 +687,34 @@ internal static class NetBridgeSmoke
             Console.Error.WriteLine("netsmoke: touch labels: " + bad);
             return 2;
         }
-        Console.WriteLine("client   touch  labels " + seen.Count + " buttons, every one named, no two alike");
+        Console.WriteLine("client   touch  labels " + (replay ? "replay " : "") + seen.Count + " buttons, every one named, no two alike");
+        }
+        // 放录像那张表：四根手指各按一下（play/pause 0x200、+1 0x20、-1 0x40、back 0x200000），都是"刚按下"。
+        TouchButtons replayButtons = new TouchButtons(TouchButtons.Replay());
+        k = replayButtons.Poll(f, Touch(0, 11, 0.92f, 0.85f, false));
+        Console.WriteLine("client   touch  replay 1  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        replayButtons.Poll(f, Touch(0, 11, 0.92f, 0.85f, true));
+        k = replayButtons.Poll(f, Touch(0, 12, 0.80f, 0.85f, false));
+        Console.WriteLine("client   touch  replay 2  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        replayButtons.Poll(f, Touch(0, 12, 0.80f, 0.85f, true));
+        k = replayButtons.Poll(f, Touch(0, 13, 0.68f, 0.85f, false));
+        Console.WriteLine("client   touch  replay 3  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        replayButtons.Poll(f, Touch(0, 13, 0.68f, 0.85f, true));
+        k = replayButtons.Poll(f, Touch(0, 14, 0.92f, 0.55f, false));
+        Console.WriteLine("client   touch  replay 4  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        replayButtons.Poll(f, Touch(0, 14, 0.92f, 0.55f, true));
+        // 放录像时按在打局的表里的开火，不算任何键（那张表在放录像时不用）。
+        k = replayButtons.Poll(f, Touch(0, 15, 0.45f, 0.30f, false));
+        Console.WriteLine("client   touch  replay 5  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 }, new[] { 3840, 2160 } })
             Console.WriteLine("client   touch  hudscale " + size[0] + "x" + size[1] + " -> " + HudScale.Uniform(size[0], size[1]).ToString("F3"));
+        TouchButton[] phone = TouchButtons.Phone();
         // 画出来的方块要落在手指那块：`HudScale.TouchRect` 给的坐标乘上 `GUI.matrix` 的 scale 之后，得等于归一化坐标 × 屏幕宽高。
         foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 } })
         {
             float scale = HudScale.Uniform(size[0], size[1]);
             bool land = true;
-            foreach (TouchButton b in layout)
+            foreach (TouchButton b in phone)
             {
                 float x, y, w, h;
                 HudScale.TouchRect(b, size[0], size[1], scale, out x, out y, out w, out h);

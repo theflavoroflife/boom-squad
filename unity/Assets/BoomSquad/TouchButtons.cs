@@ -83,6 +83,26 @@ namespace BoomSquad
             return list.ToArray();
         }
 
+        // 放录像时的表（4 个键，右下角，和打局的表同一个角落）：play / pause = Space，+1 tick = X，-1 tick = Z，
+        // back = Profile（关掉录像回到局面；桌面上是 Esc）。键位沿用 `HotKey` 里已有的位，`BoomSquadRunner.Update` 在放录像
+        // 那一段读它们。
+        public static TouchButton[] Replay()
+        {
+            return new[]
+            {
+                new TouchButton(HotKey.Z, 0.64f, 0.72f, 0.11f, 0.26f),
+                new TouchButton(HotKey.X, 0.76f, 0.72f, 0.11f, 0.26f),
+                new TouchButton(HotKey.Space, 0.88f, 0.72f, 0.12f, 0.26f),
+                new TouchButton(HotKey.Profile, 0.88f, 0.44f, 0.12f, 0.26f),
+            };
+        }
+
+        // 这一组按键是按哪张表建的（画的时候照它画）。
+        public TouchButton[] Layout
+        {
+            get { return buttons; }
+        }
+
         // 上一次 `Poll` 之后按着的键（画按键时给按着的那个换个样子）。
         public HotKey Held
         {
@@ -101,9 +121,20 @@ namespace BoomSquad
             return new Keys(keys.Held & Panels, keys.Pressed & Panels);
         }
 
-        // 画在按键上的字。键和字一一对应（冒烟 `-touch` 核对过）。
-        public static string Label(HotKey key)
+        // 画在按键上的字。键和字一一对应（冒烟 `-touch` 核对过）。放录像那张表（`replay`）里同样几个位是别的意思。
+        public static string Label(HotKey key, bool replay)
         {
+            if (replay)
+            {
+                switch (key)
+                {
+                    case HotKey.Space: return "play/pause";
+                    case HotKey.X: return "+1";
+                    case HotKey.Z: return "-1";
+                    case HotKey.Profile: return "back";
+                    default: return "";
+                }
+            }
             switch (key)
             {
                 case HotKey.Left: return "<";
