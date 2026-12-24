@@ -1784,6 +1784,11 @@ func TestCSharpHudScaleIsUniform(t *testing.T) {
 		"client   touch  draw 2400x1080 FIRE -> 2112.0,475.2 288.0x280.8",
 		"client   touch  draw 1280x720 every button lands where the finger does",
 		"client   touch  draw 2400x1080 every button lands where the finger does",
+		// 安全区：1280×720 上左边 100 像素是刘海 → X 0.078 W 0.922；刘海里的手指是负坐标（哪个键都不在）；安全区正中间 = 屏幕的 0.539；
+		// FIRE 画在 1138.4，宽 0.12 × 0.922 × 1280 = 141.6。
+		"client   safe  notch -> 0.078,0.000 0.922x1.000  finger 0.05,0.50 -> -0.031,0.500",
+		"client   safe  middle -> 0.539,0.500",
+		"client   safe  FIRE -> 1138.4,518.4 141.6x187.2",
 		// 面板（商城 / 个人页）：有触屏时行高、按钮都按手指的尺寸来（桌面一行 24、按钮 90×20）；高 = 60 + 6 行 × 行高 + 50。
 		"client   panel  mouse row 24 button 90x20 box 254",
 		"client   panel  touch row 48 button 130x44 box 398",

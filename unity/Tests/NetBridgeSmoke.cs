@@ -708,6 +708,22 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   touch  replay 5  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 }, new[] { 3840, 2160 } })
             Console.WriteLine("client   touch  hudscale " + size[0] + "x" + size[1] + " -> " + HudScale.Uniform(size[0], size[1]).ToString("F3"));
+        // 安全区（刘海 / 圆角那一圈不算屏幕）：Unity 给的是像素、原点左下（1280×720 上左边 100 像素是刘海）。
+        // 换成归一化、原点左上：X 0.078 W 0.922。手指落在刘海里 → 安全区坐标是负的（哪个键都不在）；安全区的正中间 → 整块屏幕的 0.539；
+        // FIRE 的方块画在 (0.078 + 0.88 × 0.922) × 1280 = 1138.4，宽 0.12 × 0.922 × 1280 = 141.8。
+        SafeArea safe = SafeArea.FromPixels(100f, 0f, 1180f, 720f, 1280f, 720f);
+        float sx, sy;
+        safe.ToSafe(0.05f, 0.5f, out sx, out sy);
+        Console.WriteLine("client   safe  notch -> " + safe.X.ToString("F3") + "," + safe.Y.ToString("F3") + " " + safe.W.ToString("F3") + "x" + safe.H.ToString("F3")
+            + "  finger 0.05,0.50 -> " + sx.ToString("F3") + "," + sy.ToString("F3"));
+        safe.ToScreen(0.5f, 0.5f, out sx, out sy);
+        Console.WriteLine("client   safe  middle -> " + sx.ToString("F3") + "," + sy.ToString("F3"));
+        float fx = 0f, fy = 0f, fw = 0f, fh = 0f;
+        foreach (TouchButton b in TouchButtons.Phone())
+            if (b.Key == HotKey.Space)
+                HudScale.TouchRect(b, 1280f, 720f, HudScale.Uniform(1280f, 720f), safe, out fx, out fy, out fw, out fh);
+        Console.WriteLine("client   safe  FIRE -> " + (fx * HudScale.Uniform(1280f, 720f)).ToString("F1") + "," + (fy * HudScale.Uniform(1280f, 720f)).ToString("F1")
+            + " " + (fw * HudScale.Uniform(1280f, 720f)).ToString("F1") + "x" + (fh * HudScale.Uniform(1280f, 720f)).ToString("F1"));
         TouchButton[] phone = TouchButtons.Phone();
         // 画出来的方块要落在手指那块：`HudScale.TouchRect` 给的坐标乘上 `GUI.matrix` 的 scale 之后，得等于归一化坐标 × 屏幕宽高。
         foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 } })
@@ -717,7 +733,7 @@ internal static class NetBridgeSmoke
             foreach (TouchButton b in phone)
             {
                 float x, y, w, h;
-                HudScale.TouchRect(b, size[0], size[1], scale, out x, out y, out w, out h);
+                HudScale.TouchRect(b, size[0], size[1], scale, SafeArea.Full, out x, out y, out w, out h);
                 land &= Math.Abs(x * scale - b.X * size[0]) < 0.01f && Math.Abs(y * scale - b.Y * size[1]) < 0.01f
                     && Math.Abs(w * scale - b.W * size[0]) < 0.01f && Math.Abs(h * scale - b.H * size[1]) < 0.01f;
                 if (b.Key == HotKey.Enter)

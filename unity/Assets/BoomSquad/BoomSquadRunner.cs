@@ -394,12 +394,16 @@ namespace BoomSquad
             if (touchButtons == null)
                 touchReplay = Player != null;
                 touchButtons = new TouchButtons(touchReplay ? TouchButtons.Replay() : TouchButtons.Phone());
+            // 像素 → 整块屏幕的归一化坐标（原点左上）→ 安全区坐标（刘海那一圈不算）。
+            Rect a = Screen.safeArea;
+            SafeArea safe = SafeArea.FromPixels(a.x, a.y, a.width, a.height, Screen.width, Screen.height);
             int n = 0;
             for (int i = 0; i < Input.touchCount && n < touchPoints.Length; i++)
             {
                 Touch t = Input.touches[i];
-                touchPoints[n++] = new TouchPoint(t.fingerId, t.position.x / Screen.width, 1f - t.position.y / Screen.height,
-                    t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled);
+                float sx, sy;
+                safe.ToSafe(t.position.x / Screen.width, 1f - t.position.y / Screen.height, out sx, out sy);
+                touchPoints[n++] = new TouchPoint(t.fingerId, sx, sy, t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled);
             }
             return touchButtons.Poll(touchPoints, n);
         }
@@ -584,7 +588,8 @@ namespace BoomSquad
                 if (panelOpen && (b.Key & TouchButtons.Panels) == 0)
                     continue;
                 float x, y, w, h;
-                HudScale.TouchRect(b, Screen.width, Screen.height, scale, out x, out y, out w, out h);
+                Rect a = Screen.safeArea;
+                HudScale.TouchRect(b, Screen.width, Screen.height, scale, SafeArea.FromPixels(a.x, a.y, a.width, a.height, Screen.width, Screen.height), out x, out y, out w, out h);
                 var r = new Rect(x, y, w, h);
                 string label = TouchButtons.Label(b.Key, Player != null);
                 GUI.Box(r, (held & b.Key) != 0 ? "[" + label + "]" : label);

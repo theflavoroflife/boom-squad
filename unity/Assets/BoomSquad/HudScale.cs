@@ -25,16 +25,48 @@ namespace BoomSquad
             y = touch ? 100f + 22f * row : 36f + 22f * row;
         }
 
-        // 触屏按键的方块：`TouchButtons.Phone()` 的坐标是相对**整块屏幕**的（手指落在哪就是哪），而 `OnGUI` 已经设了
+        // 触屏按键的方块：`TouchButtons.Phone()` 的坐标是相对**安全区**的（手指落在哪就是哪），而 `OnGUI` 已经设了
         // `GUI.matrix` 等比缩放，画出去的坐标会被乘上 `scale`。这里把方块换算成"乘上 scale 之后正好落在手指那块"的坐标。
-        public static void TouchRect(TouchButton b, float width, float height, float scale, out float x, out float y, out float w, out float h)
+        public static void TouchRect(TouchButton b, float width, float height, float scale, SafeArea safe, out float x, out float y, out float w, out float h)
         {
             if (scale <= 0f)
                 scale = 1f;
-            x = b.X * width / scale;
-            y = b.Y * height / scale;
-            w = b.W * width / scale;
-            h = b.H * height / scale;
+            float nx, ny;
+            safe.ToScreen(b.X, b.Y, out nx, out ny);
+            x = nx * width / scale;
+            y = ny * height / scale;
+            w = b.W * safe.W * width / scale;
+            h = b.H * safe.H * height / scale;
+        }
+    }
+
+    // 屏幕的"安全区"：去掉刘海、圆角、手势条那一圈之后手指真够得着的矩形。Unity 给的是像素、原点左下（`Screen.safeArea`），
+    // 这里换成相对整块屏幕的归一化坐标、原点左上（`FromPixels`）。触屏按键的坐标都相对安全区：`ReadTouches` 把手指换进来
+    // （落在刘海里的手指是负坐标，哪个键都不在），`TouchRect` 把方块换出去。没有刘海的手机安全区就是整块屏幕（`Full`）。
+    public struct SafeArea
+    {
+        public float X, Y, W, H;
+        public static readonly SafeArea Full = new SafeArea { X = 0f, Y = 0f, W = 1f, H = 1f };
+
+        public static SafeArea FromPixels(float px, float py, float pw, float ph, float screenW, float screenH)
+        {
+            if (pw <= 0f || ph <= 0f || screenW <= 0f || screenH <= 0f)
+                return Full;
+            return new SafeArea { X = px / screenW, Y = 1f - (py + ph) / screenH, W = pw / screenW, H = ph / screenH };
+        }
+
+        // 整块屏幕的归一化坐标 → 安全区坐标。
+        public void ToSafe(float x, float y, out float sx, out float sy)
+        {
+            sx = (x - X) / W;
+            sy = (y - Y) / H;
+        }
+
+        // 安全区坐标 → 整块屏幕的归一化坐标。
+        public void ToScreen(float sx, float sy, out float x, out float y)
+        {
+            x = X + sx * W;
+            y = Y + sy * H;
         }
     }
 

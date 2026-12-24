@@ -163,11 +163,14 @@ public struct Vector3
     {
         public static int width { get { return 1; } }
         public static int height { get { return 1; } }
+        // 安全区（`Screen.safeArea`，像素、原点左下）：替身里就是整块屏幕。
+        public static Rect safeArea { get { return new Rect(0f, 0f, width, height); } }
     }
 
     public struct Rect
     {
-        public Rect(float left, float top, float width, float height) { }
+        public float x, y, width, height;
+        public Rect(float left, float top, float width, float height) { x = left; y = top; this.width = width; this.height = height; }
     }
 
     public static class GUI
