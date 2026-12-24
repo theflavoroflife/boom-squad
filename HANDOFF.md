@@ -123,6 +123,12 @@
    顺带修了一个 Windows 上的真 bug：roomd 听 0.0.0.0 时 `ln.Addr()` 是 `[::]:端口`，它把这个地址交给同机的 bot，Windows 拨不通，
    bot 一个都进不来（第一次跑那条测试就是这样的 EOF）—— 现在"所有网卡"的地址换成 127.0.0.1 + 同一个端口
    （`roomd` 的 `TestBotsGetAnAddressTheyCanDial`，变异 → 红）。Linux 上本来拨得通，所以 CI 没抓过。
+   (d) **`API=1 bash scripts/dev-match.sh` 连 apid 一起起**（同日）：账号进 PostgreSQL（gated `-db` 不再 `memory`，`API_DB` 默认是
+   `scripts/pg-local.sh up` 打印的那个库）、matchd 带 `-api` + 录像目录（结算从录像放）、`LISTEN` 照样管 apid 的 `-listen`。
+   `TestDevMatchScriptCanStartApidWithPostgres`（变异：去掉 `-api` / 账号回内存 → 红）。顺带修了 (a) 那条测试自己的 bug：
+   循环里 `plan(c.listen)` 少写了 `LISTEN=`，环境变量变成一个没有 `=` 的 `0.0.0.0`，Windows 的 CreateProcess 直接拒绝
+   （"The parameter is incorrect"）。本机真起过一遍（`API=1` + 便携 PG）：三个端口都在听，窗口登录 alice 读到账号（player 381），
+   排队 → bot 补位 → 一局 2928 tick 打完 → `settle … settled` 走 apid，录像落在 `target/dev-match/records`。手机上没试。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）

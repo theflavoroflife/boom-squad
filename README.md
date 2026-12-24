@@ -2024,7 +2024,13 @@ matchd 连得上，手机到了"排到了"还是进不了房间。所以 `LISTEN
 端口还是 roomd 真听的那个（`TestMatchdHandsOutTheAdvertisedRoomHost`：roomd 听 0.0.0.0、派 localhost，这一局照派单打得完）。
 roomd 给同机 bot 的地址换成 127.0.0.1（听 0.0.0.0 时 `ln.Addr()` 是 `[::]`，Windows 上拨不通，`TestBotsGetAnAddressTheyCanDial`）；Windows 第一次会问要不要放过防火墙，选专用网络允许。代价说清楚：dev 登录是报什么名字就是谁，
 听所有网卡等于这个网络里谁都能登录 —— 只在信得过的 Wi-Fi 下这么起。机器有多个网卡（VPN、虚拟网卡）时脚本把其余的地址也列出来。
-`DEV_MATCH_PLAN=1` 只打印它要起的两条命令就退出（`TestDevMatchScriptBindsWhereListenSays` 核对听在哪）。
+`DEV_MATCH_PLAN=1` 只打印它要起的命令就退出（`TestDevMatchScriptBindsWhereListenSays` 核对听在哪）。
+
+**连账号服务一起起**（同日）：`API=1 ./scripts/dev-match.sh` 多起一个 apid（:7960，商城 / 个人页 / 结算都要它）。apid 要
+PostgreSQL —— 先 `scripts/pg-local.sh up`，它打印的 `PG_TEST_URL` 就是脚本默认连的库（`API_DB` 可换）。登录的账号也进同一个库
+（钱包那一行引用 player，不能一个在内存一个在 PG）；matchd 带 `-api` 和录像目录（默认 `target/dev-match/records`，结算从录像放，
+`RECORD_DIR` 可换）。手机上就是 `LISTEN=0.0.0.0 API=1 ./scripts/dev-match.sh`，phone 那一行的 `api …:7960` 这时才有东西在听。
+`TestDevMatchScriptCanStartApidWithPostgres` 核对这几项。
 
 用 `RULES=content/rules-example.txt ./scripts/dev-match.sh` 给这一套撮合房间换规则，
 直接启动撮合服务时用 `matchd -rules content/rules-example.txt`。撮合器启动时用
@@ -2909,8 +2915,8 @@ curl -H "Authorization: Session $S" 'http://127.0.0.1:7960/v1/battle/roster?batt
 
 `roomnet::account` 是三次 GET（`/v1/wallet`、`/v1/profile`、`/v1/cosmetics`），只用 std；
 它的测试起一个假的 apid（本机 TCP），验三个接口都读进来、每次都带着会话。
-`dev-match.sh` 里没有 apid，所以用它排队时窗口会打那行"账号服务连不上"；要看账号和
-商城真的工作，起本地 PG（`scripts/pg-local.sh up`）再起 `apid -db … -gate http://127.0.0.1:7900`。
+`dev-match.sh` 默认不起 apid，所以那样排队时窗口会打那行"账号服务连不上"；要看账号和
+商城真的工作，起本地 PG（`scripts/pg-local.sh up`）再 `API=1 ./scripts/dev-match.sh`（它连 apid 一起起）。
 
 排到之后、进房之前，`sim-dev --match` 还拿排队的回答里的对局号（第五行 `battle`）向 apid 换一次名册
 （`roomnet::roster`：`GET /v1/battle/roster?battle=…`，带会话，5 秒），一席一行 `-- seat 0: player 5 wears hat_party, grave_cross`

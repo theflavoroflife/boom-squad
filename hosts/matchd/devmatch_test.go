@@ -23,19 +23,19 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan2 := func(listen, advertise string) string {
+	plan := func(env ...string) string {
 		t.Helper()
 		cmd := exec.Command(bash, script)
-		cmd.Env = append(os.Environ(), "DEV_MATCH_PLAN=1", "LISTEN="+listen, "ROOM_ADVERTISE="+advertise)
+		cmd.Env = append(append(os.Environ(), "DEV_MATCH_PLAN=1"), env...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("dev-match.sh LISTEN=%s DEV_MATCH_PLAN=1: %v\n%s", listen, err, out)
+			t.Fatalf("dev-match.sh %v DEV_MATCH_PLAN=1: %v\n%s", env, err, out)
 		}
 		return string(out)
 	}
-	plan := func(listen string) string {
+	plan2 := func(listen, advertise string) string {
 		t.Helper()
-		return plan2(listen, "")
+		return plan("LISTEN="+listen, "ROOM_ADVERTISE="+advertise)
 	}
 	ip := regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$`)
 	// Go 的正则没有反向引用，所以"三个地址是同一个 IP"用拆开比对（RE2 不认 `\1`）。
@@ -54,7 +54,7 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 		{"0.0.0.0", "-listen 0.0.0.0:7900", "-listen 0.0.0.0:7950 -gate http://127.0.0.1:7900"},
 		{"192.168.1.5", "-listen 192.168.1.5:7900", "-listen 192.168.1.5:7950 -gate http://192.168.1.5:7900"},
 	} {
-		out := plan(c.listen)
+		out := plan("LISTEN=" + c.listen)
 		if !strings.Contains(out, "dev-match: gated  ") || !strings.Contains(out, c.gated) {
 			t.Errorf("LISTEN=%q: gated does not listen where told (%s):\n%s", c.listen, c.gated, out)
 		}
@@ -101,5 +101,55 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 	// 有 VPN / 虚拟网卡时人指定手机连得上的那个。
 	if out := plan2("0.0.0.0", "192.168.9.9"); !strings.Contains(out, "-room-listen 0.0.0.0 -room-advertise 192.168.9.9") {
 		t.Errorf("ROOM_ADVERTISE is not passed to matchd:\n%s", out)
+	}
+}
+
+// `API=1`：连账号服务（apid）一起起 —— 商城、个人页、结算都要它，而它要 PostgreSQL（本机 `scripts/pg-local.sh up`）。
+// 账号也进同一个库（gated `-db`，不再 `-db memory`）：钱包那一行引用 player(id)，登录的人得在同一个库里。apid 和 matchd 自己
+// 问票据一样走 127.0.0.1（同一台机器），对外只有 `-listen`；matchd 带 `-api` 和一个录像目录（结算要从录像放）。
+func TestDevMatchScriptCanStartApidWithPostgres(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on this machine")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "dev-match.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func(env ...string) string {
+		t.Helper()
+		cmd := exec.Command(bash, script)
+		cmd.Env = append(append(os.Environ(), "DEV_MATCH_PLAN=1"), env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dev-match.sh %v DEV_MATCH_PLAN=1: %v\n%s", env, err, out)
+		}
+		return string(out)
+	}
+	const db = "postgres://postgres@127.0.0.1:5499/postgres?sslmode=disable"
+	if out := plan(); strings.Contains(out, "apid") || !strings.Contains(out, "-db memory") {
+		t.Errorf("without API=1 there should be no apid and accounts in memory:\n%s", out)
+	}
+	for _, c := range []struct{ listen, apiListen string }{{"127.0.0.1", "127.0.0.1"}, {"0.0.0.0", "0.0.0.0"}} {
+		out := plan("API=1", "LISTEN="+c.listen, "API_DB="+db)
+		if !strings.Contains(out, "dev-match: gated  -db "+db+" -allow-dev-signin ") {
+			t.Errorf("API=1 LISTEN=%s: gated does not keep accounts in postgres:\n%s", c.listen, out)
+		}
+		apid := regexp.MustCompile(`(?m)^dev-match: apid  (.*)$`).FindStringSubmatch(out)
+		if apid == nil {
+			t.Fatalf("API=1 LISTEN=%s: no apid line:\n%s", c.listen, out)
+		}
+		for _, want := range []string{"-listen " + c.apiListen + ":7960 ", "-db " + db + " ", "-gate http://127.0.0.1:7900 ",
+			"-service-token target/dev-match/service.token ", "-record-dir target/dev-match/records ", "-allow-dev-iap"} {
+			if !strings.Contains(apid[1]+" ", want) {
+				t.Errorf("API=1 LISTEN=%s: apid's line lacks %q:\n%s", c.listen, want, out)
+			}
+		}
+		if !regexp.MustCompile(`-api http://127\.0\.0\.1:7960(\s|$)`).MatchString(out) || !strings.Contains(out, "-record-dir target/dev-match/records") {
+			t.Errorf("API=1 LISTEN=%s: matchd does not settle through apid / record for it:\n%s", c.listen, out)
+		}
+	}
+	if out := plan("API=1", "LISTEN=0.0.0.0", "API_DB="+db, "RECORD_DIR=target/my-rec"); !strings.Contains(out, "-record-dir target/my-rec") || strings.Contains(out, "target/dev-match/records") {
+		t.Errorf("API=1 with RECORD_DIR: matchd should record there:\n%s", out)
 	}
 }

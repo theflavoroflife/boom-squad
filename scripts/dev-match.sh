@@ -62,18 +62,31 @@ LISTEN=${LISTEN:-127.0.0.1}
 # matchd 拿票据去问 gated 的地址：gated 和它在同一台机器上，听 0.0.0.0 时也拨 127.0.0.1。
 GATE_HOST=$LISTEN
 [ "$LISTEN" = 0.0.0.0 ] && GATE_HOST=127.0.0.1
+# `API=1`：连账号服务（apid）一起起 —— 商城、个人页、结算都要它，而它要 PostgreSQL（本机 `scripts/pg-local.sh up`，
+# 连接串是 `API_DB` 的默认值）。账号也进同一个库（gated `-db`，不再 `-db memory`）：钱包那一行引用 player(id)，
+# 登录的人得在同一个库里。matchd 带 `-api`，并给每一局留录像（`RECORD_DIR`，默认 target/dev-match/records；结算从录像放）。
+API=${API:-0}
+API_DB=${API_DB:-postgres://postgres@127.0.0.1:5499/postgres?sslmode=disable}
+STORE=memory
+APID_ARGS=()
+[ "$API" = 1 ] && STORE=$API_DB
+[ "$API" = 1 ] && [ -z "$RECORD_DIR" ] && RECORD_DIR=target/dev-match/records
 DIR=target/dev-match
 mkdir -p "$DIR"
 EXE=
 [ "$(go env GOOS)" = windows ] && EXE=.exe
 WASM=target/wasm32-unknown-unknown/release/sim_ffi.wasm
 BOT_SEAT=target/release/bot-seat$EXE
-GATED_ARGS=(-db memory -allow-dev-signin -service-token "$DIR/service.token" -key "$DIR/gate.key" -listen "$LISTEN:7900")
+GATED_ARGS=(-db "$STORE" -allow-dev-signin -service-token "$DIR/service.token" -key "$DIR/gate.key" -listen "$LISTEN:7900")
 MATCHD_ARGS=(-listen "$LISTEN:7950" -gate "http://$GATE_HOST:7900" -service-token "$DIR/service.token" \
 	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
 	-fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" ${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} \
 	${RECORD_DIR:+-record-dir "$RECORD_DIR"} ${BOT_PRELUDES_ARG:+$BOT_PRELUDES_ARG} ${BOT_REPLY_ARG:+$BOT_REPLY_ARG} \
 	${BOT_ROPE_ARG:+-bot-rope} -bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG} -room-listen "$LISTEN")
+# apid 和 matchd 问票据一样走本机（同一台机器上），对外只有 -listen。
+[ "$API" = 1 ] && MATCHD_ARGS+=(-api "http://$GATE_HOST:7960")
+[ "$API" = 1 ] && APID_ARGS=(-listen "$LISTEN:7960" -db "$API_DB" -gate "http://$GATE_HOST:7900" \
+	-service-token "$DIR/service.token" -record-dir "$RECORD_DIR" -allow-dev-iap)
 ROOM_ADVERTISE=${ROOM_ADVERTISE:-}
 # 这台机器的局域网地址（可能有好几个网卡，一行一个）：Windows 是 ipconfig，Linux 是 hostname -I，macOS 是 ipconfig getifaddr。
 lan_ip() {
@@ -99,6 +112,7 @@ announce() {
 if [ "${DEV_MATCH_PLAN:-0}" = 1 ]; then
 	echo "dev-match: gated  ${GATED_ARGS[*]}"
 	echo "dev-match: matchd  ${MATCHD_ARGS[*]}"
+	[ "$API" = 1 ] && echo "dev-match: apid  ${APID_ARGS[*]}"
 	announce
 	exit 0
 fi
@@ -106,7 +120,9 @@ fi
 echo "dev-match: building (the first time takes a minute)"
 cargo build --release -q -p sim-ffi --target wasm32-unknown-unknown || exit 2
 cargo build --release -q -p bot-seat || exit 2
-for b in gated matchd roomd; do
+BINS="gated matchd roomd"
+[ "$API" = 1 ] && BINS="$BINS apid"
+for b in $BINS; do
 	go build -o "$DIR/$b$EXE" "./hosts/$b" || exit 2
 done
 # 钥匙跨次保留：换钥匙会让手上的票全部作废，而开发时没有理由那么做。
@@ -115,9 +131,14 @@ done
 
 "$DIR/gated$EXE" "${GATED_ARGS[@]}" &
 GATED=$!
+APID=
+if [ "$API" = 1 ]; then
+	"$DIR/apid$EXE" "${APID_ARGS[@]}" &
+	APID=$!
+fi
 "$DIR/matchd$EXE" "${MATCHD_ARGS[@]}" &
 MATCHD=$!
-trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
+trap 'kill $MATCHD $GATED ${APID:+$APID} 2>/dev/null' EXIT INT TERM
 
 wait_for_port() {
 	local pid=$1 port=$2 service=$3
@@ -133,6 +154,9 @@ wait_for_port() {
 	return 1
 }
 wait_for_port "$GATED" 7900 gated && wait_for_port "$MATCHD" 7950 matchd || exit 2
+if [ "$API" = 1 ]; then
+	wait_for_port "$APID" 7960 apid || { echo "dev-match: API=1 needs PostgreSQL - scripts/pg-local.sh up, then API_DB=<its PG_TEST_URL>" >&2; exit 2; }
+fi
 cat <<EOF
 
 dev-match: ready. In another terminal:
@@ -144,6 +168,7 @@ dev-match: ready. In another terminal:
   close a window   → after $ABANDON_AFTER a bot takes that seat
 
 Ctrl-C here stops everything.
+$( [ "$API" = 1 ] && echo "apid is on :7960 (accounts, shop, profile, settle) - accounts live in $API_DB" || echo "apid is NOT running: the shop / profile boxes say the account service is unreachable. API=1 starts it (needs scripts/pg-local.sh up)." )
 
 EOF
 # 手机（同一个 Wi-Fi 下，包里"server"那一栏填这台机器的地址）：听所有网卡时才有这一段。
