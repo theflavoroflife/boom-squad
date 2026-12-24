@@ -731,6 +731,10 @@ max=1966 wind=-22% bar=-17`；`TestCSharpHudShowsTheWind` 核：第 1 tick 的 `
   返回键改成关最上面那一块（`BackKey.Close`：server 框 > 个人页 > 商城；放录像时关录像；都没开就什么都不做 —— 退出用桌面上的
   关闭 / 手势）。server 框开着时虚拟按键一个都不算、也不画（框里的地址栏和 connect 不该被开火键抢手指）。闸：冒烟 `back` 四行；
   `Start` 里那两行只验到编得过，真机上没按过。
+  **热座 ↔ 联机**（2026-12-24）：apk 用的是热座场景（`hotSeat` 勾着），开局就是和 bot 打一局 —— 手机上没有编辑器可改，
+  之前 server 框里的 connect 建了会话也不会动（`Update` 先走热座那一路）。现在 connect 先放下热座（`LeaveHotSeat`：这一局和
+  bot 都放掉、地形重画）再去联机；server 框里多一个 **offline vs bot** 按钮（不在热座时出现）回到本地一局（联机失败 / 不想联机
+  时的出路）。`StartHotSeat / LeaveHotSeat / LeaveOnline` 三个是 `Start` / `OnDestroy` 原来那几行的收拢。只验到编得过。
   **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
   控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick
   （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧

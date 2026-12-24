@@ -42,6 +42,9 @@
    `Input.backButtonLeavesApp = false`、`Screen.sleepTimeout = NeverSleep`；`Update` 里 `Escape` 先 `BackKey.Close`（server 框 > 个人页 >
    商城；放录像时走原来那条关录像的；都没开就什么都不做）。server 框开着时虚拟按键全不算、不画。闸：冒烟 `back` 四行
    （变异：server 框不先关 → 红）；`Start` 那两行替身里只有属性，编得过，真机上没按过。
+   **热座 ↔ 联机能换了**（同日）：apk 是热座场景，之前 server 框里的 connect 建了会话也不会动（`Update` 先走 `Local` 那一路）——
+   手机上根本联不了机。现在 connect 先 `LeaveHotSeat` 再 `Connect`；server 框里多了 **offline vs bot**（`LeaveOnline` + `StartHotSeat`）。
+   `StartHotSeat / LeaveHotSeat / LeaveOnline` 收拢了 `Start` / `OnDestroy` 那几行。只验到编得过（Runner 只能编），真机上没试。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

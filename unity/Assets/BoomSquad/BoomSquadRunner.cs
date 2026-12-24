@@ -184,14 +184,7 @@ namespace BoomSquad
             }
             if (hotSeat)
             {
-                SimSpec spec = SimMatch.LocalSpec(hotSeatSeed);
-                Local = new SimMatch(spec, hotSeatSeed);
-                Seat = new HotSeat { AutoPassAfter = hotSeatAutoPassTicks };
-                if (hotSeatOpponentBot && !hotSeatTwoHumans)
-                    Opponent = new BotSeat(1);
-                hotSeats = spec.Teams;
-                Debug.Log("hotseat   seed " + hotSeatSeed + " map " + Local.MapBounds.X1 + "x" + Local.MapBounds.Y1 +
-                    (Opponent != null ? "  opponent=bot" : hotSeatTwoHumans ? "  two-humans" : ""));
+                StartHotSeat();
                 return;
             }
             // 连哪台机器：上次填过的，不然场景里的；触屏机器上场景里是本机就连不上 —— 先问（`DrawServer`）。
@@ -204,6 +197,50 @@ namespace BoomSquad
                 return;
             }
             Connect(host, api != "");
+        }
+
+        // 热座（本地一局；`hotSeat` 勾了开局就走这条，server 框里的 offline 按钮也回到这条）。手机上没有编辑器可勾，
+        // 所以两种模式都能从 server 框进：热座和联机只能有一路（`Update` 按 Local / Session 的先后走，两路都在就只有热座在动）。
+        void StartHotSeat()
+        {
+            SimSpec spec = SimMatch.LocalSpec(hotSeatSeed);
+            Local = new SimMatch(spec, hotSeatSeed);
+            Seat = new HotSeat { AutoPassAfter = hotSeatAutoPassTicks };
+            if (hotSeatOpponentBot && !hotSeatTwoHumans)
+                Opponent = new BotSeat(1);
+            hotSeats = spec.Teams;
+            terrainDirty = true;
+            Debug.Log("hotseat   seed " + hotSeatSeed + " map " + Local.MapBounds.X1 + "x" + Local.MapBounds.Y1 +
+                (Opponent != null ? "  opponent=bot" : hotSeatTwoHumans ? "  two-humans" : ""));
+        }
+
+        // 放下热座这一局（去联机之前）：这一局和对手的 bot 都放掉，地形整张重画（下一局的图不一样）。
+        void LeaveHotSeat()
+        {
+            if (Opponent != null)
+            {
+                Opponent.Dispose();
+                Opponent = null;
+            }
+            if (Local != null)
+                Local.Dispose();
+            Local = null;
+            Seat = null;
+            terrainDirty = true;
+            Debug.Log("hotseat   left (going online)");
+        }
+
+        // 放下联机那一路（回热座之前；联机失败之后也从这里走）：会话放掉，地形整张重画。
+        void LeaveOnline()
+        {
+            if (Session != null)
+            {
+                Session.Dispose();
+                Session = null;
+                Debug.Log("online   left");
+            }
+            errorLogged = false;
+            terrainDirty = true;
         }
 
         // 连一台机器上的三个服务（`LISTEN=0.0.0.0 bash scripts/dev-match.sh` 打印的那个地址）；`askApi` 是场景里 `api` 填没填。
@@ -636,10 +673,20 @@ namespace BoomSquad
                     serverNote = live ? "saved - restart the game to connect there" : null;
                     if (!live)
                     {
+                        // 手机上开局是热座（场景里 hotSeat 勾着）：connect 就放下这一局去联机。
+                        if (Local != null)
+                            LeaveHotSeat();
                         Connect(host, api != "");
                         serverOpen = false;
                     }
                 }
+            }
+            // offline：不连任何机器，本地和 bot 打一局（联机失败 / 不想联机时的出路；手机上没有别的地方能回热座）。
+            if (Local == null && GUI.Button(new Rect(x + 240f + pm.ButtonW, row, pm.ButtonW, pm.ButtonH), "offline vs bot"))
+            {
+                LeaveOnline();
+                StartHotSeat();
+                serverOpen = false;
             }
             GUI.Label(new Rect(x + 20f, row + pm.Row, w - 40f, pm.ButtonH), serverNote ?? "on the PC:  LISTEN=0.0.0.0 bash scripts/dev-match.sh");
         }
