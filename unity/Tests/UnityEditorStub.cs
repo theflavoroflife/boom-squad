@@ -64,20 +64,41 @@ namespace UnityEditor
     }
 
     // 真的在 UnityEditor 命名空间下，不是 PlayerSettings 的嵌套类型。
+    [System.Flags]
     public enum AndroidArchitecture
     {
         None, ARMv7, ARM64, X86, X86_64,
     }
 
+    // 真的 PlayerSettings 把这些写进 ProjectSettings/；替身没有工程，就按调用顺序把"设了什么"记在 `Log` 里，
+    // `unity/Tests/MobileBuildSmoke.cs` 打出来、Go 那边逐行核对（TestMobileBuildConfigureWritesAndroidSettings）。
     public static class PlayerSettings
     {
-        public static void SetApplicationIdentifier(Build.NamedBuildTarget target, string id) { }
-        public static void SetScriptingBackend(Build.NamedBuildTarget target, ScriptingImplementation backend) { }
-        public static void SetManagedStrippingLevel(Build.NamedBuildTarget target, ManagedStrippingLevel level) { }
+        public static readonly System.Collections.Generic.List<string> Log = new System.Collections.Generic.List<string>();
+
+        public static void SetApplicationIdentifier(Build.NamedBuildTarget target, string id) { Log.Add("applicationIdentifier " + target + " " + id); }
+        public static void SetScriptingBackend(Build.NamedBuildTarget target, ScriptingImplementation backend) { Log.Add("scriptingBackend " + target + " " + backend); }
+        public static void SetManagedStrippingLevel(Build.NamedBuildTarget target, ManagedStrippingLevel level) { Log.Add("managedStrippingLevel " + target + " " + level); }
+
+        // 屏幕方向（`PlayerSettings.defaultScreenOrientation` + 四个 allowedAutorotateTo*，都是静态属性）。
+        public static UnityEngine.UIOrientation defaultScreenOrientation
+        {
+            get { return orientation; }
+            set { orientation = value; Log.Add("defaultScreenOrientation " + value); }
+        }
+        private static UnityEngine.UIOrientation orientation;
+
+        public static bool allowedAutorotateToPortrait { get { return rotate[0]; } set { rotate[0] = value; Log.Add("allowedAutorotateToPortrait " + value); } }
+        public static bool allowedAutorotateToPortraitUpsideDown { get { return rotate[1]; } set { rotate[1] = value; Log.Add("allowedAutorotateToPortraitUpsideDown " + value); } }
+        public static bool allowedAutorotateToLandscapeLeft { get { return rotate[2]; } set { rotate[2] = value; Log.Add("allowedAutorotateToLandscapeLeft " + value); } }
+        public static bool allowedAutorotateToLandscapeRight { get { return rotate[3]; } set { rotate[3] = value; Log.Add("allowedAutorotateToLandscapeRight " + value); } }
+        private static readonly bool[] rotate = new bool[4];
 
         public static class Android
         {
             public static AndroidArchitecture targetArchitectures { get; set; }
+            public static bool forceInternetPermission { get { return internet; } set { internet = value; Log.Add("forceInternetPermission " + value); } }
+            private static bool internet;
         }
     }
 

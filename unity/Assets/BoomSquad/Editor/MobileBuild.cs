@@ -12,7 +12,8 @@ namespace BoomSquad
     // `BuildApk`。这个工程从来没有在编辑器里打开过（仓库里连 ProjectSettings/ 都没有），所以 Android 那几项设置
     // 在这里用代码写，而不是靠谁记得去 Player Settings 里点：
     //   包名、脚本后端 IL2CPP（Google Play 只收 IL2CPP 的 arm64）、ARM64 + x86_64（真机 + 模拟器）、
-    //   代码裁剪降到最低（P/Invoke 进来的东西裁剪器看不见引用）。
+    //   代码裁剪降到最低（P/Invoke 进来的东西裁剪器看不见引用）、只许横屏（自动旋转到左右两个横屏）、
+    //   INTERNET 权限（联机要连 gated / matchd）。
     // 然后 `MobilePlugins.Install()` 把交叉编好的两份 libsim_ffi.so 从 target/ 装进 Plugins/Android/<ABI>/，
     // 再 Build 热座那个场景。本机没有 Unity，这个文件只验到"拿替身编得过"；第一次真的跑是 CI 上。
     public static class MobileBuild
@@ -52,6 +53,14 @@ namespace BoomSquad
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
             PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.Android, ManagedStrippingLevel.Minimal);
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64 | AndroidArchitecture.X86_64;
+            // 联机要连 gated / matchd：AndroidManifest 里得有 INTERNET（默认的 Auto 不保证）。
+            PlayerSettings.Android.forceInternetPermission = true;
+            // 横屏：HUD、触屏按键、热座分屏都按横屏摆。自动旋转但只许转横屏（左右两边都行），竖屏拿着手机也不会转成竖屏。
+            PlayerSettings.defaultScreenOrientation = UIOrientation.AutoRotation;
+            PlayerSettings.allowedAutorotateToPortrait = false;
+            PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+            PlayerSettings.allowedAutorotateToLandscapeLeft = true;
+            PlayerSettings.allowedAutorotateToLandscapeRight = true;
         }
     }
 }

@@ -1658,6 +1658,63 @@ func TestUnityEditorScriptsCompile(t *testing.T) {
 		"unity/Assets/BoomSquad/Editor/MobilePlugins.cs", "unity/Assets/BoomSquad/Editor/MobileBuild.cs")
 }
 
+// `MobileBuild.Configure()` 写进 PlayerSettings 的每一项（移动端第 5 步补的一条：手机上游戏是横屏的 —— HUD、按键、
+// 热座分屏都按横屏摆，竖屏启动会全挤成一团）。替身的 PlayerSettings 把每次设置记在 `Log` 里，
+// `unity/Tests/MobileBuildSmoke.cs` 调一次 Configure 再逐行打出来，这里按顺序核对：自动旋转、只许横屏（左右两边都行，
+// 竖屏和倒竖屏都不行），加上原有的包名 / IL2CPP / 裁剪 / 两种 ABI。
+func TestMobileBuildConfigureWritesAndroidSettings(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; the Unity shell check runs only on Windows")
+	}
+	csc := findCsc(t)
+	root := simhost.RepoRoot()
+	dir := t.TempDir()
+	run := func(out string, args ...string) {
+		t.Helper()
+		argv := []string{"/nologo", "/warnaserror+", "/out:" + out}
+		argv = append(argv, args...)
+		for i, a := range argv {
+			if strings.HasSuffix(a, ".cs") {
+				argv[i] = filepath.Join(root, filepath.FromSlash(a))
+			}
+		}
+		if msg, err := exec.Command(csc, argv...).CombinedOutput(); err != nil {
+			t.Fatalf("csc %s: %v\n%s", filepath.Base(out), err, msg)
+		}
+	}
+	stubs := filepath.Join(dir, "UnityStubs.dll")
+	run(stubs, "/target:library", "unity/Tests/UnityEngineStub.cs", "unity/Tests/UnityEditorStub.cs")
+	exe := filepath.Join(dir, "MobileBuildSmoke.exe")
+	run(exe, "/target:exe", "/main:MobileBuildSmoke", "/define:UNITY_EDITOR", "/r:"+stubs,
+		"unity/Assets/BoomSquad/Editor/MobilePlugins.cs", "unity/Assets/BoomSquad/Editor/MobileBuild.cs",
+		"unity/Tests/MobileBuildSmoke.cs")
+	out, err := exec.Command(exe).CombinedOutput()
+	if err != nil {
+		t.Fatalf("MobileBuildSmoke: %v\n%s", err, out)
+	}
+	want := []string{
+		"mobilebuild  applicationIdentifier Android com.boomsquad.game",
+		"mobilebuild  scriptingBackend Android IL2CPP",
+		"mobilebuild  managedStrippingLevel Android Minimal",
+		"mobilebuild  defaultScreenOrientation AutoRotation",
+		"mobilebuild  allowedAutorotateToPortrait False",
+		"mobilebuild  allowedAutorotateToPortraitUpsideDown False",
+		"mobilebuild  allowedAutorotateToLandscapeLeft True",
+		"mobilebuild  allowedAutorotateToLandscapeRight True",
+		"mobilebuild  forceInternetPermission True", // 联机要连 gated / matchd：AndroidManifest 里必须有 INTERNET
+		"mobilebuild  architectures ARM64, X86_64",
+	}
+	var got []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "mobilebuild  ") {
+			got = append(got, strings.TrimRight(line, "\r"))
+		}
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("MobileBuild.Configure wrote the wrong PlayerSettings\n got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // 触屏（移动端第 4 步）：手机上没有键盘，屏幕上摆一组虚拟按键（归一化坐标，原点左上），`TouchButtons.Poll` 把这一帧的
 // 手指变成热座那份 `Keys`（`HotSeat.Poll` 原样吃）。三条规则冒烟 `-touch` 各打一行、这里逐行核对：按下去落在哪个键里
 // 就算哪个键，滑出矩形也不松（大拇指按着会漂）、抬手才松；`Pressed` 只在按下去的那一帧有；落在空处不算。
@@ -1707,6 +1764,12 @@ func TestCSharpHudScaleIsUniform(t *testing.T) {
 		"client   touch  hudscale 2400x1080 -> 1.000",
 		"client   touch  hudscale 1280x720 -> 0.667",
 		"client   touch  hudscale 3840x2160 -> 2.000",
+		// 画出来的方块：`TouchRect` 给的坐标乘上 scale 之后正好是归一化坐标 × 屏幕宽高（FIRE 在 0.88, 0.44，0.12 × 0.26）。
+		// 1280×720：1126.4, 316.8，153.6 × 187.2；2400×1080（scale 1）：2112.0, 475.2，288.0 × 280.8。
+		"client   touch  draw 1280x720 FIRE -> 1126.4,316.8 153.6x187.2",
+		"client   touch  draw 2400x1080 FIRE -> 2112.0,475.2 288.0x280.8",
+		"client   touch  draw 1280x720 every button lands where the finger does",
+		"client   touch  draw 2400x1080 every button lands where the finger does",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

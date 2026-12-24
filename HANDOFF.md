@@ -82,6 +82,13 @@
    压缩包）。`TestUnityCompilesAgainstTheRealEditor` 已写好：机器上有编辑器（`D:\Unity\2022.3.62f1` 或 Hub 目录，或
    `UNITY_EDITOR_MANAGED`）就拿真的 `UnityEngine/*.dll` / `UnityEditor/*.dll` 当引用把全部 C# 编一遍，没有就跳过。
    人装一次（双击安装包，或 `UnitySetup64-2022.3.62f1.exe /S /D=D:\Unity\2022.3.62f1`），这条测试就会自己跑起来。
+   **APK 只许横屏 + INTERNET 权限**（2026-12-24）：`MobileBuild.Configure()` 多写五笔方向（AutoRotation，只许两个横屏）和
+   `Android.forceInternetPermission = true`（联机要连 gated / matchd）。`TestMobileBuildConfigureWritesAndroidSettings` 拿替身的
+   `PlayerSettings.Log` 逐行核对十笔设置（`unity/Tests/MobileBuildSmoke.cs` 是入口）；变异：LandscapeRight 改 false → 红。
+   **触屏方块在非 1080p 屏上画错了位置**（同一次提交修掉）：`OnGUI` 设了 `GUI.matrix` 缩放之后 `DrawTouch` 还按像素画，
+   1280×720 上方块缩到左上 2/3 处、手指按的却是整块屏幕。现在经 `HudScale.TouchRect` 先除回 scale；冒烟 `-touch` 打
+   `draw <宽>x<高> …` 两行（FIRE 的落点、全部方块是否落在手指那块），`TestCSharpHudScaleIsUniform` 核对。
+   CI 186（`8339d99`，手机 HUD）全绿；187（`0e92808`）排队 4 分钟后开跑。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到

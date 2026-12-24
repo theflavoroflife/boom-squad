@@ -668,6 +668,23 @@ internal static class NetBridgeSmoke
         Console.WriteLine("client   touch  labels " + seen.Count + " buttons, every one named, no two alike");
         foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 }, new[] { 3840, 2160 } })
             Console.WriteLine("client   touch  hudscale " + size[0] + "x" + size[1] + " -> " + HudScale.Uniform(size[0], size[1]).ToString("F3"));
+        // 画出来的方块要落在手指那块：`HudScale.TouchRect` 给的坐标乘上 `GUI.matrix` 的 scale 之后，得等于归一化坐标 × 屏幕宽高。
+        foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 } })
+        {
+            float scale = HudScale.Uniform(size[0], size[1]);
+            bool land = true;
+            foreach (TouchButton b in layout)
+            {
+                float x, y, w, h;
+                HudScale.TouchRect(b, size[0], size[1], scale, out x, out y, out w, out h);
+                land &= Math.Abs(x * scale - b.X * size[0]) < 0.01f && Math.Abs(y * scale - b.Y * size[1]) < 0.01f
+                    && Math.Abs(w * scale - b.W * size[0]) < 0.01f && Math.Abs(h * scale - b.H * size[1]) < 0.01f;
+                if (b.Key == HotKey.Enter)
+                    Console.WriteLine("client   touch  draw " + size[0] + "x" + size[1] + " FIRE -> " + (x * scale).ToString("F1") + "," + (y * scale).ToString("F1")
+                        + " " + (w * scale).ToString("F1") + "x" + (h * scale).ToString("F1"));
+            }
+            Console.WriteLine("client   touch  draw " + size[0] + "x" + size[1] + (land ? " every button lands where the finger does" : " BUTTONS MISS THE FINGERS"));
+        }
         return 0;
     }
 

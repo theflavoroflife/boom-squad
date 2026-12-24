@@ -148,6 +148,9 @@ public struct Vector3
 
     public enum TouchPhase { Began, Moved, Stationary, Ended, Canceled }
 
+    // 屏幕方向（`PlayerSettings.defaultScreenOrientation`）。
+    public enum UIOrientation { Portrait, PortraitUpsideDown, LandscapeLeft, LandscapeRight, AutoRotation }
+
     public struct Touch
     {
         public int fingerId;

@@ -24,5 +24,17 @@ namespace BoomSquad
             x = touch ? 10f : 760f;
             y = touch ? 100f + 22f * row : 36f + 22f * row;
         }
+
+        // 触屏按键的方块：`TouchButtons.Phone()` 的坐标是相对**整块屏幕**的（手指落在哪就是哪），而 `OnGUI` 已经设了
+        // `GUI.matrix` 等比缩放，画出去的坐标会被乘上 `scale`。这里把方块换算成"乘上 scale 之后正好落在手指那块"的坐标。
+        public static void TouchRect(TouchButton b, float width, float height, float scale, out float x, out float y, out float w, out float h)
+        {
+            if (scale <= 0f)
+                scale = 1f;
+            x = b.X * width / scale;
+            y = b.Y * height / scale;
+            w = b.W * width / scale;
+            h = b.H * height / scale;
+        }
     }
 }

@@ -520,7 +520,8 @@ namespace BoomSquad
         }
 
         // 照 `TouchButtons.Phone()` 那张表把每个键画成一块半透明的方块加一个字（`TouchButtons.Label`），按着的那个加方括号。
-        // 坐标是归一化的，乘上屏幕宽高；上面 `GUI.Box(new Rect(10, 10, 1100, 90), …)` 那套是按桌面窗口写死的，手机上要重排 —— 那是另一件事。
+        // 坐标是归一化的（手指落在哪就是哪）；`OnGUI` 开头设的 `GUI.matrix` 会把画出去的坐标乘上 scale，所以经 `HudScale.TouchRect`
+        // 先除回去，方块才落在手指那块。字不跟着 matrix 缩（IMGUI 的字体如此），小屏上字比方块大一点，能看。
         void DrawTouch()
         {
             TouchButton[] layout = TouchButtons.Phone();
@@ -528,10 +529,13 @@ namespace BoomSquad
             fill.a = 0.45f;
             GUI.color = fill;
             HotKey held = touchButtons.Held;
+            float scale = HudScale.Uniform(Screen.width, Screen.height);
             for (int i = 0; i < layout.Length; i++)
             {
                 TouchButton b = layout[i];
-                var r = new Rect(b.X * Screen.width, b.Y * Screen.height, b.W * Screen.width, b.H * Screen.height);
+                float x, y, w, h;
+                HudScale.TouchRect(b, Screen.width, Screen.height, scale, out x, out y, out w, out h);
+                var r = new Rect(x, y, w, h);
                 string label = TouchButtons.Label(b.Key);
                 GUI.Box(r, (held & b.Key) != 0 ? "[" + label + "]" : label);
             }
