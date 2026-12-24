@@ -749,7 +749,36 @@ internal static class NetBridgeSmoke
             PanelMetrics m = PanelMetrics.For(touchLayout);
             Console.WriteLine("client   panel  " + (touchLayout ? "touch " : "mouse ") + "row " + m.Row + " button " + m.ButtonW + "x" + m.ButtonH + " box " + m.BoxHeight(6));
         }
+        // 服务端的地址（手机上的包连不了场景里的 127.0.0.1 —— 那是手机自己）：三个服务端口固定，只换主机名。
+        foreach (string url in new[] { "http://127.0.0.1:7900", "http://192.168.1.5:7900/", "http://localhost:7900", "" })
+            Console.WriteLine("client   server  host " + url + " -> " + OrNone(ServerEndpoints.HostOf(url)));
+        foreach (string text in new[] { " 192.168.1.5 ", "http://192.168.1.5:7900/", "pc.local", "a b", "", "http://", "192.168.1.5:7900" })
+            Console.WriteLine("client   server  normalize \"" + text + "\" -> " + OrNone(ServerEndpoints.Normalize(text)));
+        foreach (string host in new[] { "127.0.0.1", "localhost", "::1", "10.0.0.2" })
+            Console.WriteLine("client   server  loopback " + host + " -> " + ServerEndpoints.IsLoopback(host));
+        ServerEndpoints e = new ServerEndpoints("192.168.1.5");
+        Console.WriteLine("client   server  endpoints 192.168.1.5 -> " + e.Gate + " " + e.Match + " " + e.Api);
+        // 开局用哪台机器：上次填过的优先；没填过就用场景里的 —— 除非这是触屏机器而场景里写的是 127.0.0.1（连不上），那就先问。
+        foreach (string[] p in new[] {
+            new[] { "192.168.1.9", "http://127.0.0.1:7900", "True" }, new[] { "", "http://127.0.0.1:7900", "True" },
+            new[] { "", "http://127.0.0.1:7900", "False" }, new[] { "", "http://10.1.2.3:7900", "True" }, new[] { "", "", "True" } })
+            Console.WriteLine("client   server  pick saved=" + p[0] + " scene=" + p[1] + " touch=" + p[2] + " -> "
+                + (ServerEndpoints.Pick(p[0], p[1], p[2] == "True") ?? "ask"));
+        // 问服务端地址的那个框（`BoomSquadRunner.DrawServer`）和打开它的按钮：设计坐标，和别的面板一样按手指 / 鼠标的行高走。
+        foreach (bool finger in new[] { false, true })
+        {
+            float bx, by, bw, bh, ox, oy, ow, oh;
+            HudScale.ServerButton(finger, out bx, out by, out bw, out bh);
+            HudScale.ServerBox(finger, out ox, out oy, out ow, out oh);
+            Console.WriteLine("client   server  box " + (finger ? "touch" : "mouse") + " -> button " + bx + "," + by + " " + bw + "x" + bh
+                + "  box " + ox + "," + oy + " " + ow + "x" + oh);
+        }
         return 0;
+    }
+
+    static string OrNone(string s)
+    {
+        return s ?? "none";
     }
 
     static string Hex(HotKey k)

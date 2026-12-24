@@ -1398,6 +1398,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/HotSeat.cs",
 	"unity/Assets/BoomSquad/TouchButtons.cs",
 	"unity/Assets/BoomSquad/HudScale.cs",
+	"unity/Assets/BoomSquad/ServerEndpoints.cs",
 	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Assets/BoomSquad/GatePanel.cs",
@@ -1792,6 +1793,49 @@ func TestCSharpHudScaleIsUniform(t *testing.T) {
 		// 面板（商城 / 个人页）：有触屏时行高、按钮都按手指的尺寸来（桌面一行 24、按钮 90×20）；高 = 60 + 6 行 × 行高 + 50。
 		"client   panel  mouse row 24 button 90x20 box 254",
 		"client   panel  touch row 48 button 130x44 box 398",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the touch smoke did not print %q:\n%s", want, out)
+		}
+	}
+}
+
+// 手机上的包连不上场景里的 127.0.0.1（那是手机自己）：`ServerEndpoints` 把"一台机器的名字"变成三个服务的地址，
+// 决定开局连哪台 —— 上次填过的优先，没填过用场景里的，触屏机器上场景里是本机就先问（`BoomSquadRunner` 画一个框让人填）。
+func TestCSharpServerEndpoints(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-touch", "1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -touch: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"client   server  host http://127.0.0.1:7900 -> 127.0.0.1",
+		"client   server  host http://192.168.1.5:7900/ -> 192.168.1.5",
+		"client   server  host http://localhost:7900 -> localhost",
+		"client   server  host  -> none",
+		"client   server  normalize \" 192.168.1.5 \" -> 192.168.1.5",
+		"client   server  normalize \"http://192.168.1.5:7900/\" -> 192.168.1.5",
+		"client   server  normalize \"192.168.1.5:7900\" -> 192.168.1.5",
+		"client   server  normalize \"pc.local\" -> pc.local",
+		"client   server  normalize \"a b\" -> none",
+		"client   server  normalize \"\" -> none",
+		"client   server  normalize \"http://\" -> none",
+		"client   server  loopback 127.0.0.1 -> True",
+		"client   server  loopback localhost -> True",
+		"client   server  loopback ::1 -> True",
+		"client   server  loopback 10.0.0.2 -> False",
+		"client   server  endpoints 192.168.1.5 -> http://192.168.1.5:7900 http://192.168.1.5:7950 http://192.168.1.5:7960",
+		"client   server  pick saved=192.168.1.9 scene=http://127.0.0.1:7900 touch=True -> 192.168.1.9",
+		"client   server  pick saved= scene=http://127.0.0.1:7900 touch=True -> ask",
+		"client   server  pick saved= scene=http://127.0.0.1:7900 touch=False -> 127.0.0.1",
+		"client   server  pick saved= scene=http://10.1.2.3:7900 touch=True -> 10.1.2.3",
+		"client   server  pick saved= scene= touch=True -> ask",
+		// 按钮在状态框（10,10 1100x90）右边；框在状态框下面，高 = 60 + 2 行 × 行高 + 50。
+		"client   server  box mouse -> button 1115,10 90x20  box 10,110 740x158",
+		"client   server  box touch -> button 1115,10 130x44  box 10,110 740x206",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

@@ -38,6 +38,25 @@ namespace BoomSquad
             w = b.W * safe.W * width / scale;
             h = b.H * safe.H * height / scale;
         }
+
+        // 问服务端地址的那个框（`BoomSquadRunner.DrawServer`，手机上第一次开局自己弹出来）和打开它的按钮：设计坐标。
+        // 按钮在状态框（10,10 1100×90）右边；框在状态框下面，两行（地址一栏、connect 一行），高按 `PanelMetrics.BoxHeight(2)`。
+        public static void ServerButton(bool touch, out float x, out float y, out float w, out float h)
+        {
+            PanelMetrics pm = PanelMetrics.For(touch);
+            x = 1115f;
+            y = 10f;
+            w = pm.ButtonW;
+            h = pm.ButtonH;
+        }
+
+        public static void ServerBox(bool touch, out float x, out float y, out float w, out float h)
+        {
+            x = 10f;
+            y = 110f;
+            w = 740f;
+            h = PanelMetrics.For(touch).BoxHeight(2);
+        }
     }
 
     // 屏幕的"安全区"：去掉刘海、圆角、手势条那一圈之后手指真够得着的矩形。Unity 给的是像素、原点左下（`Screen.safeArea`），

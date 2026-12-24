@@ -1,0 +1,76 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// `scripts/dev-match.sh` 默认只听 127.0.0.1 —— 手机上的包连不上它（127.0.0.1 是手机自己）。`LISTEN=0.0.0.0` 让 gated 和 matchd
+// 听所有网卡，手机在同一个 Wi-Fi 下连电脑的局域网地址。这里不真起服务：`DEV_MATCH_PLAN=1` 让脚本只把它要起的两条命令打印出来就退出
+// （不编译）。核对：听的是 `LISTEN`；matchd 问票据的 `-gate` 还是 127.0.0.1（它和 gated 在同一台机器上，拨 0.0.0.0 不保证通）；
+// 听所有网卡时"给手机看的地址"那一行里的 IP 是这台机器的（四个 0–255 的数），默认那一跑没有这一行。
+func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on this machine")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "dev-match.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func(listen string) string {
+		t.Helper()
+		cmd := exec.Command(bash, script)
+		cmd.Env = append(os.Environ(), "DEV_MATCH_PLAN=1", "LISTEN="+listen)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dev-match.sh LISTEN=%s DEV_MATCH_PLAN=1: %v\n%s", listen, err, out)
+		}
+		return string(out)
+	}
+	ip := regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$`)
+	// Go 的正则没有反向引用，所以"三个地址是同一个 IP"用拆开比对（RE2 不认 `\1`）。
+	phoneOK := func(line string) bool {
+		f := strings.Fields(line)
+		if len(f) != 8 || f[2] != "gate" || f[4] != "match" || f[6] != "api" {
+			return false
+		}
+		host, ok := strings.CutPrefix(f[3], "http://")
+		return ok && strings.HasSuffix(host, ":7900") && ip.MatchString(strings.TrimSuffix(host, ":7900")) &&
+			f[5] == "http://"+strings.TrimSuffix(host, ":7900")+":7950" && f[7] == "http://"+strings.TrimSuffix(host, ":7900")+":7960"
+	}
+
+	for _, c := range []struct{ listen, gated, matchd string }{
+		{"", "-listen 127.0.0.1:7900", "-listen 127.0.0.1:7950 -gate http://127.0.0.1:7900"},
+		{"0.0.0.0", "-listen 0.0.0.0:7900", "-listen 0.0.0.0:7950 -gate http://127.0.0.1:7900"},
+		{"192.168.1.5", "-listen 192.168.1.5:7900", "-listen 192.168.1.5:7950 -gate http://192.168.1.5:7900"},
+	} {
+		out := plan(c.listen)
+		if !strings.Contains(out, "dev-match: gated  ") || !strings.Contains(out, c.gated) {
+			t.Errorf("LISTEN=%q: gated does not listen where told (%s):\n%s", c.listen, c.gated, out)
+		}
+		if !strings.Contains(out, "dev-match: matchd  "+c.matchd) {
+			t.Errorf("LISTEN=%q: matchd does not listen where told:\n%s", c.listen, out)
+		}
+		phone := false
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "dev-match: phone ") {
+				phone = true
+				if !phoneOK(line) {
+					t.Errorf("LISTEN=%q: the phone line is not this machine's address three times:\n%s", c.listen, line)
+				}
+			}
+		}
+		if c.listen == "0.0.0.0" && !phone && runtime.GOOS != "windows" {
+			t.Errorf("LISTEN=0.0.0.0: no `dev-match: phone` line (the address a phone types into the game):\n%s", out)
+		}
+		if c.listen != "0.0.0.0" && phone {
+			t.Errorf("LISTEN=%q: printed a phone line, but only 0.0.0.0 is reachable from a phone:\n%s", c.listen, out)
+		}
+	}
+}

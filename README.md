@@ -124,7 +124,7 @@ workflow 里 `MobileBuild.Configure()` 用代码写的 Android 设置：包名 `
 3. File → Build Settings → Android：Scripting Backend **IL2CPP**，Target Architectures 勾 **ARM64**（模拟器再加 x86_64），
    Other Settings 里 Internet Access 设 **Require**（联机要连 gated / matchd）；
    Resolution and Presentation 里 Default Orientation 选 **Auto Rotation**，只勾 **Landscape Left / Landscape Right**（游戏是横屏的）。
-4. Build 出 APK，`adb install` 到真机或模拟器；第一次先确认热座能 Play（触屏那 19 个键在屏幕上）。
+4. Build 出 APK，`adb install` 到真机或模拟器；第一次先确认热座能 Play（触屏那 21 个键在屏幕上）。
 5. iOS 要 Mac + Apple Developer：先 `cargo rustc --release -p sim-ffi --target aarch64-apple-ios --crate-type staticlib`
    （CI 的 macOS 列 2026-12-24 起每次都编一遍这个 `.a`，只证明编得出来；那一列常排队被取消，见 HANDOFF），
    再点同一个菜单（装 `libsim_ffi.a`），Xcode 出 IPA。
@@ -718,6 +718,11 @@ max=1966 wind=-22% bar=-17`；`TestCSharpHudShowsTheWind` 核：第 1 tick 的 `
   `OnDestroy` → `Dispose()`；左上角一个 `OnGUI` 框显示 State / 席位 / tick 和收场那一行，框的右边是 HUD（上面「HUD」，一队一行 + 回合那一行）。
   `[SerializeField]`：gate / match / api / playerName
   （默认 `127.0.0.1:7900` / `:7950` / `:7960`，就是 `scripts/dev-match.sh` 起的那两个口加 apid；`api` 留空就不问名册），两个画画的组件可以不挂。
+  **换一台机器连**（2026-12-24）：手机上的包连不上场景里的 127.0.0.1（那是手机自己）。开局前 `ServerEndpoints.Pick` 决定连哪台：
+  上一次填过的（`PlayerPrefs`）优先，没填过用场景里的 —— 除非这台机器有触屏而场景里写的是本机，那就先弹一个框问
+  （状态框右边的 **server** 按钮也打开它：填电脑的局域网地址，`LISTEN=0.0.0.0 bash scripts/dev-match.sh` 会打印它，见「撮合」）。
+  三个地址按那个主机名重新拼，端口固定；已经在排队 / 对局时按 save 只记下来，下次启动才连。闸：`TestCSharpServerEndpoints`
+  （地址的解析、三个地址、连哪台的决定、框和按钮的位置）；`BoomSquadRunner` 里接线的那一半只验到编得过。
   **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
   控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick
   （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧
@@ -2009,6 +2014,13 @@ cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 一个人排队，10 秒后对面坐进来一个 bot，打一局完整的对战。开两个窗口
 （`--name alice` 和 `--name bob`）就是人对人；打到一半关掉一个，15 秒后那个
 席位由 bot 接手。`FILL_AFTER` / `ABANDON_AFTER` 两个环境变量改这两个数。
+
+**手机连这一套**（2026-12-24）：默认两个服务只听 127.0.0.1，手机上的包连不上。`LISTEN=0.0.0.0 ./scripts/dev-match.sh`
+让它们听所有网卡，脚本打一行 `dev-match: phone  gate http://<这台机器的地址>:7900 match …:7950 api …:7960`，
+手机（同一个 Wi-Fi）在游戏里填那个地址（上面「Unity 场景里的壳 → 换一台机器连」）。matchd 问票据仍走 127.0.0.1
+（和 gated 在同一台机器上）；Windows 第一次会问要不要放过防火墙，选专用网络允许。代价说清楚：dev 登录是报什么名字就是谁，
+听所有网卡等于这个网络里谁都能登录 —— 只在信得过的 Wi-Fi 下这么起。机器有多个网卡（VPN、虚拟网卡）时脚本把其余的地址也列出来。
+`DEV_MATCH_PLAN=1` 只打印它要起的两条命令就退出（`TestDevMatchScriptBindsWhereListenSays` 核对听在哪）。
 
 用 `RULES=content/rules-example.txt ./scripts/dev-match.sh` 给这一套撮合房间换规则，
 直接启动撮合服务时用 `matchd -rules content/rules-example.txt`。撮合器启动时用

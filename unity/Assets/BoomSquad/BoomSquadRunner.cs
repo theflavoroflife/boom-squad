@@ -35,6 +35,11 @@ namespace BoomSquad
         [Tooltip("apid 的地址：排到之后拿它换名册（对手是谁、戴着什么）。留空就是不问，场景里谁都不戴装饰物。")]
         [SerializeField] string api = "http://127.0.0.1:7960";
         [SerializeField] string playerName = "unity";
+        // 手机上没有编辑器改不了上面三个：开局前 `ServerEndpoints.Pick` 决定连哪台机器，三个地址都按它的主机名重新拼（端口固定）。
+        // 触屏机器上场景里是 127.0.0.1（手机连不上）就先画一个框问（状态框右边的 server 按钮也打开它），填过的记在 PlayerPrefs 里。
+        const string ServerHostPref = "BoomSquad.serverHost";
+        bool serverOpen;
+        string serverText, serverNote;
 
         [Header("看录像（填了就不联机）")]
         [Tooltip("一份 .wrpl 录像（服务端 -record-dir 归的、或 GET /v1/replay 拿的）。填了就不登录、不排队，只放它。")]
@@ -185,7 +190,28 @@ namespace BoomSquad
                     (Opponent != null ? "  opponent=bot" : hotSeatTwoHumans ? "  two-humans" : ""));
                 return;
             }
-            Session = new OnlineSession(gate, match, api == "" ? null : api, playerName, Debug.Log);
+            // 连哪台机器：上次填过的，不然场景里的；触屏机器上场景里是本机就连不上 —— 先问（`DrawServer`）。
+            string host = ServerEndpoints.Pick(PlayerPrefs.GetString(ServerHostPref, ""), gate, Input.touchSupported);
+            if (host == null)
+            {
+                serverText = "";
+                serverOpen = true;
+                Debug.Log("server   asking which machine to connect to (the scene says " + gate + ", which a phone cannot reach)");
+                return;
+            }
+            Connect(host, api != "");
+        }
+
+        // 连一台机器上的三个服务（`LISTEN=0.0.0.0 bash scripts/dev-match.sh` 打印的那个地址）；`askApi` 是场景里 `api` 填没填。
+        void Connect(string host, bool askApi)
+        {
+            ServerEndpoints e = new ServerEndpoints(host);
+            gate = e.Gate;
+            match = e.Match;
+            if (askApi)
+                api = e.Api;
+            Debug.Log("server   gate " + e.Gate + "  match " + e.Match + "  api " + (askApi ? e.Api : "-") + "  name " + playerName);
+            Session = new OnlineSession(e.Gate, e.Match, askApi ? e.Api : null, playerName, Debug.Log);
             // 不挡主线程：登录 + 排队在后台线程上（`BeginAsync`），`State` 走到 Running 之前 `Update` 什么都不画。
             // 它只在"已经 Begin 过"时抛，这里是一次性的，所以不用接。
             Session.BeginAsync();
@@ -308,7 +334,7 @@ namespace BoomSquad
                 // 面板的键不是 sim 的输入，交给 sim 之前摘掉。
                 if (Input.touchCount > 0)
                 {
-                    Keys fromTouch = TouchButtons.WhilePanel(touch, shop != null || page != null);
+                    Keys fromTouch = TouchButtons.WhilePanel(touch, shop != null || page != null || serverOpen);
                     held |= fromTouch.Held & ~TouchButtons.Panels;
                     pressed |= fromTouch.Pressed & ~TouchButtons.Panels;
                 }
@@ -513,6 +539,17 @@ namespace BoomSquad
             float scale = HudScale.Uniform(Screen.width, Screen.height);
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
             GUI.Box(new Rect(10, 10, 1100, 90), Status);
+            // 状态框右边：换一台机器（手机上第一次开局、场景里是 127.0.0.1 时那个框自己就开着）。
+            float sbx, sby, sbw, sbh;
+            HudScale.ServerButton(touchButtons != null, out sbx, out sby, out sbw, out sbh);
+            if (GUI.Button(new Rect(sbx, sby, sbw, sbh), "server"))
+            {
+                serverOpen = !serverOpen;
+                serverNote = null;
+                serverText = PlayerPrefs.GetString(ServerHostPref, "");
+            }
+            if (serverOpen)
+                DrawServer();
             // 状态框右边：HUD，一队一行（血、活着的虫子、轮到谁）—— 三路（放录像 / 热座 / 联机）都画，哪一局在手上就读哪一局。
             // 有触屏时右边是瞄准 / 力度按键，那一列挪到状态框下面。
             bool touch = touchButtons != null;
@@ -551,6 +588,39 @@ namespace BoomSquad
             // 触屏的虚拟按键：这台机器上有手指碰过屏幕才画（`touchButtons` 第一次 `ReadTouches` 时建），桌面上一成不变。
             if (touchButtons != null)
                 DrawTouch();
+        }
+
+        // 问服务端地址的框：一栏（电脑的局域网地址，`ServerEndpoints.Normalize` 认得出带不带 http:// 和端口的写法）、
+        // connect（还没联机就连过去；已经在打 / 排队了就只记下来，下次启动才连它）、最下面一行是提示或被拒的原因。
+        void DrawServer()
+        {
+            bool finger = Input.touchSupported;
+            PanelMetrics pm = PanelMetrics.For(finger);
+            float x, y, w, h;
+            HudScale.ServerBox(finger, out x, out y, out w, out h);
+            GUI.Box(new Rect(x, y, w, h), "game server");
+            float row = y + 60f;
+            GUI.Label(new Rect(x + 20f, row + 10f, 200f, pm.ButtonH), "this PC's address");
+            serverText = GUI.TextField(new Rect(x + 230f, row, 340f, pm.ButtonH), serverText ?? "");
+            row += pm.Row;
+            bool live = Session != null;
+            if (GUI.Button(new Rect(x + 230f, row, pm.ButtonW, pm.ButtonH), live ? "save" : "connect"))
+            {
+                string host = ServerEndpoints.Normalize(serverText);
+                if (host == null)
+                    serverNote = "type the PC's address, e.g. 192.168.1.5 (dev-match.sh prints it)";
+                else
+                {
+                    PlayerPrefs.SetString(ServerHostPref, host);
+                    serverNote = live ? "saved - restart the game to connect there" : null;
+                    if (!live)
+                    {
+                        Connect(host, api != "");
+                        serverOpen = false;
+                    }
+                }
+            }
+            GUI.Label(new Rect(x + 20f, row + pm.Row, w - 40f, pm.ButtonH), serverNote ?? "on the PC:  LISTEN=0.0.0.0 bash scripts/dev-match.sh");
         }
 
         // 关掉录像（Esc，或触屏的 back），回到局面：`Player` 放掉、`Update` 下一帧走热座 / 联机那一路。

@@ -49,34 +49,64 @@ BOT_ROPE_ARG=
 BOT_NODES=${BOT_NODES:-0}
 BOT_NOISE_ARG=
 [ "${BOT_NOISE:-0}" != 0 ] && BOT_NOISE_ARG="-bot-noise $BOT_NOISE"
+# 听哪个地址。默认只有本机；`LISTEN=0.0.0.0` 听所有网卡 —— 手机上的包要连这一套就得这样（手机上的 127.0.0.1 是手机自己）。
+# 听所有网卡意味着同一个网络里谁都能登录（-allow-dev-signin）、名字随他报：只在信得过的 Wi-Fi 下这么起。
+LISTEN=${LISTEN:-127.0.0.1}
+# matchd 拿票据去问 gated 的地址：gated 和它在同一台机器上，听 0.0.0.0 时也拨 127.0.0.1。
+GATE_HOST=$LISTEN
+[ "$LISTEN" = 0.0.0.0 ] && GATE_HOST=127.0.0.1
 DIR=target/dev-match
 mkdir -p "$DIR"
+EXE=
+[ "$(go env GOOS)" = windows ] && EXE=.exe
+WASM=target/wasm32-unknown-unknown/release/sim_ffi.wasm
+BOT_SEAT=target/release/bot-seat$EXE
+GATED_ARGS=(-db memory -allow-dev-signin -service-token "$DIR/service.token" -key "$DIR/gate.key" -listen "$LISTEN:7900")
+MATCHD_ARGS=(-listen "$LISTEN:7950" -gate "http://$GATE_HOST:7900" -service-token "$DIR/service.token" \
+	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
+	-fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" ${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} \
+	${RECORD_DIR:+-record-dir "$RECORD_DIR"} ${BOT_PRELUDES_ARG:+$BOT_PRELUDES_ARG} ${BOT_REPLY_ARG:+$BOT_REPLY_ARG} \
+	${BOT_ROPE_ARG:+-bot-rope} -bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG})
+announce() {
+	[ "$LISTEN" = 0.0.0.0 ] || return 0
+	local ip
+	ip=$(lan_ip | head -1)
+	if [ -n "$ip" ]; then
+		echo "dev-match: phone  gate http://$ip:7900 match http://$ip:7950 api http://$ip:7960"
+	else
+		echo "dev-match: phone  could not find this machine's LAN address (ipconfig / ip addr); use it, not 127.0.0.1"
+	fi
+}
+# 这台机器的局域网地址（可能有好几个网卡，一行一个）：Windows 是 ipconfig，Linux 是 hostname -I，macOS 是 ipconfig getifaddr。
+lan_ip() {
+	case "$(uname -s)" in
+	Linux) hostname -I 2>/dev/null | tr ' ' '\n' ;;
+	Darwin) ipconfig getifaddr en0 2>/dev/null ;;
+	*) ipconfig 2>/dev/null | awk '/IPv4/ {print $NF}' ;;
+	esac
+}
+
+# `DEV_MATCH_PLAN=1`：只打印要起的两条命令（和给手机看的那一行）就退出，不编译、不起服务 —— `hosts/matchd` 的测试核对它听在哪。
+if [ "${DEV_MATCH_PLAN:-0}" = 1 ]; then
+	echo "dev-match: gated  ${GATED_ARGS[*]}"
+	echo "dev-match: matchd  ${MATCHD_ARGS[*]}"
+	announce
+	exit 0
+fi
 
 echo "dev-match: building (the first time takes a minute)"
 cargo build --release -q -p sim-ffi --target wasm32-unknown-unknown || exit 2
 cargo build --release -q -p bot-seat || exit 2
-EXE=
-[ "$(go env GOOS)" = windows ] && EXE=.exe
 for b in gated matchd roomd; do
 	go build -o "$DIR/$b$EXE" "./hosts/$b" || exit 2
 done
-BOT_SEAT=target/release/bot-seat$EXE
-WASM=target/wasm32-unknown-unknown/release/sim_ffi.wasm
-
 # 钥匙跨次保留：换钥匙会让手上的票全部作废，而开发时没有理由那么做。
 [ -f "$DIR/gate.key" ] || "$DIR/gated$EXE" -genkey "$DIR/gate.key" >/dev/null || exit 2
 [ -f "$DIR/service.token" ] || "$DIR/gated$EXE" -gen-service-token "$DIR/service.token" >/dev/null || exit 2
 
-"$DIR/gated$EXE" -db memory -allow-dev-signin -service-token "$DIR/service.token" \
-	-key "$DIR/gate.key" -listen 127.0.0.1:7900 &
+"$DIR/gated$EXE" "${GATED_ARGS[@]}" &
 GATED=$!
-"$DIR/matchd$EXE" -listen 127.0.0.1:7950 -gate http://127.0.0.1:7900 \
-	-service-token "$DIR/service.token" \
-	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" \
-	-bot-seat "$BOT_SEAT" -fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" \
-	${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} ${RECORD_DIR:+-record-dir "$RECORD_DIR"} \
-	${BOT_PRELUDES_ARG:+$BOT_PRELUDES_ARG} ${BOT_REPLY_ARG:+$BOT_REPLY_ARG} ${BOT_ROPE_ARG:+-bot-rope} \
-	-bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG} &
+"$DIR/matchd$EXE" "${MATCHD_ARGS[@]}" &
 MATCHD=$!
 trap 'kill $MATCHD $GATED 2>/dev/null' EXIT INT TERM
 
@@ -107,4 +137,15 @@ dev-match: ready. In another terminal:
 Ctrl-C here stops everything.
 
 EOF
+# 手机（同一个 Wi-Fi 下，包里"server"那一栏填这台机器的地址）：听所有网卡时才有这一段。
+if [ "$LISTEN" = 0.0.0.0 ]; then
+	announce
+	cat <<EOF
+  The phone types that address into the game's server box on first start (it asks when the scene says 127.0.0.1).
+  Windows may ask once whether to let gated / matchd through the firewall — allow it, on private networks.
+  Anyone on this network can sign in under any name (dev sign-in): only on a Wi-Fi you trust.
+  Other addresses on this machine, if the one above is a VPN / virtual adapter:
+EOF
+	lan_ip | sed 's/^/    /'
+fi
 wait

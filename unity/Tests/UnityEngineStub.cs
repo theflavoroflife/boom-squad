@@ -140,6 +140,8 @@ public struct Vector3
         // 触屏（`BoomSquadRunner.ReadTouches`）：这一帧按着的手指，像素坐标、原点左下。
         public static int touchCount { get { return 0; } }
         public static Touch[] touches { get { return new Touch[0]; } }
+        // 这台机器有没有触屏（手机 / 平板上有；`BoomSquadRunner` 用它决定开局前要不要问服务端的地址）。
+        public static bool touchSupported { get { return false; } }
     }
 
     public struct Vector2
@@ -183,6 +185,19 @@ public struct Vector3
         // 放录像的进度条和两个按钮。
         public static float HorizontalSlider(Rect position, float value, float leftValue, float rightValue) { return value; }
         public static bool Button(Rect position, string text) { return false; }
+        public static string TextField(Rect position, string text) { return text; }
+    }
+
+    // 跨次启动记着的东西（`BoomSquadRunner` 记上一次填的服务端地址）。替身里就是一个进程内的字典。
+    public static class PlayerPrefs
+    {
+        static readonly System.Collections.Generic.Dictionary<string, string> values = new System.Collections.Generic.Dictionary<string, string>();
+        public static string GetString(string key, string defaultValue)
+        {
+            string v;
+            return values.TryGetValue(key, out v) ? v : defaultValue;
+        }
+        public static void SetString(string key, string value) { values[key] = value; }
     }
 
     public class SerializeField : Attribute { }

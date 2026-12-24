@@ -100,7 +100,7 @@
    变异：back 改成 Shop 位 → 红。接线在 MonoBehaviour 里，只验到编得过。
    **CI 的 macOS 列多一步：iOS 的 `libsim_ffi.a`**（2026-12-24，`staticlib for iOS`）：`rustup target add aarch64-apple-ios` +
    `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。**CI 194（`c0ba5ce`）这一步绿了**：`target/aarch64-apple-ios/release/libsim_ffi.a` 在 GitHub 的 mac 上编得出来。
-   CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）排队中。
+   CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）同样只有 macOS 列被取消，其余 7 个作业绿；197（`f3e8673`）、198（`326bb75`）排队中。
    **`.gitlab-ci.yml` 多了 `android` 作业**（2026-12-24）：runner 变量里有 `ANDROID_NDK_HOME` 才跑（`rustup target add` 两个目标 +
    `scripts/android.sh build`，只编不跑模拟器），没设就 `when: never`。管 runner 的人：装一份 NDK（r28 之类）、在 GitLab 的
    CI/CD Variables 里加 `ANDROID_NDK_HOME=<ndk 目录>`，这个作业就会自己跑起来。写完时只验了 YAML 能解析、脚本在本机跑过。
@@ -109,6 +109,13 @@
    **刘海屏**（同日）：`SafeArea.FromPixels(Screen.safeArea)`，触屏按键的坐标相对安全区（`ReadTouches` 换进来、
    `HudScale.TouchRect` 换出去）。冒烟 `safe notch / middle / FIRE` 三行，`TestCSharpHudScaleIsUniform` 核对；
    变异：安全区偏移去掉 → 红。真机上没看过。
+   **手机能连开发服务端了**（同日）：(a) `LISTEN=0.0.0.0 bash scripts/dev-match.sh` 让 gated / matchd 听所有网卡（matchd 问票据
+   仍走 127.0.0.1），打一行 `dev-match: phone  gate http://<本机地址>:7900 match …:7950 api …:7960`，其余网卡也列出来；
+   `DEV_MATCH_PLAN=1` 只打印两条命令（`TestDevMatchScriptBindsWhereListenSays`，三个变异：gate 跟着 LISTEN / 不读 LISTEN /
+   非 0.0.0.0 也打 phone 行 → 都红）。(b) C# `ServerEndpoints`：主机名 ↔ 三个地址、`Pick`（上次填过的 > 场景里的；触屏机器上
+   场景里是 127.0.0.1 就返回 null 先问）、框和按钮的位置（`HudScale.ServerBox / ServerButton`）；`BoomSquadRunner` 状态框右边
+   多一个 **server** 按钮，框里一栏 + connect（已经在联机就只是 save，下次启动才连），地址记在 `PlayerPrefs`。
+   `TestCSharpServerEndpoints` 核对冒烟 `server` 各行。接线只验到编得过；真机、防火墙提示、Android 软键盘都没看过。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
@@ -1546,7 +1553,7 @@ bot 那几刀不碰 `sim`。
    "瞄准 + 力度"，`InputFrame.x/y` 仍然空着。bot 会把绳索当一步前奏了（`BotConfig::rope`，
    默认关，见下面）；**钢梁 bot 还不用**（`grid()` 跳过它，见 §8）。
 
-明确推迟、不在当前范围内的（`OVERVIEW.md` §0.5）：移动端、本地化框架、国内发行、多币种。
+明确推迟、不在当前范围内的（`OVERVIEW.md` §0.5）：本地化框架、国内发行、多币种。（~~移动端~~ 2026-12-23 起用户定为接下来的重点，见「接手先看」。）
 
 **bot 现在的样子**（最近 6 个提交都在这儿，设计文档 `BOT-POSITION.md`）：着法可以是
 "先跳 / 后空翻 / 走一步，落稳，再开火"，一个回合最多动一次。先比较伤害得分，同分时
