@@ -1696,12 +1696,12 @@ func TestMobileBuildConfigureWritesAndroidSettings(t *testing.T) {
 		"mobilebuild  applicationIdentifier Android com.boomsquad.game",
 		"mobilebuild  scriptingBackend Android IL2CPP",
 		"mobilebuild  managedStrippingLevel Android Minimal",
+		"mobilebuild  forceInternetPermission True", // 联机要连 gated / matchd：AndroidManifest 里必须有 INTERNET
 		"mobilebuild  defaultScreenOrientation AutoRotation",
 		"mobilebuild  allowedAutorotateToPortrait False",
 		"mobilebuild  allowedAutorotateToPortraitUpsideDown False",
 		"mobilebuild  allowedAutorotateToLandscapeLeft True",
 		"mobilebuild  allowedAutorotateToLandscapeRight True",
-		"mobilebuild  forceInternetPermission True", // 联机要连 gated / matchd：AndroidManifest 里必须有 INTERNET
 		"mobilebuild  architectures ARM64, X86_64",
 	}
 	var got []string
