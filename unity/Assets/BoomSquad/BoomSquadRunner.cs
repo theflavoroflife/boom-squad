@@ -554,7 +554,10 @@ namespace BoomSquad
         // 打局都占着 `Player` / `Session`，不能同时），被拒的话在最下面一行。点开的录像由 `Update` 交给 `Player`。
         void DrawProfile()
         {
-            GUI.Box(new Rect(10, 130, 560, 300), "profile");
+            // 行高、按钮按手指还是鼠标来（`PanelMetrics`）；面板的高跟着行数走。
+            PanelMetrics pm = PanelMetrics.For(touchButtons != null);
+            int rows = page.Matches == null ? 0 : page.Matches.Length;
+            GUI.Box(new Rect(10, 130, 560, pm.BoxHeight(Math.Max(rows, 4))), "profile");
             if (page.State == GatePanel.Phase.Failed)
             {
                 GUI.Label(new Rect(20, 160, 540, 60), "failed: " + page.Error);
@@ -570,12 +573,12 @@ namespace BoomSquad
             float y = 184;
             foreach (MatchRecord m in page.Matches)
             {
-                GUI.Label(new Rect(20, y, 400, 20), m.Battle + "  " + m.Status + "  " + m.Result);
+                GUI.Label(new Rect(20, y, 400, pm.ButtonH), m.Battle + "  " + m.Status + "  " + m.Result);
                 if (watching)
-                    GUI.Label(new Rect(470, y, 90, 20), "in a match");
-                else if (!page.Busy && GUI.Button(new Rect(470, y - 2, 90, 20), "watch"))
+                    GUI.Label(new Rect(470, y, pm.ButtonW, pm.ButtonH), "in a match");
+                else if (!page.Busy && GUI.Button(new Rect(470, y, pm.ButtonW, pm.ButtonH), "watch"))
                     page.LoadReplayAsync(m.Battle);
-                y += 24;
+                y += pm.Row;
             }
             if (page.Error != null)
                 GUI.Label(new Rect(20, y + 4, 540, 40), page.Error);
@@ -585,7 +588,10 @@ namespace BoomSquad
         // 已经有了）写在最下面一行，面板不关。
         void DrawShop()
         {
-            GUI.Box(new Rect(1130, 10, 360, 440), "shop");
+            // 行高、按钮按手指还是鼠标来（`PanelMetrics`）；面板的高跟着行数走。
+            PanelMetrics pm = PanelMetrics.For(touchButtons != null);
+            int rows = shop.Items == null ? 0 : shop.Items.Length;
+            GUI.Box(new Rect(1130, 10, 360, pm.BoxHeight(Math.Max(rows, 10))), "shop");
             if (shop.State == GatePanel.Phase.Failed)
             {
                 GUI.Label(new Rect(1140, 40, 340, 60), "failed: " + shop.Error);
@@ -601,19 +607,19 @@ namespace BoomSquad
             float y = 60;
             foreach (CatalogItem it in shop.Items)
             {
-                GUI.Label(new Rect(1140, y, 150, 20), it.Id);
-                GUI.Label(new Rect(1290, y, 60, 20), it.Price.ToString());
+                GUI.Label(new Rect(1140, y, 150, pm.ButtonH), it.Id);
+                GUI.Label(new Rect(1290, y, 60, pm.ButtonH), it.Price.ToString());
                 // OnGUI 一帧跑好几次：按钮按下的那一下才发，`Busy` 时不发。
                 if (it.Owned)
                 {
                     if (shop.Busy)
-                        GUI.Label(new Rect(1350, y, 70, 20), "owned");
-                    else if (GUI.Button(new Rect(1350, y - 2, 70, 20), "wear"))
+                        GUI.Label(new Rect(1350, y, pm.ButtonW, pm.ButtonH), "owned");
+                    else if (GUI.Button(new Rect(1350, y, pm.ButtonW, pm.ButtonH), "wear"))
                         shop.WearAsync(it.Id);
                 }
-                else if (!shop.Busy && GUI.Button(new Rect(1350, y - 2, 70, 20), "buy"))
+                else if (!shop.Busy && GUI.Button(new Rect(1350, y, pm.ButtonW, pm.ButtonH), "buy"))
                     shop.BuyAsync(it.Id);
-                y += 24;
+                y += pm.Row;
             }
             if (shop.Error != null)
                 GUI.Label(new Rect(1140, y + 4, 340, 60), shop.Error);

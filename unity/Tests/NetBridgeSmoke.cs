@@ -704,6 +704,13 @@ internal static class NetBridgeSmoke
             }
             Console.WriteLine("client   touch  draw " + size[0] + "x" + size[1] + (land ? " every button lands where the finger does" : " BUTTONS MISS THE FINGERS"));
         }
+        // 面板（商城 / 个人页）的尺寸：桌面一行 24、按钮 90×20（鼠标点）；有触屏时一行 48、按钮 130×44（手指点）。
+        // 面板的高跟着行数走：60（标题、钱包 / 战绩）+ 行数 × 行高 + 50（被拒时那一行）。
+        foreach (bool touchLayout in new[] { false, true })
+        {
+            PanelMetrics m = PanelMetrics.For(touchLayout);
+            Console.WriteLine("client   panel  " + (touchLayout ? "touch " : "mouse ") + "row " + m.Row + " button " + m.ButtonW + "x" + m.ButtonH + " box " + m.BoxHeight(6));
+        }
         return 0;
     }
 

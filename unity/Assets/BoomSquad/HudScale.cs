@@ -37,4 +37,29 @@ namespace BoomSquad
             h = b.H * height / scale;
         }
     }
+
+    // 面板（商城 / 个人页）的尺寸，设计坐标（和 HUD 一样过 `GUI.matrix` 缩放）。桌面上是鼠标点：一行 24、按钮 90 × 20；
+    // 有触屏时手指点不中 20 像素高的东西：一行 48、按钮 130 × 44。面板的高跟着行数走。
+    public struct PanelMetrics
+    {
+        public readonly float Row, ButtonW, ButtonH;
+
+        PanelMetrics(float row, float buttonW, float buttonH)
+        {
+            Row = row;
+            ButtonW = buttonW;
+            ButtonH = buttonH;
+        }
+
+        public static PanelMetrics For(bool touch)
+        {
+            return touch ? new PanelMetrics(48f, 130f, 44f) : new PanelMetrics(24f, 90f, 20f);
+        }
+
+        // 60（标题和钱包 / 战绩那一行）+ 行数 × 行高 + 50（被拒时写在最下面的那一行）。
+        public float BoxHeight(int rows)
+        {
+            return 60f + rows * Row + 50f;
+        }
+    }
 }

@@ -91,7 +91,9 @@
    **手机上能开商城 / 个人页了**（2026-12-24）：布局多了两个键（右边、结束回合左边：shop = `HotKey.Shop` 1<<20、me = `HotKey.Profile`
    1<<21，桌面上的 Tab / P），`Update` 开头读一次触屏就先处理这两位；面板开着时 `TouchButtons.WhilePanel` 把其余的键滤掉
    （点面板里的按钮不能顺便开火），`DrawTouch` 只画那两个。冒烟 `-touch` 多了 9–13 帧；变异：WhilePanel 原样返回 → 红。
-   **还没做的**：面板自己的按钮（买 / 戴 / 看录像）在手机上只有 20 像素高，手指点不准 —— 要把面板的坐标也过一遍触屏尺寸。
+   **面板的按钮按手指的尺寸画**（同日）：`PanelMetrics.For(touch)` —— 有触屏时一行 48、按钮 130×44，桌面一行 24、按钮 90×20，
+   商城 / 个人页的高跟着行数走（60 + 行 × 行高 + 50）。`DrawProfile` / `DrawShop` 用它 —— 这两个是 MonoBehaviour，只验到编得过；
+   数字由冒烟 `-touch` 的 `panel mouse|touch` 两行核对（`TestCSharpHudScaleIsUniform`），变异：触屏行高改 24 → 红。
    CI 186（`8339d99`，手机 HUD）全绿；187（`0e92808`）排队 4 分钟后开跑。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
