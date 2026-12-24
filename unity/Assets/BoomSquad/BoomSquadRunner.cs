@@ -525,13 +525,20 @@ namespace BoomSquad
             }
             if (Player != null)
             {
-                float want = GUI.HorizontalSlider(new Rect(20, 96, 700, 16), Player.Tick, 0f, Player.Replay.Ticks);
+                // 有触屏时进度条挪到右边（左边那一列是 HUD 的行）、加高到手指拖得动的厚度；暂停 / 单步两个按钮不画 ——
+                // 右下角那四个键（`TouchButtons.Replay`）就是它们。
+                bool finger = touchButtons != null;
+                Rect bar = finger ? new Rect(740, 118, 700, 40) : new Rect(20, 96, 700, 16);
+                float want = GUI.HorizontalSlider(bar, Player.Tick, 0f, Player.Replay.Ticks);
                 if ((uint)want != Player.Tick)
                     replayWant = (int)want;
-                if (GUI.Button(new Rect(740, 92, 70, 24), replayPaused ? "play" : "pause"))
-                    replayPaused = !replayPaused;
-                if (GUI.Button(new Rect(820, 92, 90, 24), "step"))
-                    replayStep = true;
+                if (!finger)
+                {
+                    if (GUI.Button(new Rect(740, 92, 70, 24), replayPaused ? "play" : "pause"))
+                        replayPaused = !replayPaused;
+                    if (GUI.Button(new Rect(820, 92, 90, 24), "step"))
+                        replayStep = true;
+                }
             }
             if (shop != null)
                 DrawShop();

@@ -100,6 +100,8 @@
    变异：back 改成 Shop 位 → 红。接线在 MonoBehaviour 里，只验到编得过。
    **CI 的 macOS 列多一步：iOS 的 `libsim_ffi.a`**（2026-12-24，`staticlib for iOS`）：`rustup target add aarch64-apple-ios` +
    `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。写完时还没在 CI 上跑过；这一列最近常排队被取消。
+   **手机上放录像的进度条**（同日）：有触屏时挪到右边 (740, 118, 700, 40)，暂停 / 单步两个小按钮
+   不画（右下角四个键就是它们）。只验到编得过。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
