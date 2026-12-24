@@ -1,9 +1,11 @@
 # 在 GitHub 的机器上打 APK（2026-12-23）。本机没有 Unity 编辑器，这里是第一次用真的 Unity 编译这个工程。
 #
 # 手动触发（页面上 Actions → apk → Run workflow），不跟着推送跑：一次 15–30 分钟，而且要许可证。
-# 要三个 secret（Settings → Secrets and variables → Actions）：UNITY_EMAIL / UNITY_PASSWORD / UNITY_SERIAL ——
-# Unity 账号的邮箱、密码、许可证序列号（Personal 个人版免费，序列号在 id.unity.com 的 Licenses 页）。
-# 编辑器是 GameCI 的 docker 镜像（unityci/editor），许可证在 job 里激活、跑完归还。
+# 要三个 secret（Settings → Secrets and variables → Actions）。免费的 Personal 版没有可用的序列号，走许可证文件
+# （game.ci/docs/github/activation，2026-12-24 核对）：UNITY_LICENSE = .ulf 文件的内容（Unity Hub → Preferences →
+# Licenses → Add → Get a free personal license，文件在 C:\ProgramData\Unity\Unity_lic.ulf / ~/Unity/Unity_lic.ulf；
+# 取完在 Hub 里退出登录，别占着这个席位）、UNITY_EMAIL / UNITY_PASSWORD = Unity 账号。Plus / Pro 版则把 UNITY_SERIAL
+# 换成序列号（XX-XXXX-…）。编辑器是 GameCI 的 docker 镜像（unityci/editor），许可证在 job 里激活、跑完归还。
 #
 # 流程：交叉编两份 libsim_ffi.so → unity-builder 打开 unity/ 工程，执行 BoomSquad.MobileBuild.BuildApk：
 # 写 Android 设置（IL2CPP、ARM64、包名）、把 .so 装进 Plugins/Android/、Build 出 APK → APK 当 artifact 上传。
@@ -26,11 +28,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: license secrets present?
+        env:
+          # 个人版是许可证文件（UNITY_LICENSE），Plus / Pro 是序列号（UNITY_SERIAL）；两个至少有一个。
+          HAVE_LICENSE: ${{ secrets.UNITY_LICENSE != '' }}
+          HAVE_SERIAL: ${{ secrets.UNITY_SERIAL != '' }}
         run: |
           missing=0
           [ -n "${{ secrets.UNITY_EMAIL }}" ] || { echo "::error::secret UNITY_EMAIL is missing (Unity account e-mail)"; missing=1; }
           [ -n "${{ secrets.UNITY_PASSWORD }}" ] || { echo "::error::secret UNITY_PASSWORD is missing (Unity account password)"; missing=1; }
-          [ -n "${{ secrets.UNITY_SERIAL }}" ] || { echo "::error::secret UNITY_SERIAL is missing (free Personal serial from id.unity.com → Licenses)"; missing=1; }
+          if [ "$HAVE_LICENSE" != true ] && [ "$HAVE_SERIAL" != true ]; then
+            echo "::error::neither UNITY_LICENSE (Personal: contents of Unity_lic.ulf) nor UNITY_SERIAL (Plus/Pro) is set"; missing=1
+          fi
           exit $missing
 
       - uses: ./.github/actions/rust
@@ -48,6 +56,7 @@ jobs:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
         with:
           projectPath: unity
           unityVersion: ${{ inputs.unity_version }}

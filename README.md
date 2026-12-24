@@ -111,8 +111,11 @@ Linux 同一个哈希。这是第 5 个目标；GitHub 的 CI 里也有这一列
 
 **打 APK 有两条路。** 一是不用本机的 Unity：GitHub 仓库 Actions → **apk** → Run workflow（`.github/workflows/apk.yml`，
 2026-12-23 加），在 GitHub 的机器上装编辑器、打出来挂在运行页面的 artifacts 里。要先在仓库 Settings → Secrets 里加三个值：
-`UNITY_EMAIL` / `UNITY_PASSWORD` / `UNITY_SERIAL`（Unity 账号，Personal 个人版免费，序列号在 id.unity.com 的 Licenses 页）——
-没有许可证编辑器不启动。这条路一次都还没跑过（还没有 secret）。
+`UNITY_EMAIL` / `UNITY_PASSWORD`（Unity 账号）和 `UNITY_LICENSE` —— 免费的 Personal 版**没有可用于 CI 的序列号**，要的是许可证
+文件的内容（`.ulf`）：任何一台机器装 Unity Hub → Preferences → Licenses → Add → Get a free personal license，文件在
+`C:\ProgramData\Unity\Unity_lic.ulf`（mac / Linux 是 `~/Unity/Unity_lic.ulf`），把整个文件的内容贴进 `UNITY_LICENSE`，然后在 Hub 里
+退出登录（别占着这个席位）。Plus / Pro 版则不加 `UNITY_LICENSE`，加 `UNITY_SERIAL`（序列号）。两个都没有时作业第一步就报错退出。
+没有许可证编辑器不启动。这条路一次都还没跑过（还没有 secret；2026-12-24 按 game.ci 的激活文档核对过一遍）。
 workflow 里 `MobileBuild.Configure()` 用代码写的 Android 设置：包名 `com.boomsquad.game`、IL2CPP、ARM64 + x86_64、裁剪最低、
 **只许横屏**（自动旋转到左右两个横屏，竖屏拿着也不转）、INTERNET 权限（联机要连 gated / matchd）——
 `hosts/matchd` 的 `TestMobileBuildConfigureWritesAndroidSettings` 逐项核对这几笔（拿替身，不是真编辑器）。

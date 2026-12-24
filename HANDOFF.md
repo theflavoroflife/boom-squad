@@ -78,7 +78,9 @@
    **打 APK 的 workflow 写好了，还没跑过**（2026-12-23，`.github/workflows/apk.yml`，手动触发）：game-ci/unity-builder
    2022.3.62f1 + `buildMethod: BoomSquad.MobileBuild.BuildApk`（`Editor/MobileBuild.cs`：写包名 / IL2CPP / ARM64+x86_64 / 裁剪最低，
    `MobilePlugins.Install()` 装两份 `.so`，Build 热座场景，产物 `build/Android/boom-squad.apk` 当 artifact）。
-   要用户加三个 secret：`UNITY_EMAIL` / `UNITY_PASSWORD` / `UNITY_SERIAL`（Unity Personal 免费序列号）。工程里没有
+   要用户加三个 secret：`UNITY_EMAIL` / `UNITY_PASSWORD` + `UNITY_LICENSE`（免费的 Personal 版没有可用于 CI 的序列号，要的是
+   `.ulf` 许可证文件的内容 —— Unity Hub → Preferences → Licenses → Add → Get a free personal license，`C:\ProgramData\Unity\Unity_lic.ulf`；
+   Plus / Pro 版用 `UNITY_SERIAL`；两个都没有时作业第一步报错退出。2026-12-24 按 game.ci/docs/github/activation 核对并改了 `apk.yml`）。工程里没有
    ProjectSettings/，第一次打开时 Unity 自己生成；这也是整个工程第一次用真的 Unity 编译，C# 那边大概率有要改的
    （替身是手抄的签名）。替身多了 BuildPipeline / PlayerSettings / BuildReport；`TestUnityEditorScriptsCompile` 编两个 Editor 文件。
    **想在装 secret 之前就先过一遍真编译，没成**（2026-12-24）：编辑器安装包不用许可证，已下到 `D:\UnitySetup\UnitySetup64-2022.3.62f1.exe`
@@ -129,9 +131,9 @@
    （`roomd` 的 `TestBotsGetAnAddressTheyCanDial`，变异 → 红）。Linux 上本来拨得通，所以 CI 没抓过。
    (d) **`API=1 bash scripts/dev-match.sh` 连 apid 一起起**（同日）：账号进 PostgreSQL（gated `-db` 不再 `memory`，`API_DB` 默认是
    `scripts/pg-local.sh up` 打印的那个库）、matchd 带 `-api` + 录像目录（结算从录像放）、`LISTEN` 照样管 apid 的 `-listen`。
-   `TestDevMatchScriptCanStartApidWithPostgres`（变异：去掉 `-api` / 账号回内存 → 红）。顺带修了 (a) 那条测试自己的 bug：
-   循环里 `plan(c.listen)` 少写了 `LISTEN=`，环境变量变成一个没有 `=` 的 `0.0.0.0`，Windows 的 CreateProcess 直接拒绝
-   （"The parameter is incorrect"）。本机真起过一遍（`API=1` + 便携 PG）：三个端口都在听，窗口登录 alice 读到账号（player 381），
+   `TestDevMatchScriptCanStartApidWithPostgres`（变异：去掉 `-api` / 账号回内存 → 红）。(a) 那条测试的 `plan` 改成了变参
+   （`plan("LISTEN=…", …)`）；改的时候一度少写 `LISTEN=`，环境变量成了没有 `=` 的 `0.0.0.0`，Windows 的 CreateProcess 直接拒绝
+   （"fork/exec … The parameter is incorrect"）—— 提交前在本机抓到、已修（`4ed182d` 的提交说明把它写成了"原有 bug"，不对，是那次改动引入的）。本机真起过一遍（`API=1` + 便携 PG）：三个端口都在听，窗口登录 alice 读到账号（player 381），
    排队 → bot 补位 → 一局 2928 tick 打完 → `settle … settled` 走 apid，录像落在 `target/dev-match/records`。手机上没试。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
