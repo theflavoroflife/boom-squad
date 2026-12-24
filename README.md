@@ -120,7 +120,12 @@ workflow 里 `MobileBuild.Configure()` 用代码写的 Android 设置：包名 `
 **只许横屏**（自动旋转到左右两个横屏，竖屏拿着也不转）、INTERNET 权限（联机要连 gated / matchd）——
 `hosts/matchd` 的 `TestMobileBuildConfigureWritesAndroidSettings` 逐项核对这几笔（拿替身，不是真编辑器）。
 
-二是在本机用 Unity 编辑器（要有 Unity + Android Build Support；这台开发机上没有，所以下面这几步一次都没跑过）：
+二是在本机用 Unity 编辑器（要有 Unity + Android Build Support；这台开发机上没有，所以下面这几步一次都没跑过）。
+装好之后一条命令：`bash scripts/unity.sh build`（先 `android.sh build`，再让编辑器在 batchmode 里执行
+`BoomSquad.MobileBuild.BuildApk`，日志 `target/unity-build.log`）、`bash scripts/unity.sh install`（adb 装到连着的手机 / 模拟器）、
+`bash scripts/unity.sh logcat`。编辑器按 Hub 的默认位置找（`C:\Program Files\Unity\Hub\Editor\<版本>\Editor\Unity.exe`），别处装的设
+`UNITY_HOME`；`bash scripts/unity.sh where` 说它找到了哪个、有没有 Android 模块（模块是 Hub 里 Installs → 齿轮 → Add modules 加的）。
+手动走一遍也行：
 
 1. `bash scripts/android.sh build` —— 编出两份 `libsim_ffi.so`（上面那行，不需要 Unity）。
 2. Unity 打开 `unity/` 这个工程（Built-in 管线），菜单 **Boom Squad → Install mobile sim plugin** —— 把两份 `.so` 装进 `Assets/Plugins/Android/<ABI>/`。

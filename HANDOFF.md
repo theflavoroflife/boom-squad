@@ -109,7 +109,12 @@
    变异：back 改成 Shop 位 → 红。接线在 MonoBehaviour 里，只验到编得过。
    **CI 的 macOS 列多一步：iOS 的 `libsim_ffi.a`**（2026-12-24，`staticlib for iOS`）：`rustup target add aarch64-apple-ios` +
    `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。**CI 194（`c0ba5ce`）这一步绿了**：`target/aarch64-apple-ios/release/libsim_ffi.a` 在 GitHub 的 mac 上编得出来。
-   CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）同样只有 macOS 列被取消，其余 7 个作业绿；197（`f3e8673`）、198（`326bb75`）排队中。
+   CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）同样只有 macOS 列被取消，其余 7 个作业绿；197（`f3e8673`）、198（`326bb75`）同样只有 macOS 列被取消、其余绿。199（`ffcb9e2`）、200（`e195b30`）、202（`4ed182d`）**全绿**
+   （macOS 排到了）；201（`28c7c74`）、203（`35eb60b`）只有 macOS 列被取消、其余 7 个作业绿；204（`f5fdfc2`）、205（`10daec3`）在跑。
+   `scripts/unity.sh`（2026-12-24）：装了编辑器之后在本机打 APK 的那一路 —— `where`（找编辑器、认 Android 模块；`UNITY_HOME` 可指定）、
+   `build [apk]`（先 `android.sh build`，再 batchmode 执行 `MobileBuild.BuildApk`，日志 `target/unity-build.log`）、`install`（adb）、
+   `logcat`。`TestUnityScriptFindsTheEditor` 拿临时目录里的假编辑器核对（变异：模块永远算有 → 红）。**本机还没有编辑器**
+   （`D:\UnitySetup\UnitySetup64-2022.3.62f1.exe` 2026-12-24 11:08 下载了、没装）；Android 模块要在 Hub 里另加。
    **`.gitlab-ci.yml` 多了 `android` 作业**（2026-12-24）：runner 变量里有 `ANDROID_NDK_HOME` 才跑（`rustup target add` 两个目标 +
    `scripts/android.sh build`，只编不跑模拟器），没设就 `when: never`。管 runner 的人：装一份 NDK（r28 之类）、在 GitLab 的
    CI/CD Variables 里加 `ANDROID_NDK_HOME=<ndk 目录>`，这个作业就会自己跑起来。写完时只验了 YAML 能解析、脚本在本机跑过。

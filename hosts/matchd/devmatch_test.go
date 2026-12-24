@@ -153,3 +153,55 @@ func TestDevMatchScriptCanStartApidWithPostgres(t *testing.T) {
 		t.Errorf("API=1 with RECORD_DIR: matchd should record there:\n%s", out)
 	}
 }
+
+// `scripts/unity.sh`：装了编辑器之后在本机打 APK。这里不跑 Unity：`UNITY_HOME` 指向临时目录里搭的一个假编辑器（只有
+// `Editor/Unity.exe` 和 `Editor/Data/PlaybackEngines/AndroidPlayer/` 两个空文件），核对它找得到、认得出 Android 模块、
+// 没有模块时报的是那一句、`UNITY_PLAN=1` 打印的命令行带着工程和产物（真的 build 要编辑器，这里不跑）。
+func TestUnityScriptFindsTheEditor(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on this machine")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "unity.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args []string, env ...string) (string, int) {
+		t.Helper()
+		cmd := exec.Command(bash, append([]string{script}, args...)...)
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("unity.sh %v %v: %v\n%s", args, env, err, out)
+		}
+		return string(out), code
+	}
+	fake := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fake, "2022.3.62f1", "Editor", "Data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake, "2022.3.62f1", "Editor", "Unity.exe"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.ToSlash(filepath.Join(fake, "2022.3.62f1"))
+	if out, code := run([]string{"where"}, "UNITY_HOME="+home); code != 3 || !strings.Contains(out, "Editor/Unity.exe") || !strings.Contains(out, "android no") {
+		t.Errorf("where without the Android module: code %d\n%s", code, out)
+	}
+	if err := os.MkdirAll(filepath.Join(fake, "2022.3.62f1", "Editor", "Data", "PlaybackEngines", "AndroidPlayer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run([]string{"where"}, "UNITY_HOME="+home); code != 0 || !strings.Contains(out, "android yes") {
+		t.Errorf("where with the Android module: code %d\n%s", code, out)
+	}
+	out, code := run([]string{"build", "target/x.apk"}, "UNITY_HOME="+home, "UNITY_PLAN=1")
+	if code != 0 || !strings.Contains(out, "-batchmode -nographics -quit -projectPath ") || !strings.Contains(out, "/unity -executeMethod BoomSquad.MobileBuild.BuildApk -buildPath ") ||
+		!strings.Contains(out, "/target/x.apk -logFile ") {
+		t.Errorf("UNITY_PLAN=1 build: code %d\n%s", code, out)
+	}
+	if out, code := run([]string{"where"}, "UNITY_HOME="+filepath.ToSlash(filepath.Join(fake, "nope"))); code != 2 || !strings.Contains(out, "no Unity editor found") {
+		t.Errorf("where with no editor: code %d\n%s", code, out)
+	}
+}
