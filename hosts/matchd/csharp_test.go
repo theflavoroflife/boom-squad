@@ -1836,6 +1836,11 @@ func TestCSharpServerEndpoints(t *testing.T) {
 		// 按钮在状态框（10,10 1100x90）右边；框在状态框下面，高 = 60 + 2 行 × 行高 + 50。
 		"client   server  box mouse -> button 1115,10 90x20  box 10,110 740x158",
 		"client   server  box touch -> button 1115,10 130x44  box 10,110 740x206",
+		// 返回键关最上面那一块：server 框 > 个人页 > 商城；都没开就什么都不关。
+		"client   back    server=1 profile=1 shop=1 -> server",
+		"client   back    server=0 profile=1 shop=1 -> profile",
+		"client   back    server=0 profile=0 shop=1 -> shop",
+		"client   back    server=0 profile=0 shop=0 -> nothing",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

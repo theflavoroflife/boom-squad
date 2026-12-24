@@ -142,6 +142,8 @@ public struct Vector3
         public static Touch[] touches { get { return new Touch[0]; } }
         // 这台机器有没有触屏（手机 / 平板上有；`BoomSquadRunner` 用它决定开局前要不要问服务端的地址）。
         public static bool touchSupported { get { return false; } }
+        // Android 的返回键按一下要不要退出程序（`BoomSquadRunner.Start` 设成 false，返回键改去关面板）。
+        public static bool backButtonLeavesApp { get; set; }
     }
 
     public struct Vector2
@@ -167,6 +169,14 @@ public struct Vector3
         public static int height { get { return 1; } }
         // 安全区（`Screen.safeArea`，像素、原点左下）：替身里就是整块屏幕。
         public static Rect safeArea { get { return new Rect(0f, 0f, width, height); } }
+        // 多久没碰屏幕就休眠（`Screen.sleepTimeout`；`SleepTimeout.NeverSleep` = -1，打局的时候不该灭屏）。
+        public static int sleepTimeout { get; set; }
+    }
+
+    public static class SleepTimeout
+    {
+        public const int NeverSleep = -1;
+        public const int SystemSetting = -2;
     }
 
     public struct Rect

@@ -37,7 +37,11 @@
    按键也画到屏幕上了（`DrawTouch`，`TouchButtons.Label` 每个键一个字；有手指碰过屏幕才画）。
    HUD 在手机上（2026-12-24）：`HudScale.Uniform` 等比缩放整套 IMGUI（`GUI.matrix`），HUD 的行在有触屏时挪到状态框下面；
    武器一排在 10% 高度、瞄准 / 力度在 20–80%。闸：`TestCSharpHudScaleIsUniform`（三个分辨率的缩放数）。
-   没有的：商城 / 个人页自己的按钮和虚拟按键会抢手指，要一起排；手感没人试过；实际画面没人看过；IMGUI 在手机上慢不慢没量过（慢的话换 uGUI）。
+   没有的：手感没人试过；实际画面没人看过；IMGUI 在手机上慢不慢没量过（慢的话换 uGUI）。
+   **返回键和灭屏**（同日）：Android 的返回键默认按一下就退出程序（联机打着的一局就没了）。`Start` 设
+   `Input.backButtonLeavesApp = false`、`Screen.sleepTimeout = NeverSleep`；`Update` 里 `Escape` 先 `BackKey.Close`（server 框 > 个人页 >
+   商城；放录像时走原来那条关录像的；都没开就什么都不做）。server 框开着时虚拟按键全不算、不画。闸：冒烟 `back` 四行
+   （变异：server 框不先关 → 红）；`Start` 那两行替身里只有属性，编得过，真机上没按过。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

@@ -773,6 +773,10 @@ internal static class NetBridgeSmoke
             Console.WriteLine("client   server  box " + (finger ? "touch" : "mouse") + " -> button " + bx + "," + by + " " + bw + "x" + bh
                 + "  box " + ox + "," + oy + " " + ow + "x" + oh);
         }
+        // 手机上的返回键：关最上面那一块（server 框 > 个人页 > 商城），都没开着就什么都不关（打着的一局不会因为按错一下就没）。
+        foreach (string[] b in new[] { new[] { "1", "1", "1" }, new[] { "0", "1", "1" }, new[] { "0", "0", "1" }, new[] { "0", "0", "0" } })
+            Console.WriteLine("client   back    server=" + b[0] + " profile=" + b[1] + " shop=" + b[2] + " -> "
+                + (BackKey.Close(b[0] == "1", b[1] == "1", b[2] == "1") ?? "nothing"));
         return 0;
     }
 

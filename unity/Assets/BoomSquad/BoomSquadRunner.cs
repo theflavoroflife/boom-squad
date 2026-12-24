@@ -148,6 +148,10 @@ namespace BoomSquad
 
         void Start()
         {
+            // 手机上：打着一局不该灭屏（看对手的回合可能十几秒不碰屏幕）；返回键不退出程序，改成关最上面那一块（`Update` 里的
+            // `BackKey`）—— 默认按一下就退，联机打着的一局就没了。
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            Input.backButtonLeavesApp = false;
             if (replayFile != "")
             {
                 // 读不到 / 解析不了：记一次、状态框里留着那一行，场景里什么都不画（不是静默地联机去）。
@@ -229,6 +233,22 @@ namespace BoomSquad
                 touchReplay = replaying;
             }
             Keys touch = Input.touchCount > 0 ? ReadTouches() : default(Keys);
+            // 返回键（手机）/ Esc（桌面）：先关最上面那一块；放录像时上面那块是录像本身（下面 `Player` 那一路关它）。
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                string top = BackKey.Close(serverOpen, page != null, shop != null);
+                if (top == "server")
+                    serverOpen = false;
+                else if (top == "profile")
+                    ToggleProfile();
+                else if (top == "shop")
+                    ToggleShop();
+                if (top != null)
+                {
+                    Debug.Log("back     closed " + top);
+                    return;
+                }
+            }
             if (Input.GetKeyDown(shopKey) || (touch.Pressed & HotKey.Shop) != 0)
                 ToggleShop();
             if (Input.GetKeyDown(profileKey) || (!replaying && (touch.Pressed & HotKey.Profile) != 0))
@@ -334,7 +354,8 @@ namespace BoomSquad
                 // 面板的键不是 sim 的输入，交给 sim 之前摘掉。
                 if (Input.touchCount > 0)
                 {
-                    Keys fromTouch = TouchButtons.WhilePanel(touch, shop != null || page != null || serverOpen);
+                    // server 框开着时虚拟按键一个都不算（框里有地址栏和 connect，按键画在它上面只会抢手指）。
+                    Keys fromTouch = serverOpen ? default(Keys) : TouchButtons.WhilePanel(touch, shop != null || page != null);
                     held |= fromTouch.Held & ~TouchButtons.Panels;
                     pressed |= fromTouch.Pressed & ~TouchButtons.Panels;
                 }
@@ -644,6 +665,8 @@ namespace BoomSquad
         // 先除回去，方块才落在手指那块。字不跟着 matrix 缩（IMGUI 的字体如此），小屏上字比方块大一点，能看。
         void DrawTouch()
         {
+            if (serverOpen)
+                return;
             TouchButton[] layout = touchButtons.Layout;
             Color fill = GUI.color;
             fill.a = 0.45f;

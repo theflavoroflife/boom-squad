@@ -193,3 +193,20 @@ namespace BoomSquad
         }
     }
 }
+
+// 手机上的返回键（Android 的 back，Unity 里是 `KeyCode.Escape`）：默认按一下就退出程序 —— 打着一局按错一下就没了。
+// `BoomSquadRunner.Start` 把它改成不退出（`Input.backButtonLeavesApp = false`），按一下关最上面那一块：
+// server 框 > 个人页 > 商城。都没开着返回 null（调用方决定：放录像时关录像，打着的时候什么都不做）。
+public static class BackKey
+{
+    public static string Close(bool server, bool profile, bool shop)
+    {
+        if (server)
+            return "server";
+        if (profile)
+            return "profile";
+        if (shop)
+            return "shop";
+        return null;
+    }
+}

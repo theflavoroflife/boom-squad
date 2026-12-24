@@ -723,6 +723,11 @@ max=1966 wind=-22% bar=-17`；`TestCSharpHudShowsTheWind` 核：第 1 tick 的 `
   （状态框右边的 **server** 按钮也打开它：填电脑的局域网地址，`LISTEN=0.0.0.0 bash scripts/dev-match.sh` 会打印它，见「撮合」）。
   三个地址按那个主机名重新拼，端口固定；已经在排队 / 对局时按 save 只记下来，下次启动才连。闸：`TestCSharpServerEndpoints`
   （地址的解析、三个地址、连哪台的决定、框和按钮的位置）；`BoomSquadRunner` 里接线的那一半只验到编得过。
+  **返回键和灭屏**（2026-12-24）：Android 的返回键在 Unity 里是 `Escape`，默认按一下就退出程序 —— 联机打着一局按错一下就没了。
+  `Start` 把 `Input.backButtonLeavesApp` 设成 false、`Screen.sleepTimeout` 设成不休眠（看对手的回合十几秒不碰屏幕也不灭屏）；
+  返回键改成关最上面那一块（`BackKey.Close`：server 框 > 个人页 > 商城；放录像时关录像；都没开就什么都不做 —— 退出用桌面上的
+  关闭 / 手势）。server 框开着时虚拟按键一个都不算、也不画（框里的地址栏和 connect 不该被开火键抢手指）。闸：冒烟 `back` 四行；
+  `Start` 里那两行只验到编得过，真机上没按过。
   **看录像的入口**（2026-12-21）：`replayFile` 填了一份 `.wrpl` 的路径就不联机 —— `Start` 读文件、`new ReplayPlayer`，
   控制台记一行 `replay   <文件> ticks N frames M  worn 0=hat_party,grave_cross 1=-`；`Update` 按真实时间攒 tick
   （`replayTicksPerSecond`，默认 480 = roomd 的默认；一帧最多放两秒的 tick，卡过之后不追），每帧
