@@ -1713,3 +1713,62 @@ func TestCSharpHudScaleIsUniform(t *testing.T) {
 		}
 	}
 }
+
+// 替身终究是手抄的签名。这里拿**真的** UnityEngine / UnityEditor —— Unity 编辑器安装包里的托管 DLL（装编辑器不要许可证，
+// 只有运行它才要）—— 当引用，把运行时的那几个文件和 Editor/ 下的几个一起编一遍，编译符号按编辑器里的样子
+// （`UNITY_EDITOR` + Windows）。这是没有 Unity 编辑器时最接近"在编辑器里过一遍编译"的检查。
+// 编辑器目录按 `UNITY_EDITOR_MANAGED`（`<编辑器>/Editor/Data/Managed`）找，没有就跳过：
+// 安装包（`UnitySetup64-2022.3.62f1.exe /S /D=D:\Unity\2022.3.62f1`）要管理员权限，7-Zip 也抽不出里面的文件
+// （载荷是一整块 NSIS 数据流），所以这台机器上得由人来装一次（见 HANDOFF §6）。
+func TestUnityCompilesAgainstTheRealEditor(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; the Unity shell check runs only on Windows")
+	}
+	managed := os.Getenv("UNITY_EDITOR_MANAGED")
+	if managed == "" {
+		for _, c := range []string{
+			`D:\Unity\2022.3.62f1\Editor\Data\Managed`,
+			`C:\Program Files\Unity\Hub\Editor\2022.3.62f1\Editor\Data\Managed`,
+		} {
+			if _, err := os.Stat(filepath.Join(c, "UnityEngine")); err == nil {
+				managed = c
+				break
+			}
+		}
+	}
+	if managed == "" {
+		t.Skip("no Unity editor install on this machine; set UNITY_EDITOR_MANAGED to <editor>/Editor/Data/Managed")
+	}
+	csc := findCsc(t)
+	root := simhost.RepoRoot()
+	args := []string{"/nologo", "/nostdlib+", "/target:library", "/platform:x64", "/nowarn:0649", "/warnaserror-",
+		"/define:UNITY_EDITOR;UNITY_EDITOR_WIN;UNITY_STANDALONE_WIN;UNITY_2022_3_OR_NEWER",
+		"/out:" + filepath.Join(t.TempDir(), "Everything.dll")}
+	refs := 0
+	for _, pattern := range []string{"UnityEngine/*.dll", "UnityEditor/*.dll"} {
+		files, _ := filepath.Glob(filepath.Join(managed, filepath.FromSlash(pattern)))
+		for _, f := range files {
+			args = append(args, "/r:"+f)
+			refs++
+		}
+	}
+	netstandard := filepath.Join(filepath.Dir(managed), "NetStandard", "ref", "2.1.0", "netstandard.dll")
+	if _, err := os.Stat(netstandard); err != nil {
+		t.Skip("no netstandard reference assembly next to the editor's Managed folder")
+	}
+	args = append(args, "/r:"+netstandard)
+	if refs == 0 {
+		t.Fatalf("no UnityEngine / UnityEditor DLLs under %s", managed)
+	}
+	sources := append(append([]string{}, csharpSources...), shellSources...)
+	editor, _ := filepath.Glob(filepath.Join(root, "unity", "Assets", "BoomSquad", "Editor", "*.cs"))
+	for _, e := range editor {
+		sources = append(sources, filepath.ToSlash(strings.TrimPrefix(e, root+string(filepath.Separator))))
+	}
+	for _, s := range sources {
+		args = append(args, filepath.Join(root, filepath.FromSlash(s)))
+	}
+	if msg, err := exec.Command(csc, args...).CombinedOutput(); err != nil {
+		t.Fatalf("csc against the real UnityEngine (%d DLLs): %v\n%s", refs, err, msg)
+	}
+}

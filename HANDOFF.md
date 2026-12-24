@@ -77,6 +77,11 @@
    要用户加三个 secret：`UNITY_EMAIL` / `UNITY_PASSWORD` / `UNITY_SERIAL`（Unity Personal 免费序列号）。工程里没有
    ProjectSettings/，第一次打开时 Unity 自己生成；这也是整个工程第一次用真的 Unity 编译，C# 那边大概率有要改的
    （替身是手抄的签名）。替身多了 BuildPipeline / PlayerSettings / BuildReport；`TestUnityEditorScriptsCompile` 编两个 Editor 文件。
+   **想在装 secret 之前就先过一遍真编译，没成**（2026-12-24）：编辑器安装包不用许可证，已下到 `D:\UnitySetup\UnitySetup64-2022.3.62f1.exe`
+   （3.5 GB），但它要管理员权限（`requireAdministrator`），7-Zip 也抽不出里面的文件（载荷是一整块 NSIS 数据流，不是能单独列的
+   压缩包）。`TestUnityCompilesAgainstTheRealEditor` 已写好：机器上有编辑器（`D:\Unity\2022.3.62f1` 或 Hub 目录，或
+   `UNITY_EDITOR_MANAGED`）就拿真的 `UnityEngine/*.dll` / `UnityEditor/*.dll` 当引用把全部 C# 编一遍，没有就跳过。
+   人装一次（双击安装包，或 `UnitySetup64-2022.3.62f1.exe /S /D=D:\Unity\2022.3.62f1`），这条测试就会自己跑起来。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就
    结束回合"这条路此前只在离线量具里见过 —— 第 39 / 41 / 42 / 45 条那几局 `passes` 都是 0，随机地图上 bot 站到
