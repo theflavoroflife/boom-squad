@@ -44,7 +44,17 @@ namespace UnityEngine
         public Transform transform { get { return new Transform(); } }
     }
 
-    public struct Vector3
+    public struct Quaternion
+{
+    public static Quaternion identity { get { return new Quaternion(); } }
+}
+
+public struct Matrix4x4
+{
+    public static Matrix4x4 TRS(Vector3 position, Quaternion rotation, Vector3 scale) { return new Matrix4x4(); }
+}
+
+public struct Vector3
     {
         public float x, y, z;
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
@@ -159,6 +169,8 @@ namespace UnityEngine
     public static class GUI
     {
         public static Color color { get; set; }
+        // OnGUI 开头设一次，整套 IMGUI 等比缩放（`HudScale.Uniform`）。
+        public static Matrix4x4 matrix { get; set; }
         public static void Label(Rect position, string text) { }
         public static void Box(Rect position, string text) { }
         // 放录像的进度条和两个按钮。

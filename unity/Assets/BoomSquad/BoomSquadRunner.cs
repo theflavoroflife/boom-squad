@@ -482,14 +482,23 @@ namespace BoomSquad
         // 放录像的时候框下面一条进度条（拖到哪 `Update` 里就 `Seek` 到哪）和一个暂停 / 继续的按钮。
         void OnGUI()
         {
+            // 下面这一套是按 1920 × 1080 写死的；手机上等比缩放（`HudScale.Uniform`）。触屏的虚拟按键在 `DrawTouch` 里按屏幕画，不在这里。
+            float scale = HudScale.Uniform(Screen.width, Screen.height);
+            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
             GUI.Box(new Rect(10, 10, 1100, 90), Status);
             // 状态框右边：HUD，一队一行（血、活着的虫子、轮到谁）—— 三路（放录像 / 热座 / 联机）都画，哪一局在手上就读哪一局。
+            // 有触屏时右边是瞄准 / 力度按键，那一列挪到状态框下面。
+            bool touch = touchButtons != null;
             SimMatch now = Current;
             if (now != null)
             {
                 string[] lines = Hud.Read(now).Lines();
+                float x, y;
                 for (int i = 0; i < lines.Length; i++)
-                    GUI.Label(new Rect(760, 36 + 22 * i, 340, 20), lines[i]);
+                {
+                    HudScale.HudLine(touch, i, out x, out y);
+                    GUI.Label(new Rect(x, y, 340, 20), lines[i]);
+                }
             }
             if (Player != null)
             {

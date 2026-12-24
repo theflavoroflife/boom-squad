@@ -35,8 +35,9 @@
    把 `Input.touches` 的像素坐标换算进去并和键盘"或"。闸：`TestCSharpTouchButtonsMapFingers`（冒烟 `-touch`，八帧逐行 +
    布局不越界 / 不重叠；去掉"滑出不松"那半句 → 第 2 帧红）。替身多了 `Input.touches` / `Screen` / `Touch` 和 `UnityEditorStub.cs`。
    按键也画到屏幕上了（`DrawTouch`，`TouchButtons.Label` 每个键一个字；有手指碰过屏幕才画）。
-   没有的：桌面上那套按像素写死的 HUD（状态框 1100×90、回放条、商城 / 个人页）在手机上要重排；HUD 自己的按钮和虚拟按键会抢手指，要一起排；
-   手感没人试过；IMGUI 在手机上慢不慢没量过（慢的话换 uGUI）。
+   HUD 在手机上（2026-12-24）：`HudScale.Uniform` 等比缩放整套 IMGUI（`GUI.matrix`），HUD 的行在有触屏时挪到状态框下面；
+   武器一排在 10% 高度、瞄准 / 力度在 20–80%。闸：`TestCSharpHudScaleIsUniform`（三个分辨率的缩放数）。
+   没有的：商城 / 个人页自己的按钮和虚拟按键会抢手指，要一起排；手感没人试过；实际画面没人看过；IMGUI 在手机上慢不慢没量过（慢的话换 uGUI）。
    **`roomcli -replay FILE -at N`**（2026-12-22）：只放到第 N tick 就停，打一行 `replay   stopped at tick N  hash=0x…`
    和每队一行活着的虫子（`replay   worms  t0: s0 100hp@(113,343) …`；`simhost.Worms()` 读 `sim_render_view` 的投影），
    不出 `hash … OK`，不比头部的期望哈希 —— 那是终局的。查分叉用：两边各在自己的录像上 `-at` 同一个 tick，

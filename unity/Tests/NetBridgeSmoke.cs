@@ -612,12 +612,12 @@ internal static class NetBridgeSmoke
         k = buttons.Poll(f, Touch(Touch(0, 1, 0.30f, 0.85f, true), 2, 0.92f, 0.85f, false));
         Console.WriteLine("client   touch  3  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         // 开火抬手，同一帧第三根手指按在武器 4 上（顶上那一排的第 4 格：0.19 + 3×0.09 .. +0.09）。
-        k = buttons.Poll(f, Touch(Touch(0, 2, 0.92f, 0.85f, true), 3, 0.47f, 0.06f, false));
+        k = buttons.Poll(f, Touch(Touch(0, 2, 0.92f, 0.85f, true), 3, 0.47f, 0.14f, false));
         Console.WriteLine("client   touch  4  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         // 第四根手指落在空处：不算任何键。
-        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.06f, false), 4, 0.10f, 0.50f, false));
+        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.14f, false), 4, 0.10f, 0.50f, false));
         Console.WriteLine("client   touch  5  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
-        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.06f, true), 4, 0.10f, 0.50f, true));
+        k = buttons.Poll(f, Touch(Touch(0, 3, 0.47f, 0.14f, true), 4, 0.10f, 0.50f, true));
         Console.WriteLine("client   touch  6  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         // 中间那一块：上左 = 抬高炮口，下右 = 减力度。
         k = buttons.Poll(f, Touch(0, 5, 0.45f, 0.30f, false));
@@ -666,6 +666,8 @@ internal static class NetBridgeSmoke
             return 2;
         }
         Console.WriteLine("client   touch  labels " + seen.Count + " buttons, every one named, no two alike");
+        foreach (int[] size in new[] { new[] { 2400, 1080 }, new[] { 1280, 720 }, new[] { 3840, 2160 } })
+            Console.WriteLine("client   touch  hudscale " + size[0] + "x" + size[1] + " -> " + HudScale.Uniform(size[0], size[1]).ToString("F3"));
         return 0;
     }
 

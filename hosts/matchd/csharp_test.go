@@ -1397,6 +1397,7 @@ var csharpSources = []string{
 	"unity/Assets/BoomSquad/Hats.cs",
 	"unity/Assets/BoomSquad/HotSeat.cs",
 	"unity/Assets/BoomSquad/TouchButtons.cs",
+	"unity/Assets/BoomSquad/HudScale.cs",
 	"unity/Assets/BoomSquad/BotSeat.cs",
 	"unity/Assets/BoomSquad/ShopPanel.cs",
 	"unity/Assets/BoomSquad/GatePanel.cs",
@@ -1683,6 +1684,29 @@ func TestCSharpTouchButtonsMapFingers(t *testing.T) {
 		"client   touch  8  held=0x40 pressed=0x40",
 		"client   touch  layout 19 buttons, all inside the screen, no two overlapping",
 		"client   touch  labels 19 buttons, every one named, no two alike",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the touch smoke did not print %q:\n%s", want, out)
+		}
+	}
+}
+
+// 手机上的 HUD：桌面那套 OnGUI 按 1920×1080 写死，`HudScale.Uniform` 给一个等比缩放（取宽、高两个比里小的那个，
+// 不拉伸）；有触屏时状态框下面那一列留给 HUD 的行（右边是瞄准 / 力度那块按键）。两个数手算：2400×1080（手机横屏 20:9）
+// 高度顶满 → 1；1280×720 两个比都是 2/3。
+func TestCSharpHudScaleIsUniform(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("csc is Windows-only; this smoke runs only on Windows")
+	}
+	exe := buildCSharp(t, &chain{dir: t.TempDir()})
+	out, err := exec.Command(exe, "-touch", "1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("NetBridgeSmoke -touch: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"client   touch  hudscale 2400x1080 -> 1.000",
+		"client   touch  hudscale 1280x720 -> 0.667",
+		"client   touch  hudscale 3840x2160 -> 2.000",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

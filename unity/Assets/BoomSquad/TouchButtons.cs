@@ -59,20 +59,20 @@ namespace BoomSquad
             this.buttons = buttons;
         }
 
-        // 手机横屏的默认布局（19 个键）：顶上一排 1–9 选武器（0.19..1.00，给左上角留状态条）；左下 ← →；
+        // 手机横屏的默认布局（19 个键）：顶上（0.10 起，让开状态框）一排 1–9 选武器（0.19..1.00，左边留给 HUD 的行）；左下 ← →；
         // 右下 跳 / 后空翻 / 开火（最角上、最大），开火上面是结束回合；中间一块 瞄准（上左抬、上右压）/ 力度（下左加、下右减）。
         // 冒烟 `-touch` 核对过：全在屏幕里、两两不重叠。HUD 照同一张表画。
         public static TouchButton[] Phone()
         {
             var list = new List<TouchButton>();
             for (int i = 0; i < 9; i++)
-                list.Add(new TouchButton((HotKey)(1 << (11 + i)), 0.19f + i * 0.089f, 0.02f, 0.089f, 0.08f));
+                list.Add(new TouchButton((HotKey)(1 << (11 + i)), 0.19f + i * 0.089f, 0.10f, 0.089f, 0.08f));
             list.Add(new TouchButton(HotKey.Left, 0.02f, 0.72f, 0.14f, 0.26f));
             list.Add(new TouchButton(HotKey.Right, 0.18f, 0.72f, 0.14f, 0.26f));
-            list.Add(new TouchButton(HotKey.Up, 0.38f, 0.14f, 0.12f, 0.30f));
-            list.Add(new TouchButton(HotKey.Down, 0.50f, 0.14f, 0.12f, 0.30f));
-            list.Add(new TouchButton(HotKey.X, 0.38f, 0.44f, 0.12f, 0.30f));
-            list.Add(new TouchButton(HotKey.Z, 0.50f, 0.44f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Up, 0.38f, 0.20f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Down, 0.50f, 0.20f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.X, 0.38f, 0.50f, 0.12f, 0.30f));
+            list.Add(new TouchButton(HotKey.Z, 0.50f, 0.50f, 0.12f, 0.30f));
             list.Add(new TouchButton(HotKey.Enter, 0.88f, 0.44f, 0.12f, 0.26f));
             list.Add(new TouchButton(HotKey.J, 0.64f, 0.72f, 0.11f, 0.26f));
             list.Add(new TouchButton(HotKey.B, 0.76f, 0.72f, 0.11f, 0.26f));
