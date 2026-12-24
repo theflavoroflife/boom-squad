@@ -116,6 +116,13 @@
    场景里是 127.0.0.1 就返回 null 先问）、框和按钮的位置（`HudScale.ServerBox / ServerButton`）；`BoomSquadRunner` 状态框右边
    多一个 **server** 按钮，框里一栏 + connect（已经在联机就只是 save，下次启动才连），地址记在 `PlayerPrefs`。
    `TestCSharpServerEndpoints` 核对冒烟 `server` 各行。接线只验到编得过；真机、防火墙提示、Android 软键盘都没看过。
+   (c) **房间也得听所有网卡**（同日稍后补，`ffcb9e2` 只做到了 gate / matchd）：打局的那条 TCP 连接是 roomd，默认听
+   127.0.0.1、派给客户端的也是它，手机到了"排到了"进不去。matchd 多了 `-room-listen`（roomd 绑的地址）和 `-room-advertise`
+   （派单里写的主机名，端口不变）；`dev-match.sh` 在 `LISTEN=0.0.0.0` 时两个都填（`ROOM_ADVERTISE` 可指定）。
+   `TestMatchdHandsOutTheAdvertisedRoomHost`（roomd 听 0.0.0.0、派 localhost，bot 和客户端都进得来、一局打完；变异：不换主机名 → 红）。
+   顺带修了一个 Windows 上的真 bug：roomd 听 0.0.0.0 时 `ln.Addr()` 是 `[::]:端口`，它把这个地址交给同机的 bot，Windows 拨不通，
+   bot 一个都进不来（第一次跑那条测试就是这样的 EOF）—— 现在"所有网卡"的地址换成 127.0.0.1 + 同一个端口
+   （`roomd` 的 `TestBotsGetAnAddressTheyCanDial`，变异 → 红）。Linux 上本来拨得通，所以 CI 没抓过。
    CI 186（`8339d99`，手机 HUD）、187（`0e92808`）、188（`5c0d471`）、189（`be17a90`）全绿；190（`e7ae9b8`）、191（`d5b350c`）
    只有 macOS 列排队 15 分钟被取消（runner 一直没分到，和 185 同一种），其余 7 个作业绿，15 格矩阵跟着 skipped。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）

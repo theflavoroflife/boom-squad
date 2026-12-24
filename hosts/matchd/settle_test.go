@@ -101,6 +101,12 @@ func newChainTicks(t *testing.T, db string, ticks uint64, apidArgs ...string) *c
 // `0` 是让内核挑（matchd 的默认），别的数是从那个数往上数。
 func newChainPorts(t *testing.T, db string, ticks uint64, roomPorts string, apidArgs ...string) *chain {
 	t.Helper()
+	return newChainOpts(t, db, ticks, roomPorts, apidArgs, nil)
+}
+
+// newChainOpts 同 `newChainPorts`，另加 matchd 自己的额外参数（`matchdArgs`）。
+func newChainOpts(t *testing.T, db string, ticks uint64, roomPorts string, apidArgs, matchdArgs []string) *chain {
+	t.Helper()
 	for _, p := range []string{simhost.DefaultWasmPath(), botSeatPath()} {
 		if _, err := os.Stat(p); err != nil {
 			msg := filepath.ToSlash(p) + " is missing; build it with: " +
@@ -175,13 +181,13 @@ func newChainPorts(t *testing.T, db string, ticks uint64, roomPorts string, apid
 		waitHTTP(t, c.api+"/v1/health", http.StatusOK)
 	}
 
-	c.match = c.startHTTP(t, "matchd", bin["matchd"], "-gate", c.gated,
-		"-service-token", token, "-ticket-key", key+".pub", "-roomd", bin["roomd"],
+	c.match = c.startHTTP(t, "matchd", bin["matchd"], append([]string{"-gate", c.gated,
+		"-service-token", token, "-ticket-key", key + ".pub", "-roomd", bin["roomd"],
 		"-wasm", c.wasm, "-bot-seat", botSeatPath(), "-room-ports", roomPorts,
 		"-record-dir", c.records,
 		// 和闸表第 28 条同一套：1 秒后补位、不接管、480 Hz、最多 20,000 tick。
 		"-fill-after", "1s", "-abandon-after", "0", "-hz", "480", "-ticks", strconv.FormatUint(ticks, 10),
-		"-bot-nodes", "900", "-api", c.api)
+		"-bot-nodes", "900", "-api", c.api}, matchdArgs...)...)
 	waitHTTP(t, c.match+"/v1/queue", http.StatusMethodNotAllowed)
 	// TempDir 的清理排在所有 cleanup 之后。在那之前先等每一局 roomd 都退了：收场之后
 	// 它还要等 bot 退（最多 5 秒），而 Windows 不许删一个正在跑的 exe —— 否则清理

@@ -119,7 +119,11 @@ type launcher struct {
 	recordDir   string
 	workDir     string
 	portBase    int64 // `-room-ports`；0 = 每个房间都听 `:0`，端口内核挑
-	nextPort    atomic.Int64
+	// roomListen 是 roomd 绑的主机名（`-room-listen`，默认 127.0.0.1）；roomAdvertise 非空时派单里写它（`-room-advertise`）——
+	// 手机上的客户端连得到 matchd，却连不上 127.0.0.1 上的房间：让它听 0.0.0.0、把本机的局域网地址派出去。
+	roomListen    string
+	roomAdvertise string
+	nextPort      atomic.Int64
 	// rooms 是这个 matchd 拉起来的、还在跑的 roomd 子进程（收场时等它们，见 shutdown.go）。
 	rooms *roomSet
 	// battles 非空 = 房间由表里的 battle 服务开（`-battle`，见 battle.go），按负载挑；
@@ -260,7 +264,7 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 	if l.portBase != 0 {
 		port = l.nextPort.Add(1) - 1
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addr := net.JoinHostPort(l.roomListen, strconv.FormatInt(port, 10))
 	addrFile := ""
 	if port == 0 {
 		addrFile = filepath.Join(dir, "addr")
@@ -384,6 +388,12 @@ func (l *launcher) open(room uint64, seats []Seat) ([]Assignment, error) {
 			return nil, fmt.Errorf("room %d never opened %s", room, addr)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	// 探活拨的是 roomd 真听的那个地址；派给客户端的可以是另一个主机名（`-room-advertise`），端口不变。
+	if l.roomAdvertise != "" {
+		if _, port, err := net.SplitHostPort(addr); err == nil {
+			addr = net.JoinHostPort(l.roomAdvertise, port)
+		}
 	}
 	logf("match    room %d on %s, seats %v", room, addr, s.who)
 	for i := range out {
@@ -511,6 +521,11 @@ func main() {
 		"rooms hand a seat to a bot once it has been disconnected this long, or never showed up after the room opened (0 = never)")
 	portBase := flag.Int("room-ports", 0,
 		"the first port rooms listen on; each room takes the next. 0 (default): the kernel picks each room's port")
+	roomListen := flag.String("room-listen", "127.0.0.1",
+		"the address rooms (roomd) bind to. 0.0.0.0 = every interface, for clients on other machines (a phone on the Wi-Fi)")
+	roomAdvertise := flag.String("room-advertise", "",
+		"the host handed to clients in the assignment instead of the one rooms bind to (e.g. this machine's LAN address with -room-listen 0.0.0.0); "+
+			"the port is always the one the room really listens on. Empty = hand out the bound address")
 	mapSeed := flag.String("map-seed", "",
 		"map seed (hex) for every room; the top byte is the map kind (0x01… = islands). Empty = the golden map; "+
 			"random = a fresh map for every room, its kind picked from -map-kinds")
@@ -641,6 +656,8 @@ func main() {
 		logf("rules    %s validated for every room", *rules)
 	}
 	l.portBase = int64(*portBase)
+	l.roomListen = *roomListen
+	l.roomAdvertise = *roomAdvertise
 	l.nextPort.Store(int64(*portBase))
 	l.rooms = newRoomSet()
 	// 凭据：账号模式要它签 bot 票；`-battle` 下连 `-dev` 也要它 —— battle 只替

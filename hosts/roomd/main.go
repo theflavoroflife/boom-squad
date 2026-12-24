@@ -261,9 +261,11 @@ func main() {
 	}
 	go accept(ln, host)
 
+	// bot 和这个房间在同一台机器上，它拨的地址要拨得通：听的是"所有网卡"（`0.0.0.0` / `[::]`）时 `ln.Addr()` 是那个
+	// 没法拨的地址（Windows 上拨 `[::]:端口` 失败，bot 一个都进不来），换成 127.0.0.1 + 同一个端口。
 	var workers *roomutil.Bots
 	if len(bots) > 0 {
-		workers = roomutil.NewBots(*botSeatExe, ln.Addr().String(), cfg.RoomID, bots,
+		workers = roomutil.NewBots(*botSeatExe, loopbackIfUnspecified(ln.Addr().String()), cfg.RoomID, bots,
 			roomutil.BotOptions{Preludes: *botPreludes, Reply: *botReply, Rope: *botRope, Nodes: *botNodes, Noise: uint16(*botNoise)}, logf)
 		// 开局之后断开的席位，bot 接手时要等快照；开局之前就没来的，bot 要说 `Ready`。
 		host.OnAbandoned(func(seat int, started bool) { workers.Spawn(seat, started) })
@@ -431,4 +433,13 @@ func logf(format string, args ...any) {
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "roomd: %s\n", fmt.Sprintf(format, args...))
 	os.Exit(2)
+}
+
+// loopbackIfUnspecified 把"所有网卡"的监听地址换成 127.0.0.1（端口不变）；别原样。给同一台机器上的进程拨（bot）。
+func loopbackIfUnspecified(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || (host != "" && host != "0.0.0.0" && host != "::") {
+		return addr
+	}
+	return net.JoinHostPort("127.0.0.1", port)
 }

@@ -2018,7 +2018,11 @@ cargo run --release -p sim-dev -- --match http://127.0.0.1:7950 --name alice
 **手机连这一套**（2026-12-24）：默认两个服务只听 127.0.0.1，手机上的包连不上。`LISTEN=0.0.0.0 ./scripts/dev-match.sh`
 让它们听所有网卡，脚本打一行 `dev-match: phone  gate http://<这台机器的地址>:7900 match …:7950 api …:7960`，
 手机（同一个 Wi-Fi）在游戏里填那个地址（上面「Unity 场景里的壳 → 换一台机器连」）。matchd 问票据仍走 127.0.0.1
-（和 gated 在同一台机器上）；Windows 第一次会问要不要放过防火墙，选专用网络允许。代价说清楚：dev 登录是报什么名字就是谁，
+（和 gated 在同一台机器上）。**房间也一样**：真正打局的那条 TCP 连接是 roomd，默认听 127.0.0.1、派给客户端的也是它 —— 光有
+matchd 连得上，手机到了"排到了"还是进不了房间。所以 `LISTEN` 同时是 matchd 的 `-room-listen`，派出去的主机名是
+`-room-advertise`（脚本默认填和 phone 那一行同一个地址；有 VPN / 虚拟网卡时 `ROOM_ADVERTISE=<手机连得上的那个>`），
+端口还是 roomd 真听的那个（`TestMatchdHandsOutTheAdvertisedRoomHost`：roomd 听 0.0.0.0、派 localhost，这一局照派单打得完）。
+roomd 给同机 bot 的地址换成 127.0.0.1（听 0.0.0.0 时 `ln.Addr()` 是 `[::]`，Windows 上拨不通，`TestBotsGetAnAddressTheyCanDial`）；Windows 第一次会问要不要放过防火墙，选专用网络允许。代价说清楚：dev 登录是报什么名字就是谁，
 听所有网卡等于这个网络里谁都能登录 —— 只在信得过的 Wi-Fi 下这么起。机器有多个网卡（VPN、虚拟网卡）时脚本把其余的地址也列出来。
 `DEV_MATCH_PLAN=1` 只打印它要起的两条命令就退出（`TestDevMatchScriptBindsWhereListenSays` 核对听在哪）。
 

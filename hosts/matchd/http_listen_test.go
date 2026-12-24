@@ -2,6 +2,7 @@ package main
 
 import (
 	"net"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -21,6 +22,27 @@ func TestHTTPHostsListenOnPortsTheKernelChose(t *testing.T) {
 		checkHTTPListen(t, c, "gated", c.gated)
 		checkHTTPListen(t, c, "apid", c.api)
 		checkHTTPListen(t, c, "matchd", c.match)
+	}
+}
+
+// 手机上的包连得到 matchd，却连不上它派给客户端的房间：roomd 默认听 127.0.0.1，`Assignment.Addr` 原样就是它（手机上的
+// 127.0.0.1 是手机自己）。`-room-listen` 是 roomd 绑的地址，`-room-advertise` 是写进派单里的主机名（端口还是 roomd 真听的那个）。
+// 这里 roomd 听 0.0.0.0、派单写 localhost：客户端照派单连得上（这一局打完），matchd 的日志里派出去的是 localhost:<端口>，
+// roomd 自己的日志里听的是 0.0.0.0:<同一个端口>。
+func TestMatchdHandsOutTheAdvertisedRoomHost(t *testing.T) {
+	c := newChainOpts(t, "", 1000, "0", nil, []string{"-room-listen", "0.0.0.0", "-room-advertise", "localhost"})
+	c.play(t)
+	log := c.log("matchd")
+	handed := regexp.MustCompile(`match\s+room 1 on localhost:(\d+)`).FindStringSubmatch(log)
+	if handed == nil {
+		t.Fatalf("matchd did not hand out the room on the advertised host:\n%s", log)
+	}
+	// "所有网卡"在日志里的写法看平台：Linux 是 0.0.0.0:端口，Windows 是双栈的 [::]:端口。端口要和派出去的一样。
+	if !regexp.MustCompile(`listen   (0\.0\.0\.0|\[::\]):` + handed[1] + ` `).MatchString(log) {
+		t.Fatalf("roomd does not listen on every interface, port %s (the port matchd handed out):\n%s", handed[1], log)
+	}
+	if strings.Contains(log, "match    room 1 on 0.0.0.0:") {
+		t.Fatalf("matchd handed out the address roomd binds (0.0.0.0), which no client can dial:\n%s", log)
 	}
 }
 

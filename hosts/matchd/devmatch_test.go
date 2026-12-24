@@ -23,15 +23,19 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := func(listen string) string {
+	plan2 := func(listen, advertise string) string {
 		t.Helper()
 		cmd := exec.Command(bash, script)
-		cmd.Env = append(os.Environ(), "DEV_MATCH_PLAN=1", "LISTEN="+listen)
+		cmd.Env = append(os.Environ(), "DEV_MATCH_PLAN=1", "LISTEN="+listen, "ROOM_ADVERTISE="+advertise)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("dev-match.sh LISTEN=%s DEV_MATCH_PLAN=1: %v\n%s", listen, err, out)
 		}
 		return string(out)
+	}
+	plan := func(listen string) string {
+		t.Helper()
+		return plan2(listen, "")
 	}
 	ip := regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$`)
 	// Go 的正则没有反向引用，所以"三个地址是同一个 IP"用拆开比对（RE2 不认 `\1`）。
@@ -54,6 +58,19 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 		if !strings.Contains(out, "dev-match: gated  ") || !strings.Contains(out, c.gated) {
 			t.Errorf("LISTEN=%q: gated does not listen where told (%s):\n%s", c.listen, c.gated, out)
 		}
+		// 房间（roomd，真正打局的 TCP 连接）也跟着 `LISTEN` 听；派给客户端的地址是 `ROOM_ADVERTISE`：只在本机时不设，
+		// 听所有网卡时是和 phone 那一行同一个地址（可以用 ROOM_ADVERTISE 指定）。
+		room := "-room-listen " + map[string]string{"": "127.0.0.1", "0.0.0.0": "0.0.0.0", "192.168.1.5": "192.168.1.5"}[c.listen]
+		if !regexp.MustCompile(regexp.QuoteMeta(room) + `(\s|$)`).MatchString(out) {
+			t.Errorf("LISTEN=%q: rooms do not listen on it (%s missing):\n%s", c.listen, room, out)
+		}
+		if c.listen == "0.0.0.0" {
+			if !strings.Contains(out, "-room-advertise ") || strings.Contains(out, "-room-advertise 0.0.0.0 ") {
+				t.Errorf("LISTEN=0.0.0.0: rooms are handed out as something a phone cannot dial:\n%s", out)
+			}
+		} else if strings.Contains(out, "-room-advertise") {
+			t.Errorf("LISTEN=%q: rooms advertise an address although nothing listens on all interfaces:\n%s", c.listen, out)
+		}
 		if !strings.Contains(out, "dev-match: matchd  "+c.matchd) {
 			t.Errorf("LISTEN=%q: matchd does not listen where told:\n%s", c.listen, out)
 		}
@@ -72,5 +89,17 @@ func TestDevMatchScriptBindsWhereListenSays(t *testing.T) {
 		if c.listen != "0.0.0.0" && phone {
 			t.Errorf("LISTEN=%q: printed a phone line, but only 0.0.0.0 is reachable from a phone:\n%s", c.listen, out)
 		}
+		if c.listen == "0.0.0.0" && phone {
+			// 派给客户端的房间地址和 phone 那一行是同一台机器。
+			ip := strings.Fields(strings.Split(strings.Split(out, "dev-match: phone ")[1], "\n")[0])[1]
+			advertised := regexp.MustCompile(`-room-advertise (\S+)`).FindStringSubmatch(out)
+			if advertised == nil || advertised[1] != strings.TrimSuffix(strings.TrimPrefix(ip, "http://"), ":7900") {
+				t.Errorf("LISTEN=0.0.0.0: the room address handed to clients is not the one on the phone line (%s):\n%s", ip, out)
+			}
+		}
+	}
+	// 有 VPN / 虚拟网卡时人指定手机连得上的那个。
+	if out := plan2("0.0.0.0", "192.168.9.9"); !strings.Contains(out, "-room-listen 0.0.0.0 -room-advertise 192.168.9.9") {
+		t.Errorf("ROOM_ADVERTISE is not passed to matchd:\n%s", out)
 	}
 }

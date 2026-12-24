@@ -50,6 +50,8 @@ BOT_NODES=${BOT_NODES:-0}
 BOT_NOISE_ARG=
 [ "${BOT_NOISE:-0}" != 0 ] && BOT_NOISE_ARG="-bot-noise $BOT_NOISE"
 # 听哪个地址。默认只有本机；`LISTEN=0.0.0.0` 听所有网卡 —— 手机上的包要连这一套就得这样（手机上的 127.0.0.1 是手机自己）。
+# 房间（roomd，真正打局的那条 TCP 连接）也跟着听所有网卡，派给客户端的地址是 `ROOM_ADVERTISE`（默认 = 这台机器的第一个
+# 局域网地址；有 VPN / 虚拟网卡时用 `ROOM_ADVERTISE=<手机连得上的那个>` 指定）。
 # 听所有网卡意味着同一个网络里谁都能登录（-allow-dev-signin）、名字随他报：只在信得过的 Wi-Fi 下这么起。
 LISTEN=${LISTEN:-127.0.0.1}
 # matchd 拿票据去问 gated 的地址：gated 和它在同一台机器上，听 0.0.0.0 时也拨 127.0.0.1。
@@ -66,17 +68,8 @@ MATCHD_ARGS=(-listen "$LISTEN:7950" -gate "http://$GATE_HOST:7900" -service-toke
 	-ticket-key "$DIR/gate.key.pub" -roomd "$DIR/roomd$EXE" -wasm "$WASM" -bot-seat "$BOT_SEAT" \
 	-fill-after "$FILL_AFTER" -abandon-after "$ABANDON_AFTER" ${MAP_SEED:+-map-seed "$MAP_SEED"} ${RULES:+-rules "$RULES"} \
 	${RECORD_DIR:+-record-dir "$RECORD_DIR"} ${BOT_PRELUDES_ARG:+$BOT_PRELUDES_ARG} ${BOT_REPLY_ARG:+$BOT_REPLY_ARG} \
-	${BOT_ROPE_ARG:+-bot-rope} -bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG})
-announce() {
-	[ "$LISTEN" = 0.0.0.0 ] || return 0
-	local ip
-	ip=$(lan_ip | head -1)
-	if [ -n "$ip" ]; then
-		echo "dev-match: phone  gate http://$ip:7900 match http://$ip:7950 api http://$ip:7960"
-	else
-		echo "dev-match: phone  could not find this machine's LAN address (ipconfig / ip addr); use it, not 127.0.0.1"
-	fi
-}
+	${BOT_ROPE_ARG:+-bot-rope} -bot-nodes "$BOT_NODES" ${BOT_NOISE_ARG:+$BOT_NOISE_ARG} -room-listen "$LISTEN")
+ROOM_ADVERTISE=${ROOM_ADVERTISE:-}
 # 这台机器的局域网地址（可能有好几个网卡，一行一个）：Windows 是 ipconfig，Linux 是 hostname -I，macOS 是 ipconfig getifaddr。
 lan_ip() {
 	case "$(uname -s)" in
@@ -84,6 +77,17 @@ lan_ip() {
 	Darwin) ipconfig getifaddr en0 2>/dev/null ;;
 	*) ipconfig 2>/dev/null | awk '/IPv4/ {print $NF}' ;;
 	esac
+}
+[ "$LISTEN" = 0.0.0.0 ] && [ -z "$ROOM_ADVERTISE" ] && ROOM_ADVERTISE=$(lan_ip | head -1)
+[ -n "$ROOM_ADVERTISE" ] && MATCHD_ARGS+=(-room-advertise "$ROOM_ADVERTISE")
+announce() {
+	[ "$LISTEN" = 0.0.0.0 ] || return 0
+	local ip=$ROOM_ADVERTISE
+	if [ -n "$ip" ]; then
+		echo "dev-match: phone  gate http://$ip:7900 match http://$ip:7950 api http://$ip:7960"
+	else
+		echo "dev-match: phone  could not find this machine's LAN address (ipconfig / ip addr); use it, not 127.0.0.1"
+	fi
 }
 
 # `DEV_MATCH_PLAN=1`：只打印要起的两条命令（和给手机看的那一行）就退出，不编译、不起服务 —— `hosts/matchd` 的测试核对它听在哪。
@@ -142,6 +146,7 @@ if [ "$LISTEN" = 0.0.0.0 ]; then
 	announce
 	cat <<EOF
   The phone types that address into the game's server box on first start (it asks when the scene says 127.0.0.1).
+  Rooms (the TCP connection the match itself runs on) listen on every interface too and hand out that same address.
   Windows may ask once whether to let gated / matchd through the firewall — allow it, on private networks.
   Anyone on this network can sign in under any name (dev sign-in): only on a Wi-Fi you trust.
   Other addresses on this machine, if the one above is a VPN / virtual adapter:
