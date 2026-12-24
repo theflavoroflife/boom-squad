@@ -99,7 +99,8 @@
    表只在没有手指按着时换（换表会忘掉"这根手指是哪个键"），放录像时 Profile 位不再开 / 关个人页。冒烟 `replay 1–5` 帧；
    变异：back 改成 Shop 位 → 红。接线在 MonoBehaviour 里，只验到编得过。
    **CI 的 macOS 列多一步：iOS 的 `libsim_ffi.a`**（2026-12-24，`staticlib for iOS`）：`rustup target add aarch64-apple-ios` +
-   `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。写完时还没在 CI 上跑过；这一列最近常排队被取消。
+   `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。**CI 194（`c0ba5ce`）这一步绿了**：`target/aarch64-apple-ios/release/libsim_ffi.a` 在 GitHub 的 mac 上编得出来。
+   CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）排队中。
    **手机上放录像的进度条**（同日）：有触屏时挪到右边 (740, 118, 700, 40)，暂停 / 单步两个小按钮
    不画（右下角四个键就是它们）。只验到编得过。
    **刘海屏**（同日）：`SafeArea.FromPixels(Screen.safeArea)`，触屏按键的坐标相对安全区（`ReadTouches` 换进来、
