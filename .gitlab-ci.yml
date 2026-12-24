@@ -183,6 +183,26 @@ native:linux:
     # 本来就不要求同一个结果；而那一列整套测试跑在 qemu 里，慢一个数量级。
     - cargo run --release -p bot --bin bot-match -- --seeds 8 -v
 
+# ── Android 那一列（手机上用的两份 libsim_ffi.so）─────────────────────
+#
+# GitHub 那边（`.github/workflows/ci.yml` 的 android 作业）每次都编、还在 x86_64 模拟器上
+# 对 golden。这里**有 NDK 才跑**：runner 的变量里设了 ANDROID_NDK_HOME（NDK 的目录）才编，
+# 没设就跳过 —— 不是红，也不白等。镜像里没有 NDK，公司网络下 dl.google.com 通不通没人
+# 试过，装 NDK 这件事留给管 runner 的人（HANDOFF §6）。只编不跑：模拟器太重，golden 由
+# GitHub 那一列保证。
+
+android:
+  stage: build
+  <<: *rust
+  rules:
+    - if: '$ANDROID_NDK_HOME == null || $ANDROID_NDK_HOME == ""'
+      when: never
+    - when: on_success
+  script:
+    - rustup target add aarch64-linux-android x86_64-linux-android
+    - bash scripts/android.sh build
+    - ls -la target/aarch64-linux-android/release/libsim_ffi.so target/x86_64-linux-android/release/libsim_ffi.so
+
 # ── 第 3 列的 ISA 那一半：aarch64（交叉编译 + qemu 执行）─────────────
 
 native:linux-arm64:

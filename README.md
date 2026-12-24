@@ -132,6 +132,8 @@ workflow 里 `MobileBuild.Configure()` 用代码写的 Android 设置：包名 `
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
 [`.gitlab-ci.yml`](.gitlab-ci.yml)（自建 GitLab，实际会跑的那一份）和
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)（镜像到 GitHub 时用）。
+Android 那两份 `.so`：GitHub 每次都编 + 在 x86_64 模拟器上对 golden；`.gitlab-ci.yml` 的 `android` 作业**有 NDK 才跑**
+（runner 变量里设了 `ANDROID_NDK_HOME` 才编，没设就跳过；只编不跑模拟器）—— 写完时还没在那边的 runner 上跑过。
 `wazero-ffi` 那一行**不算矩阵里的第 13 格**：它换的不是目标，是宿主抵达
 sim 的方式（指针 vs stdout），以及预填的粒度 —— 它把整个 arena
 （含 `state`）按**字节**刷成 `0x00` / `0xFF` / splitmix64，而 `sim-check`

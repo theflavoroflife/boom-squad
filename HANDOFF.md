@@ -101,6 +101,9 @@
    **CI 的 macOS 列多一步：iOS 的 `libsim_ffi.a`**（2026-12-24，`staticlib for iOS`）：`rustup target add aarch64-apple-ios` +
    `cargo rustc --crate-type staticlib`，只证明编得出来（不签名、不出 IPA）。**CI 194（`c0ba5ce`）这一步绿了**：`target/aarch64-apple-ios/release/libsim_ffi.a` 在 GitHub 的 mac 上编得出来。
    CI 192 / 193 / 195（`a6824cf` / `a9ee5ee` / `f138507`）又只有 macOS 列排队被取消，其余绿；196（`377acce`）排队中。
+   **`.gitlab-ci.yml` 多了 `android` 作业**（2026-12-24）：runner 变量里有 `ANDROID_NDK_HOME` 才跑（`rustup target add` 两个目标 +
+   `scripts/android.sh build`，只编不跑模拟器），没设就 `when: never`。管 runner 的人：装一份 NDK（r28 之类）、在 GitLab 的
+   CI/CD Variables 里加 `ANDROID_NDK_HOME=<ndk 目录>`，这个作业就会自己跑起来。写完时只验了 YAML 能解析、脚本在本机跑过。
    **手机上放录像的进度条**（同日）：有触屏时挪到右边 (740, 118, 700, 40)，暂停 / 单步两个小按钮
    不画（右下角四个键就是它们）。只验到编得过。
    **刘海屏**（同日）：`SafeArea.FromPixels(Screen.safeArea)`，触屏按键的坐标相对安全区（`ReadTouches` 换进来、
