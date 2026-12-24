@@ -14,7 +14,7 @@
 # |---|---|---|---|
 # | 1 | `x86_64-unknown-linux-gnu`  | ubuntu-latest | `sim-check` 原生 |
 # | 2 | `x86_64-pc-windows-msvc`    | windows-latest | `sim-check` 原生 |
-# | 3 | `aarch64-apple-darwin`      | macos-latest（arm64） | `sim-check` 原生 |
+# | 3 | `aarch64-apple-darwin`      | macos-latest（arm64） | `sim-check` 原生 + iOS 的 `libsim_ffi.a` |
 # | 4 | `wasm32-wasip1`               | ubuntu-latest | `sim-check` 在 wazero 里 |
 # | 5 | `x86_64-linux-android`         | ubuntu-latest | `sim-check` 在 Android 模拟器里（2026-12-23；arm64 只交叉编不跑） |
 #
@@ -138,6 +138,16 @@ jobs:
       # sim-ffi 是唯一含 unsafe 的 crate，cdylib 要能在每个目标上成链。
       - name: cdylib links
         run: cargo build --release -p sim-ffi
+
+      # iOS 那一格的 `libsim_ffi.a`（staticlib）：iOS 上没有 dlopen，Unity 把它静态链进可执行文件，C# 那边
+      # `DllImport("__Internal")`（`SimNative.cs`）。staticlib 只是归档，不用 Xcode 的 SDK、不签名 —— 这一步只证明
+      # 它在那个目标上编得出来；真的出 IPA 要 Mac + Apple Developer（见 README「打 APK 有两条路」的第 5 步）。
+      - name: staticlib for iOS
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo rustc --release -p sim-ffi --target aarch64-apple-ios --crate-type staticlib
+          ls -la target/aarch64-apple-ios/release/libsim_ffi.a
 
       - name: C# simulator bridge
         if: matrix.target == 'x86_64-pc-windows-msvc'

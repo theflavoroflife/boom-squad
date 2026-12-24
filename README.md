@@ -122,7 +122,8 @@ workflow 里 `MobileBuild.Configure()` 用代码写的 Android 设置：包名 `
    Other Settings 里 Internet Access 设 **Require**（联机要连 gated / matchd）；
    Resolution and Presentation 里 Default Orientation 选 **Auto Rotation**，只勾 **Landscape Left / Landscape Right**（游戏是横屏的）。
 4. Build 出 APK，`adb install` 到真机或模拟器；第一次先确认热座能 Play（触屏那 19 个键在屏幕上）。
-5. iOS 要 Mac + Apple Developer：先 `cargo rustc --release -p sim-ffi --target aarch64-apple-ios --crate-type staticlib`，
+5. iOS 要 Mac + Apple Developer：先 `cargo rustc --release -p sim-ffi --target aarch64-apple-ios --crate-type staticlib`
+   （CI 的 macOS 列 2026-12-24 起每次都编一遍这个 `.a`，只证明编得出来；那一列常排队被取消，见 HANDOFF），
    再点同一个菜单（装 `libsim_ffi.a`），Xcode 出 IPA。
 
 剩下两列（Linux / arm64）只能在 CI 的 runner 上跑，见
