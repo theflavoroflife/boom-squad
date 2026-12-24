@@ -191,9 +191,12 @@ namespace BoomSquad
 
         void Update()
         {
-            if (Input.GetKeyDown(shopKey))
+            // 手机上没有键盘：有手指按着就读一次虚拟按键（`ReadTouches`，一帧只能读一次 —— 它记着上一帧的手指），
+            // 商城 / 个人页那两个键在这里就用上，打局用的那几位留给下面热座那一段。
+            Keys touch = Input.touchCount > 0 ? ReadTouches() : default(Keys);
+            if (Input.GetKeyDown(shopKey) || (touch.Pressed & HotKey.Shop) != 0)
                 ToggleShop();
-            if (Input.GetKeyDown(profileKey))
+            if (Input.GetKeyDown(profileKey) || (touch.Pressed & HotKey.Profile) != 0)
                 ToggleProfile();
             if (page != null && page.Revision != pageSeen)
             {
@@ -285,13 +288,14 @@ namespace BoomSquad
                     carry -= steps;
                 // 按住的每个 tick 都算；"刚按下"只算这一帧的第一个 tick —— 一次性动作（跳、开火、结束回合）一次按键只发一次。
                 HotKey held = ReadKeys(Input.GetKey), pressed = ReadKeys(Input.GetKeyDown);
-                // 手机上没有键盘：有手指按着就把虚拟按键的那份并进来（`TouchButtons`，坐标在这里从像素换算成 0..1、原点换到左上）。
-                // 和键盘是"或"：桌面上有触屏的话两种都能用。
+                // 手机上没有键盘：有手指按着就把虚拟按键的那份并进来（`ReadTouches`，上面已经读过这一帧的手指）。
+                // 和键盘是"或"：桌面上有触屏的话两种都能用。商城 / 个人页开着时只留面板那两个键（`TouchButtons.WhilePanel`）；
+                // 面板的键不是 sim 的输入，交给 sim 之前摘掉。
                 if (Input.touchCount > 0)
                 {
-                    Keys touch = ReadTouches();
-                    held |= touch.Held;
-                    pressed |= touch.Pressed;
+                    Keys fromTouch = TouchButtons.WhilePanel(touch, shop != null || page != null);
+                    held |= fromTouch.Held & ~TouchButtons.Panels;
+                    pressed |= fromTouch.Pressed & ~TouchButtons.Panels;
                 }
                 carvedThisFrame.Clear();
                 // 对手的 bot 在线程上想着（上一帧交出去的）：每帧先收一次；没收回来这一帧 sim 不走（停着的这一局就是它看到的局面），
@@ -530,9 +534,13 @@ namespace BoomSquad
             GUI.color = fill;
             HotKey held = touchButtons.Held;
             float scale = HudScale.Uniform(Screen.width, Screen.height);
+            // 商城 / 个人页开着时只画那两个键（别的键这时候按了也不算，`Update`）。
+            bool panelOpen = shop != null || page != null;
             for (int i = 0; i < layout.Length; i++)
             {
                 TouchButton b = layout[i];
+                if (panelOpen && (b.Key & TouchButtons.Panels) == 0)
+                    continue;
                 float x, y, w, h;
                 HudScale.TouchRect(b, Screen.width, Screen.height, scale, out x, out y, out w, out h);
                 var r = new Rect(x, y, w, h);

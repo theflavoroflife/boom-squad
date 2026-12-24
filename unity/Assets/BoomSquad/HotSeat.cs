@@ -28,6 +28,10 @@ namespace BoomSquad
         Key7 = 1 << 17,
         Key8 = 1 << 18,
         Key9 = 1 << 19,
+        // 不是 sim 的输入，是界面上的两个键（桌面上的 Tab / P）：触屏上按了它们就开 / 关商城、个人页面板。
+        // `HotSeat.Poll` 不看这两位；`BoomSquadRunner.Update` 把它们从交给 sim 的那份里摘出来。
+        Shop = 1 << 20,
+        Profile = 1 << 21,
     }
 
     public struct Keys

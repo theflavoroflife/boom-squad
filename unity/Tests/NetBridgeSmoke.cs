@@ -626,6 +626,25 @@ internal static class NetBridgeSmoke
         k = buttons.Poll(f, Touch(0, 6, 0.55f, 0.70f, false));
         Console.WriteLine("client   touch  8  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
         buttons.Poll(f, Touch(0, 6, 0.55f, 0.70f, true));
+        // 商城 / 个人页两个键（右边、结束回合左边）：按一下是"刚按下"。
+        k = buttons.Poll(f, Touch(0, 7, 0.69f, 0.30f, false));
+        Console.WriteLine("client   touch  9  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 7, 0.69f, 0.30f, true));
+        k = buttons.Poll(f, Touch(0, 8, 0.81f, 0.30f, false));
+        Console.WriteLine("client   touch 10  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 8, 0.81f, 0.30f, true));
+        // 面板开着的时候：手指按在开火上，交给 sim 的那份里没有开火（面板盖在按键上面，点面板里的按钮不能顺便开火）；
+        // 按在商城键上照旧有 —— 面板靠它关。面板没开着就是原样。
+        Keys open = buttons.Poll(f, Touch(0, 9, 0.92f, 0.85f, false));
+        k = TouchButtons.WhilePanel(open, true);
+        Console.WriteLine("client   touch 11  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 9, 0.92f, 0.85f, true));
+        open = buttons.Poll(f, Touch(0, 10, 0.69f, 0.30f, false));
+        k = TouchButtons.WhilePanel(open, true);
+        Console.WriteLine("client   touch 12  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        k = TouchButtons.WhilePanel(open, false);
+        Console.WriteLine("client   touch 13  held=" + Hex(k.Held) + " pressed=" + Hex(k.Pressed));
+        buttons.Poll(f, Touch(0, 10, 0.69f, 0.30f, true));
 
         TouchButton[] layout = TouchButtons.Phone();
         string bad = null;

@@ -1739,8 +1739,14 @@ func TestCSharpTouchButtonsMapFingers(t *testing.T) {
 		// 中间那块瞄准 / 力度：上左抬高、下右减力度。
 		"client   touch  7  held=0x4 pressed=0x4",
 		"client   touch  8  held=0x40 pressed=0x40",
-		"client   touch  layout 19 buttons, all inside the screen, no two overlapping",
-		"client   touch  labels 19 buttons, every one named, no two alike",
+		// 商城 / 个人页两个键（HotKey.Shop 0x100000 / HotKey.Profile 0x200000）；面板开着时其余的键交给 sim 之前滤掉（WhilePanel）。
+		"client   touch  9  held=0x100000 pressed=0x100000",
+		"client   touch 10  held=0x200000 pressed=0x200000",
+		"client   touch 11  held=0x0 pressed=0x0",
+		"client   touch 12  held=0x100000 pressed=0x100000",
+		"client   touch 13  held=0x100000 pressed=0x100000",
+		"client   touch  layout 21 buttons, all inside the screen, no two overlapping",
+		"client   touch  labels 21 buttons, every one named, no two alike",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the touch smoke did not print %q:\n%s", want, out)

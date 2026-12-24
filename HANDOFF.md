@@ -88,6 +88,10 @@
    **触屏方块在非 1080p 屏上画错了位置**（同一次提交修掉）：`OnGUI` 设了 `GUI.matrix` 缩放之后 `DrawTouch` 还按像素画，
    1280×720 上方块缩到左上 2/3 处、手指按的却是整块屏幕。现在经 `HudScale.TouchRect` 先除回 scale；冒烟 `-touch` 打
    `draw <宽>x<高> …` 两行（FIRE 的落点、全部方块是否落在手指那块），`TestCSharpHudScaleIsUniform` 核对。
+   **手机上能开商城 / 个人页了**（2026-12-24）：布局多了两个键（右边、结束回合左边：shop = `HotKey.Shop` 1<<20、me = `HotKey.Profile`
+   1<<21，桌面上的 Tab / P），`Update` 开头读一次触屏就先处理这两位；面板开着时 `TouchButtons.WhilePanel` 把其余的键滤掉
+   （点面板里的按钮不能顺便开火），`DrawTouch` 只画那两个。冒烟 `-touch` 多了 9–13 帧；变异：WhilePanel 原样返回 → 红。
+   **还没做的**：面板自己的按钮（买 / 戴 / 看录像）在手机上只有 20 像素高，手指点不准 —— 要把面板的坐标也过一遍触屏尺寸。
    CI 186（`8339d99`，手机 HUD）全绿；187（`0e92808`）排队 4 分钟后开跑。
    **闸表第 46 条 `bot-pass`**（2026-12-22）：两个默认 bot 在挑过的图上（`roomd -map-seed 0xa17e0024`）
    打完一局、**真的有人主动结束回合**（`passes 1`，`0xbb6d990becf4b8b1`，录像回放一致）。"动完发现没有炮值得开就

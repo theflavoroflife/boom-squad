@@ -59,14 +59,17 @@ namespace BoomSquad
             this.buttons = buttons;
         }
 
-        // 手机横屏的默认布局（19 个键）：顶上（0.10 起，让开状态框）一排 1–9 选武器（0.19..1.00，左边留给 HUD 的行）；左下 ← →；
-        // 右下 跳 / 后空翻 / 开火（最角上、最大），开火上面是结束回合；中间一块 瞄准（上左抬、上右压）/ 力度（下左加、下右减）。
+        // 手机横屏的默认布局（21 个键）：顶上（0.10 起，让开状态框）一排 1–9 选武器（0.19..1.00，左边留给 HUD 的行）；左下 ← →；
+        // 右下 跳 / 后空翻 / 开火（最角上、最大），开火上面是结束回合；中间一块 瞄准（上左抬、上右压）/ 力度（下左加、下右减）；
+        // 右边、结束回合左边是 商城 / 个人页（桌面上的 Tab / P）。
         // 冒烟 `-touch` 核对过：全在屏幕里、两两不重叠。HUD 照同一张表画。
         public static TouchButton[] Phone()
         {
             var list = new List<TouchButton>();
             for (int i = 0; i < 9; i++)
                 list.Add(new TouchButton((HotKey)(1 << (11 + i)), 0.19f + i * 0.089f, 0.10f, 0.089f, 0.08f));
+            list.Add(new TouchButton(HotKey.Shop, 0.64f, 0.20f, 0.11f, 0.20f));
+            list.Add(new TouchButton(HotKey.Profile, 0.76f, 0.20f, 0.11f, 0.20f));
             list.Add(new TouchButton(HotKey.Left, 0.02f, 0.72f, 0.14f, 0.26f));
             list.Add(new TouchButton(HotKey.Right, 0.18f, 0.72f, 0.14f, 0.26f));
             list.Add(new TouchButton(HotKey.Up, 0.38f, 0.20f, 0.12f, 0.30f));
@@ -84,6 +87,18 @@ namespace BoomSquad
         public HotKey Held
         {
             get { return previous; }
+        }
+
+        // 开 / 关商城、个人页的那两个键。
+        public const HotKey Panels = HotKey.Shop | HotKey.Profile;
+
+        // 面板（商城 / 个人页）开着的时候，手指按在别的键上不算 —— 面板盖在按键上面，点面板里的按钮（买、戴、看录像）
+        // 不能顺便开火、跳。只有开 / 关面板的两个键照旧交给界面。面板没开着原样返回。
+        public static Keys WhilePanel(Keys keys, bool panelOpen)
+        {
+            if (!panelOpen)
+                return keys;
+            return new Keys(keys.Held & Panels, keys.Pressed & Panels);
         }
 
         // 画在按键上的字。键和字一一对应（冒烟 `-touch` 核对过）。
@@ -110,6 +125,8 @@ namespace BoomSquad
                 case HotKey.Key7: return "7";
                 case HotKey.Key8: return "8";
                 case HotKey.Key9: return "9";
+                case HotKey.Shop: return "shop";
+                case HotKey.Profile: return "me";
                 default: return "";
             }
         }
